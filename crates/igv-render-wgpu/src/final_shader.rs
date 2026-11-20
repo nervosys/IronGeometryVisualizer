@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-/// Number of lines the wrapper adds before the user code; subtract from a reported line to get the user line.
+/// Wrapper code placed before the user code; its line count is subtracted from reported line numbers.
 const PRELUDE: &str = "#version 450
 layout(set = 0, binding = 0) uniform IgvParams { ivec2 resolution; float time; uint igv_srgb_out; uint igv_opaque; };
 layout(set = 0, binding = 1) uniform texture2D igv_src_tex;
@@ -64,25 +64,52 @@ pub fn wrap(user: &str) -> String {
     format!("{PRELUDE}{user}\n{EPILOGUE}")
 }
 
-/// Translate and validate a user shader; returns WGSL for the fragment stage (entry point `main`).
-pub fn compile(user: &str) -> Result<String, String> {
-    if !user.contains("pixel") {
-        return Err("final shader must define `vec4 pixel(vec2 uv)`".into());
+/// "line N: message" with N in the user's own numbering (the wrapper's prelude lines are subtracted).
+fn describe(msg: &str, line: Option<u32>) -> String {
+    let prelude = PRELUDE.lines().count() as u32;
+    match line {
+        Some(l) if l > prelude => format!("line {}: {msg}", l - prelude),
+        Some(_) => format!("in the generated wrapper code: {msg}"),
+        None => msg.to_string(),
     }
-    let src = wrap(user);
-    let prelude_lines = PRELUDE.lines().count();
+}
+
+fn translate(src: &str) -> Result<String, String> {
     let mut frontend = naga::front::glsl::Frontend::default();
-    let module = frontend.parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), &src).map_err(|e| {
+    let module = frontend.parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), src).map_err(|e| {
+        let lines: Vec<String> = e
+            .errors
+            .iter()
+            .map(|er| describe(&er.kind.to_string(), er.meta.is_defined().then(|| er.meta.location(src).line_number)))
+            .collect();
         format!(
-            "final shader does not compile (user line numbers are reported +{prelude_lines}):\n{}",
-            e.emit_to_string(&src)
+            "final shader does not compile:
+{}",
+            lines.join(
+                "
+"
+            )
         )
     })?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
-        .map_err(|e| format!("final shader is invalid: {}", e.emit_to_string(&src)))?;
+        .map_err(|e| {
+            format!(
+                "final shader is invalid:
+{}",
+                describe(&e.as_inner().to_string(), e.location(src).map(|l| l.line_number))
+            )
+        })?;
     naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
         .map_err(|e| format!("final shader cannot be translated to WGSL: {e}"))
+}
+
+/// Translate and validate a user shader; returns WGSL for the fragment stage (entry point `main`). Line numbers in
+/// messages refer to the user's code. A panic inside naga on hostile input is turned into an error.
+pub fn compile(user: &str) -> Result<String, String> {
+    let src = wrap(user);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translate(&src)))
+        .unwrap_or_else(|_| Err("final shader could not be processed (internal compiler error)".into()))
 }
 
 /// GPU objects for one compiled final shader.
@@ -230,8 +257,17 @@ mod tests {
     fn bad_shaders_report_errors() {
         let e = compile("vec4 pixel(vec2 uv) { return vec4(undefined_thing); }").unwrap_err();
         assert!(e.contains("final shader"), "{e}");
+        // The reported line is the user's line 3, not the wrapper's.
+        let e = compile(
+            "// a
+// b
+vec4 pixel(vec2 uv) { return vec4(undefined_thing); }",
+        )
+        .unwrap_err();
+        assert!(e.contains("line 3"), "{e}");
         assert!(compile("vec4 pixel(vec2 uv) { return vec4(1.0) }").is_err());
-        assert!(compile("float other() { return 1.0; }").unwrap_err().contains("pixel"));
+        // Without `pixel` naga reports the missing entry point (the renderer skips such sources like F3D does).
+        assert!(compile("float other() { return 1.0; }").is_err());
         assert!(compile("vec4 pixel(vec2 uv) { return 1.0; }").is_err());
     }
 
