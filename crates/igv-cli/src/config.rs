@@ -534,6 +534,7 @@ const NAMES: &[(&str, &str)] = &[
     ("hdri-skybox", "render.background.skybox"),
     ("scalar-coloring", "model.scivis.enable"),
     ("coloring-component", "model.scivis.component"),
+    ("coloring-by-cells", "model.scivis.cells"),
     ("coloring-range", "model.scivis.range"),
     ("coloring-scalar-bar", "ui.scalar_bar"),
     ("colormap", "model.scivis.colormap"),

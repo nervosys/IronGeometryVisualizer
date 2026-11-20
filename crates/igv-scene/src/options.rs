@@ -234,8 +234,11 @@ pub struct RenderOptions {
     pub opacity: Option<f32>,
     /// F3D `--scalar-coloring` + `--coloring-array`: colour by the named array (`None` = off). Empty string = first array.
     pub scalar_coloring: Option<String>,
-    /// F3D `--coloring-component`: component (`None` = magnitude).
-    pub scalar_component: Option<u32>,
+    /// F3D `--coloring-component`: `None` (F3D's -1) = magnitude, `Some(n >= 0)` = that component, `Some(-2)` =
+    /// direct scalars (values used as L, LA, RGB or RGBA colours). Normalise with [`crate::ColorComponent`].
+    pub scalar_component: Option<i32>,
+    /// F3D `--coloring-by-cells`: look for the colouring array on the cells instead of the points.
+    pub coloring_by_cells: bool,
     /// F3D `--coloring-range`.
     pub scalar_range: Option<[f32; 2]>,
     /// Colour map spec: a built-in (`f3d` [default, black-red-yellow-white], F3D's bundled `cividis`, `cubehelix`,
@@ -302,6 +305,7 @@ impl Default for RenderOptions {
             opacity: None,
             scalar_coloring: None,
             scalar_component: None,
+            coloring_by_cells: false,
             scalar_range: None,
             colormap: "f3d".into(),
             colormap_discretization: None,

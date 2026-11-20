@@ -39,18 +39,10 @@ fn set(options: Value) -> Option<Action> {
     cmd("set_options", json!({"options": options}))
 }
 
-/// A scalar array available for colouring: name and components per tuple.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ArrayInfo {
-    pub name: String,
-    pub components: u32,
-}
-
 /// State a key binding may depend on.
 pub struct KeyContext<'a> {
     pub options: &'a RenderOptions,
     pub orthographic: bool,
-    pub arrays: &'a [ArrayInfo],
     pub console_open: bool,
 }
 
@@ -68,36 +60,6 @@ pub fn toggle_tone(t: ToneMapping) -> ToneMapping {
     match t {
         ToneMapping::None => ToneMapping::Khronos,
         ToneMapping::Aces | ToneMapping::Khronos => ToneMapping::None,
-    }
-}
-
-/// Next colouring array name after the current one (`""` = first array). `None` when there are no arrays.
-pub fn next_array(current: Option<&str>, arrays: &[ArrayInfo]) -> Option<String> {
-    if arrays.is_empty() {
-        return None;
-    }
-    let next = match current {
-        None => 0,
-        Some("") => 1 % arrays.len(),
-        Some(c) => arrays.iter().position(|a| a.name == c).map_or(0, |i| (i + 1) % arrays.len()),
-    };
-    Some(arrays[next].name.clone())
-}
-
-/// Next colouring component: 0, 1, .. components-1, then magnitude (`None`).
-pub fn next_component(current: Option<u32>, components: u32) -> Option<u32> {
-    match current {
-        None => Some(0),
-        Some(c) if c + 1 < components => Some(c + 1),
-        Some(_) => None,
-    }
-}
-
-fn coloring_array<'a>(o: &RenderOptions, arrays: &'a [ArrayInfo]) -> Option<&'a ArrayInfo> {
-    match o.scalar_coloring.as_deref() {
-        None => None,
-        Some("") => arrays.first(),
-        Some(n) => arrays.iter().find(|a| a.name == n),
     }
 }
 
@@ -144,17 +106,10 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::E => set(json!({"edges": !o.edges})),
         Key::G => set(json!({"grid": !o.grid})),
         Key::X => set(json!({"axes": !o.axes})),
-        Key::S => set(json!({"scalar_coloring": if o.scalar_coloring.is_some() { Value::Null } else { json!("") }})),
+        Key::S => cmd("cycle_coloring", json!({"target": "array"})),
         Key::B => set(json!({"scalar_bar": !o.scalar_bar})),
-        Key::Y => {
-            let comps = coloring_array(o, c.arrays).map_or(1, |a| a.components);
-            if comps <= 1 {
-                return None;
-            }
-            set(json!({"scalar_component": next_component(o.scalar_component, comps)}))
-        }
-        Key::C => next_array(o.scalar_coloring.as_deref(), c.arrays)
-            .and_then(|n| set(json!({"scalar_coloring": n, "scalar_component": Value::Null}))),
+        Key::Y => cmd("cycle_coloring", json!({"target": "component"})),
+        Key::C => cmd("cycle_coloring", json!({"target": "field"})),
         Key::Q => set(json!({"ambient_occlusion": !o.ambient_occlusion})),
         Key::A => set(json!({"anti_aliasing": next_aa(o.anti_aliasing)})),
         Key::T => set(json!({"tone_mapping": toggle_tone(o.tone_mapping)})),
@@ -319,10 +274,10 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("E", "Edges"),
     ("G", "Grid"),
     ("X", "Axes"),
-    ("S", "Scalar colouring on/off"),
+    ("S", "Cycle colouring array (ends in off)"),
     ("B", "Scalar bar"),
-    ("C", "Cycle colouring array"),
-    ("Y", "Cycle colouring component"),
+    ("C", "Cycle point data / cell data colouring"),
+    ("Y", "Cycle colouring component (magnitude, components, direct)"),
     ("Q", "Ambient occlusion"),
     ("A", "Cycle anti-aliasing"),
     ("T", "Toggle tone mapping"),
@@ -354,13 +309,8 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
-    fn arrays() -> Vec<ArrayInfo> {
-        vec![ArrayInfo { name: "p".into(), components: 1 }, ArrayInfo { name: "v".into(), components: 3 }]
-    }
-
     fn act(key: Key, mods: Modifiers, o: &RenderOptions) -> Option<Action> {
-        let a = arrays();
-        key_action(key, mods, &KeyContext { options: o, orthographic: false, arrays: &a, console_open: false })
+        key_action(key, mods, &KeyContext { options: o, orthographic: false, console_open: false })
     }
 
     fn opts(a: Option<Action>) -> Value {
@@ -381,12 +331,10 @@ mod tests {
         assert_eq!(opts(act(Key::R, n, &o)), json!({"raytracing": true}));
         assert_eq!(opts(act(Key::D, n, &o)), json!({"raytracing_denoise": true}));
         assert_eq!(opts(act(Key::B, n, &o)), json!({"scalar_bar": true}));
-        assert_eq!(opts(act(Key::S, n, &o)), json!({"scalar_coloring": ""}));
         let mut on = o.clone();
         on.edges = true;
         on.scalar_coloring = Some("p".into());
         assert_eq!(opts(act(Key::E, n, &on)), json!({"edges": false}));
-        assert_eq!(opts(act(Key::S, n, &on)), json!({"scalar_coloring": null}));
         assert_eq!(opts(act(Key::F, n, &o)), json!({"hdri_ambient": false}), "HDRI ambient defaults on");
         assert_eq!(opts(act(Key::F, n, &on)), json!({"hdri_ambient": false}));
         let mut off = o.clone();
@@ -410,16 +358,14 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(cyc(Key::O, &o), "cycle_point_sprites");
-        o.scalar_coloring = Some("p".into());
-        assert_eq!(opts(act(Key::C, n, &o)), json!({"scalar_coloring": "v", "scalar_component": null}));
-        assert_eq!(act(Key::Y, n, &o), None, "p has one component");
-        o.scalar_coloring = Some("v".into());
-        assert_eq!(opts(act(Key::Y, n, &o)), json!({"scalar_component": 0}));
-        o.scalar_component = Some(2);
-        assert_eq!(opts(act(Key::Y, n, &o)), json!({"scalar_component": null}));
-        assert_eq!(next_array(None, &arrays()).as_deref(), Some("p"));
-        assert_eq!(next_array(Some(""), &arrays()).as_deref(), Some("v"));
-        assert_eq!(next_array(None, &[]), None);
+        // F3D: C flips point/cell data, S cycles the array, Y the component; the work is in `cycle_coloring`.
+        let cycle = |k: Key| match act(k, Modifiers::NONE, &o) {
+            Some(Action::Command { name: "cycle_coloring", params }) => params["target"].as_str().unwrap().to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cycle(Key::C), "field");
+        assert_eq!(cycle(Key::S), "array");
+        assert_eq!(cycle(Key::Y), "component");
     }
 
     #[test]
@@ -438,8 +384,7 @@ mod tests {
         assert_eq!(act(Key::Colon, n, &o), Some(Action::OpenMinimalConsole));
         assert_eq!(act(Key::Semicolon, Modifiers::SHIFT, &o), Some(Action::OpenMinimalConsole));
         assert_eq!(act(Key::Semicolon, n, &o), None);
-        let a = arrays();
-        let c = KeyContext { options: &o, orthographic: true, arrays: &a, console_open: true };
+        let c = KeyContext { options: &o, orthographic: true, console_open: true };
         assert_eq!(key_action(Key::Escape, n, &c), Some(Action::CloseConsole));
     }
 
@@ -463,7 +408,7 @@ mod tests {
     #[test]
     fn every_toggle_is_a_valid_option_patch() {
         let mut o = RenderOptions::default();
-        for k in [Key::E, Key::G, Key::X, Key::S, Key::B, Key::Q, Key::A, Key::T, Key::R, Key::D, Key::F] {
+        for k in [Key::E, Key::G, Key::X, Key::B, Key::Q, Key::A, Key::T, Key::R, Key::D, Key::F] {
             let p = opts(act(k, Modifiers::NONE, &o));
             o.apply_json(&p).unwrap_or_else(|e| panic!("{k:?}: {e}"));
         }

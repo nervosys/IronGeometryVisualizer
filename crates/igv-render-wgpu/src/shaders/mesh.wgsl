@@ -61,6 +61,7 @@ struct VOut {
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) flags: u32,
     @location(6) scalar: f32,
+    @location(7) dcol: vec3<f32>,
 };
 
 @vertex
@@ -77,8 +78,13 @@ fn vs_main(in: VIn) -> VOut {
     o.color = in.color;
     o.flags = in.misc.x;
     o.scalar = 0.0;
+    o.dcol = vec3<f32>(0.5);
     if ((in.misc.x & 2u) != 0u) {
         o.scalar = scalars[in.vid];
+        // Direct scalars are decoded per vertex: the packed bits must not be interpolated.
+        if (has_flag(FLAG_SCALAR_DIRECT) && o.scalar > -3.0e38) {
+            o.dcol = direct_rgb(o.scalar);
+        }
     }
     return o;
 }
@@ -188,6 +194,8 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     if (has_flag(FLAG_SCALAR) && (in.flags & 2u) != 0u) {
         if (in.scalar < -3.0e38) {
             albedo = vec3<f32>(0.5);
+        } else if (has_flag(FLAG_SCALAR_DIRECT)) {
+            albedo = in.dcol;
         } else {
             albedo = textureSampleLevel(cmap_lut, samp_clamp, lut_uv(scalar_t(in.scalar)), 0.0).rgb;
         }

@@ -47,6 +47,7 @@ const FLAG_OVERRIDE_COLOR: u32 = 16u;
 const FLAG_OVERRIDE_METALLIC: u32 = 32u;
 const FLAG_OVERRIDE_ROUGHNESS: u32 = 64u;
 const FLAG_OPACITY: u32 = 128u;
+const FLAG_SCALAR_DIRECT: u32 = 256u;
 
 fn has_flag(f: u32) -> bool { return (frame.misc2.y & f) != 0u; }
 
@@ -107,6 +108,15 @@ fn scalar_t(v: f32) -> f32 {
     let lo = frame.misc1.z;
     let hi = frame.misc1.w;
     return clamp((v - lo) / max(hi - lo, 1e-30), 0.0, 1.0);
+}
+
+// Direct scalars (F3D `--coloring-component=-2`): the CPU packs the colour as 0x3F000000 | b << 16 | g << 8 | r
+// into the f32 slot (a normal float in [0.5, 2), so it survives a load untouched). The colour is display-referred
+// (sRGB); the result is linear.
+fn direct_rgb(s: f32) -> vec3<f32> {
+    let u = bitcast<u32>(s);
+    let c = vec3<f32>(f32(u & 255u), f32((u >> 8u) & 255u), f32((u >> 16u) & 255u)) / 255.0;
+    return srgb_decode(c);
 }
 
 fn lut_uv(t: f32) -> vec2<f32> {

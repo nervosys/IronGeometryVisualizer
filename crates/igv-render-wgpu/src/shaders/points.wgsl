@@ -45,6 +45,8 @@ fn point_vertex(pos: vec3<f32>, color: vec4<f32>, vid: u32, iid: u32) -> POut {
         let s = scalars[iid];
         if (s < -3.0e38) {
             c = vec4<f32>(0.5, 0.5, 0.5, 1.0);
+        } else if (has_flag(FLAG_SCALAR_DIRECT)) {
+            c = vec4<f32>(direct_rgb(s), 1.0);
         } else {
             c = vec4<f32>(textureSampleLevel(cmap_lut, cmap_samp, lut_uv(scalar_t(s)), 0.0).rgb, 1.0);
         }

@@ -10,8 +10,8 @@ use crate::scene_gpu::*;
 use crate::splats::{self, SplatRenderer};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use igv_scene::{
-    AntiAliasing, Camera, FrameMeta, Geometry, Image, LightKind, PointSprites, RenderBackend, RenderError,
-    RenderOptions, RenderOutput, Scene, ToneMapping,
+    AntiAliasing, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind, PointSprites, RenderBackend,
+    RenderError, RenderOptions, RenderOutput, Scene, ToneMapping,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -543,12 +543,22 @@ impl WgpuRenderer {
             return Ok(None);
         };
         self.ensure_cmap(options, approx);
+        // Resolve the array once for the whole scene (default name, alphabetical order, field), so every mesh and
+        // point set colours with the same one.
+        let all = igv_scene::coloring::collect_arrays(scene);
+        let Some(res) = igv_scene::coloring::resolve(&all, name, options.coloring_by_cells) else {
+            approx.push(format!("scalar array '{name}' not found on any visible geometry; colouring skipped"));
+            self.scalar_cache = None;
+            return Ok(None);
+        };
+        let (name, by_cells) = (res.name.as_str(), res.cells);
+        let comp = ColorComponent::from_option(options.scalar_component);
         let fp = self.scene_gpu.as_ref().map_or(0, |s| s.fingerprint);
         let mut key_bytes = fp.to_le_bytes().to_vec();
         key_bytes.extend_from_slice(name.as_bytes());
-        key_bytes.extend_from_slice(&options.scalar_component.unwrap_or(u32::MAX).to_le_bytes());
+        key_bytes.push(u8::from(by_cells));
+        key_bytes.extend_from_slice(&options.scalar_component.map_or(i32::MIN, |c| c.max(-2)).to_le_bytes());
         let key = igv_scene::fnv1a(&key_bytes);
-        let comp = options.scalar_component;
 
         let cached = self.scalar_cache.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| *r);
         let auto = if let Some(r) = cached {
@@ -566,6 +576,7 @@ impl WgpuRenderer {
                 max_texture: self.max_texture_dim,
             };
             let mut range: Option<(f32, f32)> = None;
+            let direct = comp == ColorComponent::Direct;
             let mut merge = |r: Option<(f32, f32)>| {
                 if let Some((lo, hi)) = r {
                     range = Some(range.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
@@ -573,15 +584,23 @@ impl WgpuRenderer {
             };
             for (i, m) in scene.meshes.iter().enumerate() {
                 if let Some(Some(g)) = sg.meshes.get_mut(i) {
-                    if upload_mesh_scalars(&ctx, g, m, name, comp) {
-                        merge(find_array(&m.scalars, name).and_then(|a| a.range(comp)));
+                    if upload_mesh_scalars(&ctx, g, m, name, by_cells, comp) {
+                        merge(if direct {
+                            Some((0.0, 1.0))
+                        } else {
+                            find_array(&m.scalars, name, by_cells).and_then(|a| a.range(comp.index()))
+                        });
                     }
                 }
             }
             for (i, p) in scene.points.iter().enumerate() {
                 if let Some(Some(g)) = sg.points.get_mut(i) {
-                    if upload_point_scalars(&ctx, g, p, name, comp) {
-                        merge(find_array(&p.scalars, name).and_then(|a| a.range(comp)));
+                    if upload_point_scalars(&ctx, g, p, name, by_cells, comp) {
+                        merge(if direct {
+                            Some((0.0, 1.0))
+                        } else {
+                            find_array(&p.scalars, name, by_cells).and_then(|a| a.range(comp.index()))
+                        });
                     }
                 }
             }
@@ -592,6 +611,9 @@ impl WgpuRenderer {
             approx.push(format!("scalar array '{name}' not found on any visible geometry; colouring skipped"));
             return Ok(None);
         };
+        if comp == ColorComponent::Direct {
+            return Ok(Some((0.0, 1.0)));
+        }
         let (mut lo, mut hi) = options.scalar_range.map_or(auto, |r| (r[0], r[1]));
         if hi <= lo {
             hi = lo + 1e-6;
@@ -974,6 +996,10 @@ impl WgpuRenderer {
         self.splats.sync_scene(scene);
         let splat_limit = self.max_storage_binding.min(self.max_buffer);
         let scalar_on = scalar_range.is_some();
+        // F3D draws no scalar bar for direct scalars (the values are colours, not a scale).
+        let scalar_direct =
+            scalar_on && ColorComponent::from_option(options.scalar_component) == ColorComponent::Direct;
+        let scalar_bar = options.scalar_bar && scalar_on && !scalar_direct;
         for inst in scene.instances.iter().filter(|i| i.visible) {
             let m_world = inst.matrix();
             let mat_idx = inst.material.filter(|&i| i < scene.materials.len()).unwrap_or(default_mat);
@@ -1318,7 +1344,7 @@ impl WgpuRenderer {
             if options.axes {
                 p.ensure(d, l, PipeKey::Axes);
             }
-            if options.scalar_bar && scalar_on {
+            if scalar_bar {
                 p.ensure(d, l, PipeKey::Bar);
             }
         }
@@ -1337,6 +1363,9 @@ impl WgpuRenderer {
         }
         if scalar_on {
             flags |= FLAG_SCALAR;
+        }
+        if scalar_direct {
+            flags |= FLAG_SCALAR_DIRECT;
         }
         if options.override_color.is_some() {
             flags |= FLAG_OVERRIDE_COLOR;
@@ -1388,7 +1417,7 @@ impl WgpuRenderer {
             ],
             edge_color: [options.edge_color[0], options.edge_color[1], options.edge_color[2], 1.0],
             misc3: [shadow_texel, 0.0008, (diag * 0.05) as f32, 1.5],
-            misc4: if options.scalar_bar && scalar_on {
+            misc4: if scalar_bar {
                 let bw = 22.0 * ps;
                 let bh = (ih as f32 * 0.5).max(40.0);
                 [iw as f32 - bw - 56.0 * ps, (ih as f32 - bh) * 0.5, bw, bh]
@@ -1807,7 +1836,7 @@ impl WgpuRenderer {
             pass.set_bind_group(1, &hdr_bg, &[]);
             pass.draw(0..3, 0..1);
         }
-        let bar_on = options.scalar_bar && scalar_on;
+        let bar_on = scalar_bar;
         if options.axes || bar_on {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay"),

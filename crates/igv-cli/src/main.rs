@@ -155,9 +155,13 @@ struct Cli {
     /// Array to colour by (F3D --coloring-array). Implies --scalar-coloring.
     #[arg(long = "coloring-array")]
     coloring_array: Option<String>,
-    /// Component index (F3D -y/--coloring-component); -1 = magnitude.
+    /// Component index (F3D -y/--coloring-component): -1 = magnitude (the default), -2 = direct scalars (the values
+    /// are L, LA, RGB or RGBA colours), n >= 0 = that component. A bare flag means -2.
     #[arg(long = "coloring-component", short = 'y', allow_negative_numbers = true)]
     coloring_component: Option<i32>,
+    /// Look for the colouring array on the cells instead of the points (F3D -c/--coloring-by-cells).
+    #[arg(long = "coloring-by-cells", short = 'c')]
+    coloring_by_cells: bool,
     /// Scalar range MIN,MAX (F3D --coloring-range).
     #[arg(long = "coloring-range")]
     coloring_range: Option<String>,
@@ -355,9 +359,13 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         o.insert("scalar_coloring".into(), json!(""));
     }
     if let Some(v) = cli.coloring_component {
-        if v >= 0 {
+        // -1 is the magnitude (unset); -2 is direct scalars; anything else below zero is not a mode.
+        if v >= 0 || v == -2 {
             o.insert("scalar_component".into(), json!(v));
         }
+    }
+    if cli.coloring_by_cells {
+        o.insert("coloring_by_cells".into(), json!(true));
     }
     if let Some(r) = &cli.coloring_range {
         o.insert("scalar_range".into(), json!(parse_list(r, 2, "--coloring-range")?));
@@ -589,11 +597,30 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     }
 }
 
+/// F3D's `-y` / `--coloring-component` has an implicit value of -2 (direct scalars): without a value the flag alone
+/// means that. clap cannot tell a following file name from a value, so a bare flag (not followed by an integer and
+/// not written with `=`) gets `=-2` here.
+fn bare_component_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    let mut out = Vec::with_capacity(args.len());
+    for (i, a) in args.iter().enumerate() {
+        if a == "-y" || a == "--coloring-component" {
+            let has_value = args.get(i + 1).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<i32>().is_ok());
+            if !has_value {
+                out.push(format!("--coloring-component={}", -2).into());
+                continue;
+            }
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         .target(env_logger::Target::Stderr)
         .init();
-    let mut cli = Cli::parse();
+    let mut cli = Cli::parse_from(bare_component_args(std::env::args_os()));
     // Stdin model (`-`) and configuration files; the guard removes the spooled stdin file at exit.
     let (cfg, _stdin_guard) = match pipe::prepare(&mut cli) {
         Ok(x) => x,
@@ -612,5 +639,40 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn norm(a: &[&str]) -> Vec<String> {
+        bare_component_args(a.iter().map(std::ffi::OsString::from))
+            .into_iter()
+            .map(|s| s.to_string_lossy().into())
+            .collect()
+    }
+
+    #[test]
+    fn bare_component_flag_means_direct_scalars() {
+        assert_eq!(norm(&["igv", "-y", "model.vtp"]), ["igv", "--coloring-component=-2", "model.vtp"]);
+        assert_eq!(norm(&["igv", "-s", "--coloring-component"]), ["igv", "-s", "--coloring-component=-2"]);
+        // A value (also a negative one) is left alone, and so is the `=` form.
+        assert_eq!(norm(&["igv", "-y", "1", "m.vtp"]), ["igv", "-y", "1", "m.vtp"]);
+        assert_eq!(norm(&["igv", "-y", "-1", "m.vtp"]), ["igv", "-y", "-1", "m.vtp"]);
+        assert_eq!(norm(&["igv", "--coloring-component=2"]), ["igv", "--coloring-component=2"]);
+    }
+
+    #[test]
+    fn coloring_flags_parse() {
+        let cli = Cli::try_parse_from(bare_component_args(
+            ["igv", "-s", "-c", "-y", "m.vtp"].iter().map(std::ffi::OsString::from),
+        ))
+        .unwrap();
+        assert!(cli.scalar_coloring && cli.coloring_by_cells);
+        assert_eq!(cli.coloring_component, Some(-2));
+        let cli = Cli::try_parse_from(["igv", "--coloring-by-cells", "--coloring-component=1", "m.vtp"]).unwrap();
+        assert!(cli.coloring_by_cells);
+        assert_eq!(cli.coloring_component, Some(1));
     }
 }

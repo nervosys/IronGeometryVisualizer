@@ -104,6 +104,7 @@ pub const FLAG_OVERRIDE_COLOR: u32 = 16;
 pub const FLAG_OVERRIDE_METALLIC: u32 = 32;
 pub const FLAG_OVERRIDE_ROUGHNESS: u32 = 64;
 pub const FLAG_OPACITY: u32 = 128;
+pub const FLAG_SCALAR_DIRECT: u32 = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

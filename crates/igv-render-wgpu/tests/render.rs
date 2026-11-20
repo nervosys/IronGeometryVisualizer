@@ -1093,3 +1093,103 @@ fn light_intensity_scales_brightness_and_default_is_unchanged() {
         assert!(mean_luma(&dark.image) < l, "intensity 0 is darkest");
     });
 }
+
+fn array_sphere() -> Scene {
+    let mut mesh = uv_sphere(1.0, 32, 64, [0.0; 3]);
+    let tris = mesh.indices.len() / 3;
+    // A point field that varies with height and a cell field that is uniformly at the top of its range.
+    mesh.scalars.push(ScalarArray {
+        name: "height".into(),
+        location: ScalarLocation::Point,
+        components: 1,
+        values: mesh.positions.iter().map(|p| p[1]).collect(),
+        units: None,
+    });
+    mesh.scalars.push(ScalarArray {
+        name: "cell_id".into(),
+        location: ScalarLocation::Cell,
+        components: 1,
+        values: (0..tris).map(|i| (i % 64) as f32).collect(),
+        units: None,
+    });
+    // A 3-component point array whose components differ: x, y, z.
+    mesh.scalars.push(ScalarArray {
+        name: "pos".into(),
+        location: ScalarLocation::Point,
+        components: 3,
+        values: mesh.positions.iter().flat_map(|p| [p[0], p[1], p[2]]).collect(),
+        units: None,
+    });
+    let mut scene = Scene::new("arrays");
+    scene.add_mesh(mesh, None);
+    scene
+}
+
+#[test]
+fn cell_colouring_picks_the_cell_field() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 5.0);
+        let scene = array_sphere();
+        let mut o = opts(256, 256);
+        o.scalar_coloring = Some("height".into());
+        let point = render(r, &scene, &cam, &o);
+        // Without -c an empty name takes the point array; with -c it must take the cell array instead.
+        let mut empty = o.clone();
+        empty.scalar_coloring = Some(String::new());
+        let by_point = render(r, &scene, &cam, &empty);
+        assert_eq!(by_point.image.hash(), point.image.hash());
+        let mut cells = empty.clone();
+        cells.coloring_by_cells = true;
+        let by_cell = render(r, &scene, &cam, &cells);
+        assert!(diff_pixels(&by_point.image, &by_cell.image) > 3000, "-c did not switch to the cell array");
+    });
+}
+
+#[test]
+fn component_selection_changes_the_colouring() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 5.0);
+        let scene = array_sphere();
+        let mut o = opts(256, 256);
+        o.scalar_coloring = Some("pos".into());
+        let magnitude = render(r, &scene, &cam, &o);
+        let mut x = o.clone();
+        x.scalar_component = Some(0);
+        let cx = render(r, &scene, &cam, &x);
+        let mut y = o.clone();
+        y.scalar_component = Some(1);
+        let cy = render(r, &scene, &cam, &y);
+        assert!(diff_pixels(&magnitude.image, &cx.image) > 3000, "component 0 equals magnitude");
+        assert!(diff_pixels(&cx.image, &cy.image) > 3000, "component 0 equals component 1");
+    });
+}
+
+#[test]
+fn direct_scalars_use_the_values_as_colours() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut mesh = uv_sphere(1.0, 32, 64, [0.0; 3]);
+        let n = mesh.positions.len();
+        mesh.scalars.push(ScalarArray {
+            name: "rgb".into(),
+            location: ScalarLocation::Point,
+            components: 3,
+            values: (0..n).flat_map(|_| [1.0, 0.0, 0.0]).collect(),
+            units: None,
+        });
+        let mut scene = Scene::new("direct");
+        scene.add_mesh(mesh, None);
+        let mut o = opts(256, 256);
+        o.scalar_coloring = Some("rgb".into());
+        o.scalar_component = Some(-2);
+        let img = render(r, &scene, &cam, &o);
+        let c = pixel(&img.image, 128, 128);
+        // Lit, so a white specular tint is added; the hue must still be clearly red.
+        assert!(c[0] > 100 && c[0] > c[1] + 60 && c[0] > c[2] + 60, "expected red, got {c:?}");
+        // No scalar bar is drawn for direct colours, so the right-hand edge stays background.
+        let mut bar = o.clone();
+        bar.scalar_bar = true;
+        let with_bar = render(r, &scene, &cam, &bar);
+        assert_eq!(with_bar.image.hash(), img.image.hash());
+    });
+}

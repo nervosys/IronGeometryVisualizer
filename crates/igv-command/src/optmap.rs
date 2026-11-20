@@ -19,6 +19,8 @@ pub enum Conv {
     AaBool,
     /// Boolean to scalar colouring (`""` = first array / `null`).
     SciVisBool,
+    /// Colouring component: -1 is the magnitude (`null`), -2 is direct scalars, `n >= 0` is a component.
+    ColorComponent,
     /// Integer, where a negative value means unset (`null`): magnitude for a component, smooth for a discretization.
     Component,
 }
@@ -32,7 +34,8 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("model.material.roughness", "override_roughness", Conv::Plain),
     ("model.scivis.enable", "scalar_coloring", Conv::SciVisBool),
     ("model.scivis.array_name", "scalar_coloring", Conv::Plain),
-    ("model.scivis.component", "scalar_component", Conv::Component),
+    ("model.scivis.component", "scalar_component", Conv::ColorComponent),
+    ("model.scivis.cells", "coloring_by_cells", Conv::Plain),
     ("model.scivis.range", "scalar_range", Conv::Plain),
     ("model.scivis.colormap", "colormap", Conv::Plain),
     ("model.scivis.discretization", "colormap_discretization", Conv::Component),
@@ -125,9 +128,21 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
         Conv::ToneBool => Ok(json!(if parse_bool(value)? { "khronos" } else { "none" })),
         Conv::AaBool => Ok(json!(if parse_bool(value)? { "fxaa" } else { "none" })),
         Conv::SciVisBool => Ok(if parse_bool(value)? { json!("") } else { Value::Null }),
+        Conv::ColorComponent => {
+            let n = parse_num(value)? as i64;
+            Ok(match n {
+                -2 => json!(-2),
+                n if n >= 0 => json!(n),
+                _ => Value::Null,
+            })
+        }
         Conv::Component => {
             let n = parse_num(value)? as i64;
             Ok(if n < 0 { Value::Null } else { json!(n) })
+        }
+        Conv::Plain if key == "scalar_component" => {
+            let n = parse_num(value)? as i64;
+            Ok(if n < 0 && n != -2 { Value::Null } else { json!(n) })
         }
         Conv::Plain => match current {
             Value::Bool(_) => Ok(json!(parse_bool(value)?)),
@@ -153,7 +168,13 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
                     }
                 }
                 if let Ok(n) = value.parse::<f64>() {
-                    return Ok(if n.fract() == 0.0 && n >= 0.0 { json!(n as u64) } else { json!(n) });
+                    return Ok(if n.fract() == 0.0 && n >= 0.0 {
+                        json!(n as u64)
+                    } else if n.fract() == 0.0 && n >= -1e9 {
+                        json!(n as i64)
+                    } else {
+                        json!(n)
+                    });
                 }
                 if value.contains(',') {
                     return Ok(json!(parse_numbers(value)?));

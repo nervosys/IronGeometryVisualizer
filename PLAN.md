@@ -281,9 +281,9 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 
 ### M8: scientific visualisation (phase 6)
 
-- [ ] Cell colouring (`-c`), the point/cell cycle (C), array cycling (S), component `-2` direct values, and
+- [x] Cell colouring (`-c`), the point/cell cycle (C), array cycling (S), component `-2` direct values, and
       `print_coloring_info`.
-- [ ] dragon.vtu (dE 7.1): colour by the Normals array, as F3D does.
+- [ ] dragon.vtu (dE 7.1): colour by the Normals array, as F3D does. Blocked on the converter, whose VTK XML reader turns `Normals` into the normal attribute.
 - [ ] Volume rendering (`-v`, `-i`, opacity map and file, V and I): GPU ray marching, with the same transfer
       functions on RTX. This needs image volumes in the converter (`.vti`, `.mhd`, NRRD, DICOM).
 - [ ] Normal glyphs (`--normal-glyphs`), then streamlines, iso-surfaces and slices as GPU passes.

@@ -145,6 +145,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({}), &[]),
         },
         CommandSpec {
+            name: "cycle_coloring",
+            summary: "Cycle the scalar colouring (F3D keys C, S, Y): `field` flips point data / cell data, `array` steps through the arrays of the field in alphabetical order and back to no colouring, `component` steps magnitude, 0..n-1, direct scalars (-2). Returns the new settings and a printable `text`.",
+            params: obj(json!({"target": {"type": "string", "enum": ["field", "array", "component"]}}), &["target"]),
+        },
+        CommandSpec {
+            name: "print_coloring_info",
+            summary: "Describe the scalar colouring in effect (field, array, component) and list the arrays available on points and cells; `text` is F3D's one-line wording.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
             name: "alias",
             summary: "Define a command alias (`alias name command`: a script or console line starting with name runs command; later words are appended). With only name, show that alias; with neither, list all.",
             params: obj(
@@ -405,6 +415,7 @@ impl Session {
                     | "run_script"
                     | "print"
                     | "print_config_info"
+                    | "print_coloring_info"
                     | "stats"
                     | "get_options"
                     | "get_camera"
@@ -546,6 +557,21 @@ impl Session {
             "cycle_point_sprites" => {
                 self.options.point_sprites = self.options.point_sprites.next();
                 Ok(json!({"point_sprites": self.options.point_sprites.name()}))
+            }
+            "cycle_coloring" => {
+                let t = str_param(p, "target")?;
+                let target = igv_scene::ColoringTarget::parse(t).ok_or_else(|| {
+                    CommandError::params(format!("cycle_coloring takes field, array or component, got '{t}'"))
+                })?;
+                let all = igv_scene::coloring::collect_arrays(&self.scene);
+                let next =
+                    igv_scene::coloring::cycle(&all, &igv_scene::ColoringState::from_options(&self.options), target);
+                next.apply_to(&mut self.options);
+                Ok(self.coloring_info(&all))
+            }
+            "print_coloring_info" => {
+                let all = igv_scene::coloring::collect_arrays(&self.scene);
+                Ok(self.coloring_info(&all))
             }
             "alias" => {
                 let name = p.get("name").and_then(Value::as_str);
@@ -779,6 +805,34 @@ impl Session {
             }
             other => Err(CommandError::new("unknown_command", format!("unknown command '{other}'"))),
         }
+    }
+
+    /// The colouring settings and the available arrays, as `print_coloring_info` and `cycle_coloring` report them.
+    fn coloring_info(&self, all: &[igv_scene::ColorArray]) -> Value {
+        use igv_scene::coloring::{arrays_at, describe, resolve};
+        let st = igv_scene::ColoringState::from_options(&self.options);
+        let cur = st.array.as_deref().and_then(|n| resolve(all, n, st.by_cells));
+        let list = |cells: bool| -> Vec<Value> {
+            arrays_at(all, cells).iter().map(|a| json!({"name": a.name, "components": a.components})).collect()
+        };
+        let mut text = describe(all, &st);
+        if self.options.scalar_coloring.is_some() {
+            if let Some(r) = self.options.scalar_range {
+                text += &format!(", range [{}, {}]", r[0], r[1]);
+            }
+        }
+        json!({
+            "enabled": st.array.is_some(),
+            "field": if cur.map_or(st.by_cells, |a| a.cells) { "cells" } else { "points" },
+            "array": cur.map(|a| a.name.clone()),
+            "components": cur.map(|a| a.components),
+            "component": st.component.unwrap_or(-1),
+            "direct": st.component == Some(-2),
+            "range": self.options.scalar_range,
+            "point_arrays": list(false),
+            "cell_arrays": list(true),
+            "text": text,
+        })
     }
 
     fn options_json(&self) -> Value {
@@ -1185,6 +1239,97 @@ mod tests {
             );
         }
         assert_eq!(seen, ["sphere", "gaussian", "circle", "stddev", "bound", "cross", "none"]);
+    }
+
+    /// A session whose scene carries point arrays `p` (1 component) and `v` (3) and cell arrays `c` (1) and `w` (4).
+    fn scivis_session() -> Session {
+        use igv_scene::{ScalarArray, ScalarLocation};
+        let mut s = session();
+        let mk = |n: &str, comps: u32, loc, len: usize| ScalarArray {
+            name: n.into(),
+            location: loc,
+            components: comps,
+            values: vec![0.5; len * comps as usize],
+            units: None,
+        };
+        let mut m = MeshData {
+            name: "tri".into(),
+            positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        m.scalars = vec![
+            mk("v", 3, ScalarLocation::Point, 3),
+            mk("p", 1, ScalarLocation::Point, 3),
+            mk("w", 4, ScalarLocation::Cell, 1),
+            mk("c", 1, ScalarLocation::Cell, 1),
+        ];
+        s.scene = Scene::new("sv");
+        s.scene.add_mesh(m, None);
+        s
+    }
+
+    #[test]
+    fn cycle_coloring_array_field_and_component() {
+        let mut s = scivis_session();
+        let r = s.execute("cycle_coloring", json!({"target": "array"})).unwrap();
+        assert_eq!(r["array"], "p", "arrays cycle in alphabetical order");
+        assert_eq!(r["field"], "points");
+        assert_eq!(s.options.scalar_coloring.as_deref(), Some("p"));
+        let r = s.execute("cycle_coloring", json!({"target": "array"})).unwrap();
+        assert_eq!(r["array"], "v");
+        assert_eq!(r["components"], 3);
+        // Component: magnitude -> 0 -> 1 -> 2 -> direct -> magnitude.
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let r = s.execute("cycle_coloring", json!({"target": "component"})).unwrap();
+            seen.push(r["component"].as_i64().unwrap());
+        }
+        assert_eq!(seen, [0, 1, 2, -2, -1]);
+        // Field: point array index 1 (v) -> cell index 1 (w); the component (magnitude) stays valid.
+        let r = s.execute("cycle_coloring", json!({"target": "field"})).unwrap();
+        assert_eq!(r["field"], "cells");
+        assert_eq!(r["array"], "w");
+        assert!(s.options.coloring_by_cells);
+        // Past the last cell array colouring turns off.
+        let r = s.execute("cycle_coloring", json!({"target": "array"})).unwrap();
+        assert_eq!(r["enabled"], false);
+        assert_eq!(s.options.scalar_coloring, None);
+        assert!(s.execute("cycle_coloring", json!({"target": "nope"})).is_err());
+    }
+
+    #[test]
+    fn print_coloring_info_lists_arrays_and_describes_the_state() {
+        let mut s = scivis_session();
+        let r = s.execute("print_coloring_info", json!({})).unwrap();
+        assert_eq!(r["text"], "Not coloring");
+        assert_eq!(r["point_arrays"].as_array().unwrap().len(), 2);
+        assert_eq!(r["cell_arrays"][0]["name"], "c");
+        s.execute("set_options", json!({"options": {"scalar_coloring": "", "scalar_component": -2}})).unwrap();
+        let r = s.execute("print_coloring_info", json!({})).unwrap();
+        assert_eq!(r["text"], "Coloring using point array named p, Direct Scalars");
+        assert_eq!(r["direct"], true);
+        s.execute("set_options", json!({"options": {"coloring_by_cells": true, "scalar_component": null}})).unwrap();
+        let r = s.execute("print_coloring_info", json!({})).unwrap();
+        assert_eq!(r["text"], "Coloring using cell array named c, Magnitude");
+        // Info commands are not recorded in the history.
+        assert!(s.history.iter().all(|h| h["name"] != "print_coloring_info"));
+    }
+
+    #[test]
+    fn coloring_options_by_f3d_name() {
+        let mut s = scivis_session();
+        s.execute("set", json!({"option": "model.scivis.cells", "value": "true"})).unwrap();
+        assert!(s.options.coloring_by_cells);
+        s.execute("set", json!({"option": "model.scivis.component", "value": "-2"})).unwrap();
+        assert_eq!(s.options.scalar_component, Some(-2));
+        s.execute("set", json!({"option": "model.scivis.component", "value": "-1"})).unwrap();
+        assert_eq!(s.options.scalar_component, None);
+        s.execute("set", json!({"option": "model.scivis.component", "value": "2"})).unwrap();
+        assert_eq!(s.options.scalar_component, Some(2));
+        // The igv key accepts -2 as well.
+        s.execute("set", json!({"option": "scalar_component", "value": "-2"})).unwrap();
+        assert_eq!(s.options.scalar_component, Some(-2));
     }
 
     #[test]
