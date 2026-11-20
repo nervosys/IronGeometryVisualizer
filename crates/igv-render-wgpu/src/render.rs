@@ -129,6 +129,10 @@ pub struct WgpuRenderer {
     default_env: Option<Arc<Env>>,
     env_cache: Vec<(EnvKey, Arc<Env>)>,
     cmaps: HashMap<String, (wgpu::Texture, wgpu::TextureView)>,
+    /// Colour maps that failed to resolve (keyed like `cmaps`; the entry holds the default map instead) and why.
+    cmap_errors: HashMap<String, String>,
+    /// Key in `cmaps` of the map used by the current frame.
+    cmap_key: String,
     scalar_cache: Option<(u64, Option<(f32, f32)>)>,
     targets: Option<Targets>,
     shadow: Option<Tex>,
@@ -146,6 +150,8 @@ pub struct WgpuRenderer {
     final_shader: Option<FinalShaderGpu>,
     /// Image the normal final pass writes when a final shader runs: (texture, render view, raw non-sRGB view, w, h, format).
     final_tex: Option<FinalTex>,
+    /// Final shader source that failed to compile, with the error (not recompiled until the source changes).
+    final_shader_failed: Option<(String, String)>,
 }
 
 type FinalTex = (wgpu::Texture, wgpu::TextureView, wgpu::TextureView, u32, u32, wgpu::TextureFormat);
@@ -293,6 +299,8 @@ impl WgpuRenderer {
             default_env: None,
             env_cache: Vec::new(),
             cmaps: HashMap::new(),
+            cmap_errors: HashMap::new(),
+            cmap_key: String::new(),
             scalar_cache: None,
             targets: None,
             shadow: None,
@@ -307,6 +315,7 @@ impl WgpuRenderer {
             readback: None,
             final_shader: None,
             final_tex: None,
+            final_shader_failed: None,
             splats,
         }
     }
@@ -468,12 +477,29 @@ impl WgpuRenderer {
         Ok(())
     }
 
-    fn ensure_cmap(&mut self, name: &str) -> Result<(), RenderError> {
-        let key = name.trim().to_ascii_lowercase();
-        if self.cmaps.contains_key(&key) {
-            return Ok(());
+    /// Make the colour map of `options` available and remember its key. As F3D does, a map that cannot be loaded is
+    /// logged and replaced by the default `f3d` map instead of failing the frame.
+    fn ensure_cmap(&mut self, options: &RenderOptions, approx: &mut Vec<String>) {
+        let disc = options.colormap_discretization;
+        let key = colormap::cache_key(&options.colormap, disc);
+        self.cmap_key = key.clone();
+        if !self.cmaps.contains_key(&key) {
+            let data = colormap::lut_rgba8(&options.colormap, disc).unwrap_or_else(|e| {
+                log::warn!("{e}; using the default colormap");
+                self.cmap_errors.insert(key.clone(), e);
+                colormap::lut_rgba8("f3d", disc).expect("default colormap")
+            });
+            self.upload_cmap(key.clone(), &data);
         }
-        let data = colormap::lut_rgba8(name).map_err(RenderError::Unsupported)?;
+        if let Some(e) = self.cmap_errors.get(&key) {
+            approx.push(format!(
+                "colormap '{}' not usable ({e}); the default colormap was used",
+                options.colormap.trim()
+            ));
+        }
+    }
+
+    fn upload_cmap(&mut self, key: String, data: &[u8]) {
         let tex = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {
@@ -487,11 +513,10 @@ impl WgpuRenderer {
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &data,
+            data,
         );
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         self.cmaps.insert(key, (tex, view));
-        Ok(())
     }
 
     /// Upload scalar data for the requested array; returns the value range when colouring is active.
@@ -517,7 +542,7 @@ impl WgpuRenderer {
             self.scalar_cache = None;
             return Ok(None);
         };
-        self.ensure_cmap(&options.colormap)?;
+        self.ensure_cmap(options, approx);
         let fp = self.scene_gpu.as_ref().map_or(0, |s| s.fingerprint);
         let mut key_bytes = fp.to_le_bytes().to_vec();
         key_bytes.extend_from_slice(name.as_bytes());
@@ -674,10 +699,35 @@ impl WgpuRenderer {
                 )));
             }
         };
-        let fs_on = match options.final_shader.as_deref().filter(|c| !c.trim().is_empty()) {
+        let mut fs_notes: Vec<String> = Vec::new();
+        let mut final_src = options.final_shader.as_deref().filter(|c| !c.trim().is_empty());
+        if let Some(src) = final_src {
+            // F3D only warns about a source without `pixel` and ignores it.
+            if !src.contains("pixel") {
+                log::warn!("Final shader must define a function named \"pixel\"");
+                fs_notes.push("final shader ignored: it must define a function named \"pixel\"".into());
+                final_src = None;
+            }
+        }
+        let fs_on = match final_src {
             Some(src) => {
+                if let Some((bad, msg)) = &self.final_shader_failed {
+                    if bad == src {
+                        // Known-bad source: do not recompile it every frame.
+                        return Err(RenderError::Unsupported(msg.clone()));
+                    }
+                }
                 if self.final_shader.as_ref().map(|f| f.source()) != Some(src) {
-                    self.final_shader = Some(FinalShaderGpu::new(&self.device, src).map_err(RenderError::Unsupported)?);
+                    match FinalShaderGpu::new(&self.device, src) {
+                        Ok(f) => {
+                            self.final_shader = Some(f);
+                            self.final_shader_failed = None;
+                        }
+                        Err(e) => {
+                            self.final_shader_failed = Some((src.to_string(), e.clone()));
+                            return Err(RenderError::Unsupported(e));
+                        }
+                    }
                 }
                 let stale = self.final_tex.as_ref().is_none_or(|t| t.3 != w || t.4 != h || t.5 != format);
                 if stale {
@@ -702,10 +752,13 @@ impl WgpuRenderer {
                 }
                 true
             }
-            None => false,
+            None => {
+                self.final_tex = None;
+                false
+            }
         };
         let t0 = Instant::now();
-        let mut approx: Vec<String> = Vec::new();
+        let mut approx: Vec<String> = fs_notes;
 
         // Resolution and anti-aliasing.
         let want_ssaa = options.anti_aliasing == AntiAliasing::Ssaa;
@@ -1417,8 +1470,8 @@ impl WgpuRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: draw_binding },
             ],
         });
-        let cmap_key = options.colormap.trim().to_ascii_lowercase();
-        let cmap_view = if scalar_on { self.cmaps.get(&cmap_key).map_or(&d.dummy_lut, |c| &c.1) } else { &d.dummy_lut };
+        let cmap_view =
+            if scalar_on { self.cmaps.get(&self.cmap_key).map_or(&d.dummy_lut, |c| &c.1) } else { &d.dummy_lut };
         let targets = self.targets.as_ref().expect("targets");
         let ao_view = if ao_on { &targets.ao.as_ref().expect("ao").blur.view } else { &d.white_r8 };
         let shadow_view = if shadow_active { &self.shadow.as_ref().expect("shadow").view } else { &d.dummy_depth };

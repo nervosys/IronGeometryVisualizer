@@ -22,7 +22,7 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 130 | 50 | 80 |
+| 1. Options (`03-OPTIONS.md`) | 130 | 51 | 79 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 21 | 55 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 22 | 25 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
@@ -31,7 +31,7 @@ Sources (read-only):
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 80 todo options, 3 are plugin options marked `n/a`.
+Of the 79 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -162,7 +162,7 @@ Of the 80 todo options, 3 are plugin options marked `n/a`.
 | `-b`, `--coloring-scalar-bar` | bool, false | `RenderOptions.scalar_bar` | 6 | mapped |
 | `--colormap-file=<name>` | string | `--colormap-file` sets `RenderOptions.colormap = "file:<name>"`; path, file name or stem, searched in the current dir, user dir, F3D install dir (`colormap.rs`) | 6 | mapped |
 | `--colormap=<colormap>` | colormap spec | `RenderOptions.colormap` (names, or `val,color,val,color,...` / `val,r,g,b,...` stops; named colours are CSS basics only, see note 7) | 6 | mapped |
-| `--colormap-discretization=<colors>` | int | — | 6 | todo |
+| `--colormap-discretization=<colors>` | int | `RenderOptions.colormap_discretization` (`Option<u32>`; N > 0 quantises the 256-entry table into N bands as VTK does, `colormap.rs` `lut_rgba8`; below 1 stays smooth) | 6 | mapped |
 | `--volume-opacity-file=<name>` | string | — | 6 | todo |
 | `--volume-opacity-map=<value, opacity>` | vector of double, `0.0,0.0,1.0,1.0` | — | 6 | todo |
 | `-v`, `--volume` | bool, false | — | 6 | todo |
@@ -537,7 +537,7 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 7. **Final shader language.** Resolved: F3D GLSL runs unchanged (wrapped in a GLSL 450 fragment shader, translated by naga `glsl-in` to WGSL; `texture(source, uv)` is v-flipped to emulate OpenGL's bottom-left origin; `textureLod`/`texelFetch` are not remapped). It runs after the normal final pass on display-referred values, in the wgpu backend and its headless `--output` path. The RTX backend ignores it. `time` is `RenderOptions.final_shader_time` (0 headless). Compile errors are returned as `RenderError::Unsupported`. Fixtures: `crates/igv-render-wgpu/tests/final_shaders/*.glsl`. Colour map notes: the nine bundled maps are F3D's own 256x1 PNGs embedded in the binary; colour names cover CSS basics and `f3d_*` only, not the full VTK list; only formats the `image` crate decodes are read (no slc/MR/CT/mhd/pic), so the row "Colour map image formats" stays todo.
 8. **igv-only fields** (not in F3D 03): `edge_color`, `shadows`, `exposure`, `max_bounces`, `deterministic`, `seed`.
 9. **igv-only commands** (not in F3D 07): `list_scene`, `set_visibility`, `get_camera`, `fit`, `pick`, `measure`, `history`, `replay`, `describe` (partly). Two names clash with F3D with different meanings: `set_camera` (vectors, not named views) and `clear` (scene, not console).
-10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `colormap` (no `--colormap-discretization`), `--multi-file-mode` (covers `all` only), `--camera-zoom-factor` (`zoom` is relative, not absolute).
+10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `--multi-file-mode` (covers `all` only), `--camera-zoom-factor` (`zoom` is relative, not absolute).
 11. **Replace vs multiply.** `override_color`, `override_roughness` and `override_metallic` replace material values. F3D multiplies them with texture values. Revisit once textures exist in Phase 3.
 12. **Repeated rows.** Ctrl+Y and Ctrl+Z appear under Bindings and Scene Hotkeys, counted once. C/S/Y appear under Bindings and Cycling Coloring, counted once. K appears under 2D Mode and Bindings, counted once. The F3D `add_files` command appears in both layers and is listed twice.
 13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader carries no materials, so a loose textured `.usda` renders untextured.

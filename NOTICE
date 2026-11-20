@@ -1,0 +1,22 @@
+igv third-party assets embedded in the binary
+=============================================
+
+igv itself is dual-licensed under MIT or Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE). The binary also embeds the
+following third-party assets. Rust crate dependencies are not listed here; see Cargo.lock and each crate's licence.
+
+1. F3D colour maps
+   Files:   crates/igv-render-wgpu/assets/colormaps/*.png
+            (cividis, cubehelix, gist_earth, hot, inferno, magma, plasma, seismic, viridis)
+   Source:  F3D, resources/colormaps (https://github.com/f3d-app/f3d)
+   Licence: F3D is BSD-3-Clause, Copyright 2019-2021 Kitware SAS, 2021-2025 Michael Migliore, Mathieu Westphal,
+            2025 F3D-APP Foundation. The map data comes from upstream projects under BSD-3-Clause (cividis,
+            gist_earth), BSD-2-Clause (cubehelix), PSF (hot, seismic) and CC0 (inferno, magma, plasma, viridis).
+            Full licence text and the per-map table: crates/igv-render-wgpu/assets/colormaps/licenses.md
+
+2. F3D default HDRI
+   File:    crates/igv-render-wgpu/assets/defaultHDRI.png (a 2x16 grey gradient used as the default environment)
+   Source:  F3D, resources/defaultHDRI.png (added upstream in f3d-app/f3d pull request #950)
+   Licence: F3D carries no separate licence for this file, so it is covered by F3D's BSD-3-Clause licence, whose
+            text is in crates/igv-render-wgpu/assets/colormaps/licenses.md.
+
+No other files under crates/*/assets are embedded.

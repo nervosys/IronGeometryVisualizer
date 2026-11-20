@@ -532,6 +532,8 @@ const NAMES: &[(&str, &str)] = &[
     ("coloring-range", "model.scivis.range"),
     ("coloring-scalar-bar", "ui.scalar_bar"),
     ("colormap", "model.scivis.colormap"),
+    ("colormap-discretization", "model.scivis.discretization"),
+    ("final-shader", "render.effect.final_shader"),
     ("raytracing", "render.raytracing.enable"),
     ("raytracing-samples", "render.raytracing.samples"),
     ("raytracing-denoise", "render.raytracing.denoise"),
@@ -625,6 +627,8 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
             }
             "screenshot-filename" => put(&mut cli.screenshot_filename, s, force),
             "force-reader" => put(&mut cli.force_reader, s, force),
+            // As on the command line, a colormap file takes precedence over `colormap`.
+            "colormap-file" => push(&mut a, "colormap", format!("file:{s}")),
             "coloring-mode" => mode = Some((s.to_ascii_lowercase(), force)),
             "coloring-array" => array = Some(s),
             "anti-aliasing" => {
@@ -935,6 +939,20 @@ mod tests {
         let r = resolved(r#"[{"options": {"coloring-mode": "direct", "coloring-array": "color"}}]"#, "a.ply");
         let a = apply_to_cli(&mut cli(&[]), &r);
         assert!(a.pre.is_empty() && a.post.is_empty());
+    }
+
+    #[test]
+    fn colormap_and_final_shader_keys_are_forwarded() {
+        let r = resolved(
+            r#"[{"options": {"colormap-file": "viridis", "colormap-discretization": 4,
+                 "final-shader": "vec4 pixel(vec2 uv) { return vec4(uv, 0.0, 1.0); }"}}]"#,
+            "a.vtu",
+        );
+        let a = apply_to_cli(&mut cli(&[]), &r);
+        let pre = |o: &str| a.pre.iter().find(|(k, _)| k == o).map(|(_, v)| v.as_str());
+        assert_eq!(pre("colormap"), Some("file:viridis"));
+        assert_eq!(pre("model.scivis.discretization"), Some("4"));
+        assert!(pre("render.effect.final_shader").is_some_and(|c| c.contains("pixel")));
     }
 
     struct NoLoader;

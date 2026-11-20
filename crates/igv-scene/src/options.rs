@@ -177,6 +177,8 @@ pub struct RenderOptions {
     /// `gist_earth`, `hot`, `inferno`, `magma`, `plasma`, `seismic`, `viridis`, plus `turbo`, `coolwarm`),
     /// `file:<path, name or stem>` (F3D `--colormap-file`) or custom stops `val,color,val,color,...` (F3D `--colormap`).
     pub colormap: String,
+    /// F3D `--colormap-discretization` (`model.scivis.discretization`): number of distinct colours (`None`, 0 = smooth).
+    pub colormap_discretization: Option<u32>,
     /// F3D `--final-shader`: GLSL defining `vec4 pixel(vec2 uv)` (uniforms `source`, `resolution`, `time`), run last
     /// in the wgpu post pipeline. Ignored by the RTX backend.
     pub final_shader: Option<String>,
@@ -232,6 +234,7 @@ impl Default for RenderOptions {
             scalar_component: None,
             scalar_range: None,
             colormap: "f3d".into(),
+            colormap_discretization: None,
             final_shader: None,
             final_shader_time: 0.0,
             scalar_bar: false,
