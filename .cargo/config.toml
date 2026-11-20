@@ -1,3 +1,9 @@
 # E: is full (2026-11-19); build artefacts moved to C:.
 [build]
 target-dir = "C:/cargo-target-igv"
+
+[env]
+# The RTX integration tests create and destroy Vulkan devices on whichever test thread runs them; with parallel
+# test threads the NVIDIA driver crashed (segfault, 5 of 50 runs) or produced a different image from a fresh
+# renderer (1 of 50), even though the tests hold a GPU lock. 0 of 20 runs failed with one test thread.
+RUST_TEST_THREADS = "1"
