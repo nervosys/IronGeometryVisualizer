@@ -19,4 +19,26 @@ following third-party assets. Rust crate dependencies are not listed here; see C
    Licence: F3D carries no separate licence for this file, so it is covered by F3D's BSD-3-Clause licence, whose
             text is in crates/igv-render-wgpu/assets/colormaps/licenses.md.
 
+3. F3D test models used as test fixtures (derived images only)
+   Models:  checkerboard_colorful.obj (+ .mtl), f3d.glb, PinkEggFromLW.dxf, cheese.stp
+   Source:  F3D, testing/data (https://github.com/f3d-app/f3d)
+   Shipped: NONE of the model files are committed here (reference/ is gitignored; the tests skip them when absent, and
+            they are also read optionally by igv-load, igv-regress and the vs-F3D report). What is committed are our
+            own renders of four of them, as golden images:
+            crates/igv-regress/golden/wgpu/f3d_checkerboard_colorful.png, f3d_glb.png, f3d_pink_egg_dxf.png,
+            f3d_cheese_stp.png
+   Licence: F3D's testing/data/DATA_LICENSES.md says "All other datasets are licensed under the BSD-3-Clause F3D
+            license" for files it does not list, which covers checkerboard_colorful.obj, f3d.glb and cheese.stp (not
+            listed). PinkEggFromLW.dxf is listed there as "assimp test models: BSD-3-Clause". The golden renders
+            are derivative works; the BSD-3-Clause notice is reproduced in
+            crates/igv-render-wgpu/assets/colormaps/licenses.md.
+   Other F3D sample files read (never committed) by tests when present: bonsai_small.ply, WaterBottle.glb (glTF-Sample-
+            Models, Public Domain), xcaf-colors.stp, cheese.igs/.brep, duck.dae/.fbx, iflamigm.3ds, cow.vtp, dragon.vtu,
+            small.usdz and other .usd* files. DATA_LICENSES.md lists their licences, some of which are not
+            BSD-3-Clause (for example CC-BY 4.0 for small.usdz and RiggedSimple.usdz, CC-NC-BY-SA for McUSD.usdz). If
+            any of these, or renders of them, is ever committed, add its per-file attribution first.
+   Unverified: the upstream provenance of checkerboard_colorful.obj, f3d.glb and cheese.stp (F3D states only the
+            blanket BSD-3-Clause default; we did not trace their original authors). Copyright on the DXF's original
+            Lightwave model is as stated by assimp/F3D.
+
 No other files under crates/*/assets are embedded.
