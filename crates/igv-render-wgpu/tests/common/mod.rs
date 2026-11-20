@@ -7,7 +7,9 @@ use std::sync::{Mutex, OnceLock};
 
 /// Test output directory: `$IGV_TMP/wgpu-test-out`, else `<temp dir>/igv-tmp/wgpu-test-out`.
 pub fn out_dir() -> String {
-    let base = std::env::var_os("IGV_TMP").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("igv-tmp"));
+    let base = std::env::var_os("IGV_TMP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("igv-tmp"));
     base.join("wgpu-test-out").to_string_lossy().into_owned()
 }
 

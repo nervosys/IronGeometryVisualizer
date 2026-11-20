@@ -147,7 +147,10 @@ fn dir_size(p: &Path) -> u64 {
 fn main() {
     let mut a = Args::parse();
     let work = a.work.take().unwrap_or_else(|| {
-        std::env::var_os("IGV_TMP").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("igv-tmp")).join("bench")
+        std::env::var_os("IGV_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("igv-tmp"))
+            .join("bench")
     });
     fs::create_dir_all(&work).expect("create work dir");
     fs::create_dir_all(&a.out).expect("create out dir");
