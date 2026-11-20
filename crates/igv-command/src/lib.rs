@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use optmap::option_names;
 pub use pick::{PickHit, pick};
+pub use script::{SCRIPT_COMMANDS, expand_alias_line, tokenize, valid_alias_name};
 
 /// Creates a backend on first use.
 pub type BackendFactory = Box<dyn FnOnce() -> Result<Box<dyn RenderBackend>, igv_scene::RenderError> + Send>;
@@ -136,6 +138,22 @@ pub fn specs() -> Vec<CommandSpec> {
             name: "cycle_anti_aliasing",
             summary: "Cycle anti-aliasing none, fxaa, ssaa.",
             params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "cycle_point_sprites",
+            summary: "Cycle the point sprite type none, sphere, gaussian, circle, stddev, bound, cross (F3D O key). Returns the new type.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "alias",
+            summary: "Define a command alias (`alias name command`: a script or console line starting with name runs command; later words are appended). With only name, show that alias; with neither, list all.",
+            params: obj(
+                json!({
+                    "name": {"type": "string", "description": "One token: letters, digits, _ - . :"},
+                    "command": {"type": "string", "description": "Command line to run, e.g. \"toggle render.grid.enable\""},
+                }),
+                &[],
+            ),
         },
         CommandSpec {
             name: "increase_opacity",
@@ -296,6 +314,8 @@ pub struct Session {
     /// Backends that failed to initialise, with the reason, so agents can see why RTX is missing.
     unavailable: BTreeMap<String, String>,
     history: Vec<Value>,
+    /// Command aliases (`alias name command`), expanded by `run_script` and the console.
+    aliases: BTreeMap<String, String>,
     /// (revision, content hash) of the last hashed scene.
     hash_cache: Option<(u64, u64)>,
 }
@@ -313,8 +333,14 @@ impl Session {
             factories: BTreeMap::new(),
             unavailable: BTreeMap::new(),
             history: Vec::new(),
+            aliases: BTreeMap::new(),
             hash_cache: None,
         }
+    }
+
+    /// Command aliases defined so far (`alias` command).
+    pub fn aliases(&self) -> &BTreeMap<String, String> {
+        &self.aliases
     }
 
     /// Register a backend under `name` (e.g. `wgpu`, `rtx`).
@@ -516,6 +542,35 @@ impl Session {
                 }
                 self.options.opacity = Some(next as f32);
                 Ok(json!({"opacity": self.options.opacity}))
+            }
+            "cycle_point_sprites" => {
+                self.options.point_sprites = self.options.point_sprites.next();
+                Ok(json!({"point_sprites": self.options.point_sprites.name()}))
+            }
+            "alias" => {
+                let name = p.get("name").and_then(Value::as_str);
+                let command = p.get("command").and_then(Value::as_str);
+                match (name, command) {
+                    (None, None) => Ok(json!({"aliases": self.aliases})),
+                    (Some(n), None) => self
+                        .aliases
+                        .get(n)
+                        .map(|c| json!({"name": n, "command": c}))
+                        .ok_or_else(|| CommandError::new("not_found", format!("no alias '{n}'"))),
+                    (None, Some(_)) => Err(CommandError::params("command needs a name")),
+                    (Some(n), Some(c)) => {
+                        if !script::valid_alias_name(n) {
+                            return Err(CommandError::params(format!(
+                                "'{n}' is not a valid alias name (one token of letters, digits, _ - . :, not 'alias')"
+                            )));
+                        }
+                        if c.trim().is_empty() {
+                            return Err(CommandError::params("command is empty"));
+                        }
+                        self.aliases.insert(n.to_string(), c.trim().to_string());
+                        Ok(json!({"name": n, "command": c.trim()}))
+                    }
+                }
             }
             "cycle_interactor_style" => {
                 self.options.interaction_style = self.options.interaction_style.next();
@@ -750,7 +805,29 @@ impl Session {
     /// runtime errors stop the script and carry the line number too. `exit` stops the script early.
     pub fn run_script(&mut self, text: &str) -> Result<Value, CommandError> {
         let mut plan = Vec::new();
-        for (line, name, args) in script::parse(text)? {
+        // Aliases defined earlier in the script apply to later lines, before anything has run.
+        let mut aliases = self.aliases.clone();
+        for (i, raw) in text.lines().enumerate() {
+            let line = i + 1;
+            let syntax = |m: String| CommandError::new("script_syntax", format!("line {line}: {m}"));
+            let mut toks = script::tokenize(raw).map_err(syntax)?;
+            if toks.is_empty() {
+                continue;
+            }
+            if aliases.contains_key(&toks[0]) {
+                // Expand on the text of the line, then tokenize again.
+                let expanded = script::expand_alias_line(&aliases, raw)
+                    .map_err(|m| CommandError::params(format!("line {line}: {m}")))?;
+                toks = script::tokenize(&expanded).map_err(syntax)?;
+                if toks.is_empty() {
+                    continue;
+                }
+            }
+            let name = toks.remove(0);
+            let args = toks;
+            if name == "alias" && args.len() >= 2 && script::valid_alias_name(&args[0]) {
+                aliases.insert(args[0].clone(), args[1..].join(" "));
+            }
             match script::translate(&name, &args) {
                 Ok(step) => plan.push((line, step)),
                 Err(None) => {
@@ -1096,6 +1173,83 @@ mod tests {
         let mut s2 = session();
         s2.execute("replay", h).unwrap();
         assert_eq!(s2.camera, cam);
+    }
+
+    #[test]
+    fn cycle_point_sprites_walks_all_types() {
+        let mut s = session();
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            seen.push(
+                s.execute("cycle_point_sprites", json!({})).unwrap()["point_sprites"].as_str().unwrap().to_string(),
+            );
+        }
+        assert_eq!(seen, ["sphere", "gaussian", "circle", "stddev", "bound", "cross", "none"]);
+    }
+
+    #[test]
+    fn alias_command_defines_shows_and_lists() {
+        let mut s = session();
+        s.execute("alias", json!({"name": "grid", "command": "toggle render.grid.enable"})).unwrap();
+        assert_eq!(s.aliases().get("grid").unwrap(), "toggle render.grid.enable");
+        assert_eq!(s.execute("alias", json!({"name": "grid"})).unwrap()["command"], "toggle render.grid.enable");
+        assert_eq!(s.execute("alias", json!({})).unwrap()["aliases"]["grid"], "toggle render.grid.enable");
+        assert_eq!(s.execute("alias", json!({"name": "nope"})).unwrap_err().code, "not_found");
+        assert_eq!(s.execute("alias", json!({"name": "a b", "command": "fit"})).unwrap_err().code, "invalid_params");
+        assert_eq!(s.execute("alias", json!({"name": "alias", "command": "fit"})).unwrap_err().code, "invalid_params");
+        assert_eq!(s.execute("alias", json!({"name": "x", "command": "  "})).unwrap_err().code, "invalid_params");
+        assert_eq!(s.execute("alias", json!({"command": "fit"})).unwrap_err().code, "invalid_params");
+    }
+
+    #[test]
+    fn scripts_expand_aliases_defined_earlier() {
+        let mut s = session();
+        assert!(!s.options.edges);
+        s.run_script("alias e \"toggle edges\"\nalias ee e\ne\nee\ne\n").unwrap();
+        assert!(s.options.edges, "three toggles");
+        // Arguments after the alias are appended.
+        s.run_script("alias r roll_camera\nr 30\n").unwrap();
+        // A self-referencing alias fails up front, before anything runs.
+        let before = s.options.edges;
+        let e = s.run_script("toggle edges\nalias loop loop\nloop\n").unwrap_err();
+        assert!(e.message.contains("line 3") && e.message.contains("too deep"), "{}", e.message);
+        assert_eq!(s.options.edges, before);
+        // `clear` in a script is the console clear: a no-op, not an empty scene.
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        s.run_script("clear\n").unwrap();
+        assert!(!s.scene.instances.is_empty());
+        s.run_script("remove_file_groups\n").unwrap();
+        assert!(s.scene.instances.is_empty());
+    }
+
+    #[test]
+    fn script_command_list_is_translatable() {
+        for name in crate::SCRIPT_COMMANDS {
+            assert!(!matches!(crate::script::translate(name, &[]), Err(None)), "{name} is listed but unknown");
+        }
+    }
+
+    #[test]
+    fn alias_line_expansion() {
+        use crate::script::expand_alias_line;
+        let a: BTreeMap<String, String> = [("g", "toggle ui.grid"), ("gg", "g"), ("loop", "loop x")]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into();
+        assert_eq!(expand_alias_line(&a, "fit").unwrap(), "fit");
+        assert_eq!(expand_alias_line(&a, "  g ").unwrap(), "toggle ui.grid");
+        assert_eq!(expand_alias_line(&a, "gg extra  words").unwrap(), "toggle ui.grid extra  words");
+        assert!(expand_alias_line(&a, "loop").is_err());
+        // Only the first word is replaced.
+        assert_eq!(expand_alias_line(&a, "print g").unwrap(), "print g");
+    }
+
+    #[test]
+    fn option_names_lists_f3d_and_native() {
+        let s = session();
+        let names = crate::option_names(&serde_json::to_value(&s.options).unwrap());
+        assert!(names.contains(&"render.grid.enable".to_string()) || names.iter().any(|n| n.starts_with("render.")));
+        assert!(names.contains(&"edges".to_string()));
+        assert!(names.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

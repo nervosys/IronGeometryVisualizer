@@ -5,8 +5,35 @@
 //! unterminated quote or a trailing backslash is an error; `#` outside quotes starts a comment (`\#` is a literal
 //! `#`).
 
-use crate::CommandError;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// Longest alias chain followed before giving up (an alias that names itself, directly or not, is an error).
+pub const ALIAS_DEPTH: usize = 8;
+
+/// An alias name is one token of letters, digits, `_`, `-`, `.` or `:`, and is not `alias` itself.
+pub fn valid_alias_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "alias"
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+}
+
+/// Expand an alias at the start of a command line: the first word is replaced by its target, the rest of the line is
+/// kept verbatim, and the result is expanded again (so aliases can name aliases) up to [`ALIAS_DEPTH`] times.
+pub fn expand_alias_line(aliases: &BTreeMap<String, String>, line: &str) -> Result<String, String> {
+    let mut cur = line.trim().to_string();
+    for _ in 0..ALIAS_DEPTH {
+        let (word, rest) = match cur.split_once(char::is_whitespace) {
+            Some((w, r)) => (w, r.trim_start()),
+            None => (cur.as_str(), ""),
+        };
+        let Some(target) = aliases.get(word) else {
+            return Ok(cur);
+        };
+        cur = if rest.is_empty() { target.clone() } else { format!("{target} {rest}") };
+    }
+    Err(format!("alias expansion of '{}' is too deep (does an alias refer to itself?)", line.trim()))
+}
 
 /// Split one script line into tokens, dropping the comment. Errors describe the syntax problem.
 pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
@@ -46,6 +73,41 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
     }
     Ok(tokens)
 }
+
+/// Every command name `translate` understands (F3D `07-COMMANDS.md` names and the igv ones scripts accept), for Tab
+/// completion.
+pub const SCRIPT_COMMANDS: &[&str] = &[
+    "set",
+    "toggle",
+    "reset",
+    "print",
+    "print_config_info",
+    "reset_camera",
+    "reload_current_file_group",
+    "cycle_anti_aliasing",
+    "cycle_point_sprites",
+    "increase_opacity",
+    "decrease_opacity",
+    "cycle_interactor_style",
+    "increase_light_intensity",
+    "decrease_light_intensity",
+    "print_scene_info",
+    "print_options_info",
+    "remove_file_groups",
+    "help",
+    "clear",
+    "alias",
+    "roll_camera",
+    "elevation_camera",
+    "azimuth_camera",
+    "set_camera",
+    "add_files",
+    "take_screenshot",
+    "screenshot",
+    "render",
+    "exit",
+    "stop_interactor",
+];
 
 /// One translated script command: the igv command(s) it runs, or a request to stop the script.
 pub enum Step {
@@ -104,6 +166,23 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             one(target, json!({}))
         }
         "help" => one("describe", json!({})),
+        // F3D's `clear` clears the console. A script has no console, so it does nothing here; the app's console
+        // handles it before the line reaches a script. (igv's own `clear`, which empties the scene, is
+        // `remove_file_groups` in scripts.)
+        "clear" => {
+            argc(name, args, 0, 0).map_err(bad)?;
+            Ok(Step::Run(Vec::new()))
+        }
+        "alias" => {
+            if args.len() < 2 {
+                return Err(bad("alias takes a name and a command".into()));
+            }
+            one("alias", json!({"name": args[0], "command": args[1..].join(" ")}))
+        }
+        "cycle_point_sprites" => {
+            argc(name, args, 0, 0).map_err(bad)?;
+            one("cycle_point_sprites", json!({}))
+        }
         "roll_camera" => {
             argc(name, args, 1, 1).map_err(bad)?;
             one("roll", json!({"angle": angle(name, &args[0]).map_err(bad)?}))
@@ -133,19 +212,4 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
         "exit" | "stop_interactor" => Ok(Step::Exit),
         _ => Err(None),
     }
-}
-
-/// Parse a whole script into `(line number, command, args)` triples. Blank and comment-only lines are skipped.
-pub fn parse(text: &str) -> Result<Vec<(usize, String, Vec<String>)>, CommandError> {
-    let mut out = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        let n = i + 1;
-        let mut toks = tokenize(line).map_err(|m| CommandError::new("script_syntax", format!("line {n}: {m}")))?;
-        if toks.is_empty() {
-            continue;
-        }
-        let name = toks.remove(0);
-        out.push((n, name, toks));
-    }
-    Ok(out)
 }

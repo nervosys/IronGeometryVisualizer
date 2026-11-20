@@ -59,6 +59,17 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("ui.scalar_bar", "scalar_bar", Conv::Plain),
 ];
 
+/// Every option name `set`, `toggle`, `reset` and `print` accept: libf3d names and the native keys of `options`.
+pub fn option_names(options: &Value) -> Vec<String> {
+    let mut v: Vec<String> = TABLE.iter().map(|(n, _, _)| (*n).to_string()).collect();
+    if let Some(o) = options.as_object() {
+        v.extend(o.keys().cloned());
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// Resolve an F3D name or a native igv key to `(key, conversion)`.
 pub fn resolve(name: &str, options: &Value) -> Result<(String, Conv), CommandError> {
     if let Some((_, key, conv)) = TABLE.iter().find(|(n, _, _)| *n == name) {
