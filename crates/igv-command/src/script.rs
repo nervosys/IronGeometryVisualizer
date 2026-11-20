@@ -87,6 +87,8 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
         | "cycle_anti_aliasing"
         | "increase_opacity"
         | "decrease_opacity"
+        | "increase_light_intensity"
+        | "decrease_light_intensity"
         | "print_scene_info"
         | "print_options_info"
         | "remove_file_groups" => {
@@ -107,7 +109,7 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
         }
         "elevation_camera" => {
             argc(name, args, 1, 1).map_err(bad)?;
-            one("orbit", json!({"pitch": angle(name, &args[0]).map_err(bad)?}))
+            one("elevation", json!({"angle": angle(name, &args[0]).map_err(bad)?}))
         }
         "azimuth_camera" => {
             argc(name, args, 1, 1).map_err(bad)?;

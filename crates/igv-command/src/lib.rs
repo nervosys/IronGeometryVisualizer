@@ -10,7 +10,10 @@ mod script;
 pub mod template;
 
 use glam::DVec3;
-use igv_scene::{Camera, FrameMeta, Loader, Projection, RenderBackend, RenderOptions, RenderOutput, Scene};
+use igv_scene::{
+    Camera, FrameMeta, Loader, Projection, RenderBackend, RenderOptions, RenderOutput, Scene, ViewKind,
+    step_light_intensity,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -145,14 +148,32 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({}), &[]),
         },
         CommandSpec {
+            name: "increase_light_intensity",
+            summary: "Light intensity one F3D step up (+0.01 below 0.5, +0.02 below 1, +0.05 below 5, +0.10 below 10, else +0.25).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "decrease_light_intensity",
+            summary: "Light intensity one F3D step down (same steps as increase), never below 0.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "elevation",
+            summary: "Tilt the camera about the target (degrees; F3D elevation_camera). +90 looks down from above.",
+            params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
+        },
+        CommandSpec {
             name: "roll",
             summary: "Roll the camera about its view axis (degrees; F3D roll_camera).",
             params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
         },
         CommandSpec {
             name: "camera_view",
-            summary: "Named view: front, back, left, right, top, bottom, isometric (F3D set_camera), fitted to the scene.",
-            params: obj(json!({"view": {"type": "string"}}), &["view"]),
+            summary: "Named view relative to the up axis (F3D set_camera and keys 1 front, 3 right, 7 top, 9 isometric): front, back, left, right, top, bottom, isometric, fitted to the scene.",
+            params: obj(
+                json!({"view": {"type": "string", "enum": ["front", "back", "left", "right", "top", "bottom", "isometric"]}}),
+                &["view"],
+            ),
         },
         CommandSpec {
             name: "run_script",
@@ -183,8 +204,18 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "zoom",
-            summary: "Zoom by a factor (>1 zooms in).",
-            params: obj(json!({"factor": {"type": "number"}}), &["factor"]),
+            summary: "Zoom by a factor (>1 zooms in). With anchor, zoom to that screen point (F3D Ctrl + wheel / Ctrl + right drag).",
+            params: obj(
+                json!({
+                    "factor": {"type": "number"},
+                    "anchor": {
+                        "type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1},
+                        "minItems": 2, "maxItems": 2,
+                        "description": "[u, v] in normalised screen coordinates, origin top-left"
+                    }
+                }),
+                &["factor"],
+            ),
         },
         CommandSpec { name: "fit", summary: "Fit the view to the visible scene.", params: obj(json!({}), &[]) },
         CommandSpec {
@@ -459,34 +490,31 @@ impl Session {
                 self.options.opacity = Some(next as f32);
                 Ok(json!({"opacity": self.options.opacity}))
             }
-            "roll" => {
+            "roll" | "elevation" => {
                 let a = p.get("angle").and_then(Value::as_f64).filter(|v| v.is_finite());
                 let a = a.ok_or_else(|| CommandError::params("angle is required"))?;
-                let axis = (self.camera.target() - self.camera.eye()).try_normalize();
-                let axis = axis.ok_or_else(|| CommandError::params("eye and target coincide"))?;
-                self.camera.up = (glam::DQuat::from_axis_angle(axis, a.to_radians()) * self.camera.up()).to_array();
+                if (self.camera.target() - self.camera.eye()).try_normalize().is_none() {
+                    return Err(CommandError::params("eye and target coincide"));
+                }
+                if name == "roll" {
+                    self.camera.roll(a);
+                } else {
+                    self.camera.elevation(a);
+                }
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
+            "increase_light_intensity" | "decrease_light_intensity" => {
+                let next = step_light_intensity(f64::from(self.options.light_intensity), name.starts_with("increase"));
+                self.options.light_intensity = next as f32;
+                Ok(json!({"light_intensity": self.options.light_intensity}))
+            }
             "camera_view" => {
-                let view = str_param(p, "view")?;
-                let up = DVec3::from(self.options.up.vector()).normalize();
-                // The side facing the viewer in the default view (see Camera::default_for_aspect).
-                let front = if up.abs().dot(DVec3::Z) > 0.9 { -DVec3::Y * up.z.signum() } else { DVec3::Z };
-                let right = up.cross(front).normalize();
-                let toward = match view {
-                    "front" => front,
-                    "back" => -front,
-                    "right" => right,
-                    "left" => -right,
-                    "top" => up,
-                    "bottom" => -up,
-                    "isometric" => front + right + up,
-                    other => return Err(CommandError::params(format!("unknown view '{other}'"))),
-                };
-                let cam = Camera::looking_aspect(&self.scene.bounds(), -toward, up, self.aspect());
-                self.camera.eye = cam.eye;
-                self.camera.target = cam.target;
-                self.camera.up = cam.up;
+                let name = str_param(p, "view")?;
+                let view =
+                    ViewKind::parse(name).ok_or_else(|| CommandError::params(format!("unknown view '{name}'")))?;
+                let up = DVec3::from(self.options.up.vector());
+                let aspect = self.aspect();
+                self.camera.set_view(view, up, &self.scene.bounds(), aspect);
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "run_script" => self.run_script(str_param(p, "text")?),
@@ -550,7 +578,18 @@ impl Session {
                 if !(f.is_finite() && f > 0.0) {
                     return Err(CommandError::params("factor must be positive"));
                 }
-                self.camera.zoom(f);
+                match p.get("anchor") {
+                    None | Some(Value::Null) => self.camera.zoom(f),
+                    Some(a) => {
+                        let uv =
+                            a.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a[0].as_f64()?, a[1].as_f64()?)));
+                        let (u, v) = uv
+                            .filter(|(u, v)| u.is_finite() && v.is_finite())
+                            .ok_or_else(|| CommandError::params("anchor must be [u, v] numbers"))?;
+                        let aspect = self.aspect();
+                        self.camera.zoom_at(f, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0), aspect);
+                    }
+                }
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "fit" => {
@@ -622,7 +661,12 @@ impl Session {
     /// Apply an options patch; a changed up axis resets the camera. Returns the new options.
     fn patch_options(&mut self, patch: &Value) -> Result<Value, CommandError> {
         let old_up = self.options.up;
-        self.options.apply_json(patch).map_err(CommandError::params)?;
+        let mut next = self.options.clone();
+        next.apply_json(patch).map_err(CommandError::params)?;
+        if !(next.light_intensity.is_finite() && next.light_intensity >= 0.0) {
+            return Err(CommandError::params("light_intensity must be a number >= 0"));
+        }
+        self.options = next;
         if self.options.up != old_up {
             self.reset_camera();
         }
@@ -1065,6 +1109,78 @@ mod tests {
         assert_eq!(s.options.anti_aliasing, igv_scene::AntiAliasing::Ssaa);
         s.execute("decrease_opacity", json!({})).unwrap();
         assert!((s.options.opacity.unwrap() - 0.95).abs() < 1e-6);
+    }
+
+    #[test]
+    fn named_views_and_elevation_follow_f3d() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        let dir = |s: &Session| (s.camera.eye() - s.camera.target()).normalize();
+        // +Y up (default): front looks from +Z, right from +X, top from +Y with -Z up, isometric from (-1, 1, 1).
+        for (view, eye, up) in [
+            ("front", DVec3::Z, DVec3::Y),
+            ("right", DVec3::X, DVec3::Y),
+            ("top", DVec3::Y, -DVec3::Z),
+            ("isometric", DVec3::new(-1.0, 1.0, 1.0).normalize(), DVec3::Y),
+        ] {
+            s.execute("camera_view", json!({"view": view})).unwrap();
+            assert!((dir(&s) - eye).length() < 1e-9, "{view}: {:?}", dir(&s));
+            assert!((s.camera.up() - up).length() < 1e-9, "{view}: {:?}", s.camera.up());
+        }
+        // +Z up: front looks from -Y.
+        s.execute("set_options", json!({"options": {"up": "+z"}})).unwrap();
+        s.execute("camera_view", json!({"view": "front"})).unwrap();
+        assert!((dir(&s) + DVec3::Y).length() < 1e-9);
+        s.execute("camera_view", json!({"view": "top"})).unwrap();
+        assert!((dir(&s) - DVec3::Z).length() < 1e-9 && (s.camera.up() - DVec3::Y).length() < 1e-9);
+        // Keys 2 / 8: elevation -90 / +90 from the front view.
+        s.execute("camera_view", json!({"view": "front"})).unwrap();
+        s.execute("elevation", json!({"angle": 90})).unwrap();
+        assert!((dir(&s) - DVec3::Z).length() < 1e-9, "elevation +90 looks down from above");
+        s.execute("elevation", json!({"angle": -180})).unwrap();
+        assert!((dir(&s) + DVec3::Z).length() < 1e-9);
+        // The F3D console names go through the script translator.
+        s.run_script("set_camera right\nelevation_camera 90\nroll_camera -90\n").unwrap();
+        assert!((dir(&s) - DVec3::Z).length() < 1e-9);
+        assert_eq!(s.execute("elevation", json!({})).unwrap_err().code, "invalid_params");
+    }
+
+    #[test]
+    fn light_intensity_commands() {
+        let mut s = session();
+        assert_eq!(s.options.light_intensity, 1.0);
+        s.execute("increase_light_intensity", json!({})).unwrap();
+        assert!((s.options.light_intensity - 1.05).abs() < 1e-6);
+        s.execute("decrease_light_intensity", json!({})).unwrap();
+        s.execute("decrease_light_intensity", json!({})).unwrap();
+        assert!((s.options.light_intensity - 0.98).abs() < 1e-6, "{}", s.options.light_intensity);
+        s.run_script("set render.light.intensity 0.01\ndecrease_light_intensity\ndecrease_light_intensity\n").unwrap();
+        assert_eq!(s.options.light_intensity, 0.0, "clamped at zero");
+        s.execute("set_options", json!({"options": {"light_intensity": 2.5}})).unwrap();
+        assert_eq!(s.options.light_intensity, 2.5);
+        let e = s.execute("set_options", json!({"options": {"light_intensity": -1.0}})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+        assert_eq!(s.options.light_intensity, 2.5, "a rejected patch changes nothing");
+    }
+
+    #[test]
+    fn zoom_anchor_schema_and_effect() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        let spec = specs().into_iter().find(|c| c.name == "zoom").unwrap();
+        assert!(spec.params["properties"]["anchor"].is_object());
+        let before = s.camera;
+        s.execute("zoom", json!({"factor": 2.0, "anchor": [0.5, 0.5]})).unwrap();
+        // Centre anchor: the eye moves towards the target, the target moves with it (F3D dolly to position).
+        let fwd = (before.target() - before.eye()).normalize();
+        assert!((s.camera.eye() - before.eye()).dot(fwd) > 0.0);
+        assert!((s.camera.distance() - before.distance()).abs() < 1e-9);
+        for bad in [json!([0.5]), json!("x"), json!([null, 1])] {
+            assert_eq!(s.execute("zoom", json!({"factor": 2.0, "anchor": bad})).unwrap_err().code, "invalid_params");
+        }
+        let c = s.camera;
+        s.execute("zoom", json!({"factor": 2.0})).unwrap();
+        assert!(s.camera.distance() < c.distance(), "no anchor: plain zoom about the target");
     }
 
     #[test]

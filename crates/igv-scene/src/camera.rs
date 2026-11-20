@@ -16,6 +16,57 @@ pub enum Projection {
     Orthographic { height: f64 },
 }
 
+/// A named view (F3D `set_camera front|back|left|right|top|bottom|isometric`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewKind {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Isometric,
+}
+
+impl ViewKind {
+    pub const ALL: [ViewKind; 7] = [
+        ViewKind::Front,
+        ViewKind::Back,
+        ViewKind::Left,
+        ViewKind::Right,
+        ViewKind::Top,
+        ViewKind::Bottom,
+        ViewKind::Isometric,
+    ];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.name() == s)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewKind::Front => "front",
+            ViewKind::Back => "back",
+            ViewKind::Left => "left",
+            ViewKind::Right => "right",
+            ViewKind::Top => "top",
+            ViewKind::Bottom => "bottom",
+            ViewKind::Isometric => "isometric",
+        }
+    }
+}
+
+/// F3D's environment frame for an up direction (`vtkF3DRenderer::ApplyUpDirection`): `(right, forward, up)` with
+/// `forward = right x up`. +Y up gives (+X, +Z, +Y); +Z up gives (+X, -Y, +Z).
+pub fn environment_frame(up: DVec3) -> (DVec3, DVec3, DVec3) {
+    let up = up.try_normalize().unwrap_or(DVec3::Y);
+    let r0 = if DVec3::X.dot(up).abs() > 0.999 { DVec3::Y } else { DVec3::X };
+    let front = r0.cross(up).normalize();
+    let right = up.cross(front).normalize();
+    (right, right.cross(up), up)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub eye: [f64; 3],
@@ -160,6 +211,69 @@ impl Camera {
         cam
     }
 
+    /// F3D `set_camera <view>` (`SetViewOrbit`): put the camera on the named side of the focal point, relative to the
+    /// scene `up` direction, then fit the bounds along that direction. The projection is kept.
+    pub fn set_view(&mut self, view: ViewKind, up: DVec3, bounds: &Aabb, aspect: f64) {
+        let (right, fwd, up) = environment_frame(up);
+        // F3D's local axes are (x = right, y = forward, z = up); the camera sits `axis` away from the focal point.
+        let (axis, view_up) = match view {
+            ViewKind::Front => (fwd, up),
+            ViewKind::Back => (-fwd, up),
+            ViewKind::Right => (right, up),
+            ViewKind::Left => (-right, up),
+            ViewKind::Top => (up, -fwd),
+            ViewKind::Bottom => (-up, fwd),
+            ViewKind::Isometric => (-right + fwd + up, up),
+        };
+        self.eye = (self.target() + axis).to_array();
+        self.up = view_up.to_array();
+        self.fit_aspect(bounds, aspect);
+    }
+
+    /// F3D `roll_camera`: rotate the view-up about the direction of projection (VTK `Camera::Roll`).
+    pub fn roll(&mut self, angle_deg: f64) {
+        let Some(axis) = (self.target() - self.eye()).try_normalize() else { return };
+        self.up = (DQuat::from_axis_angle(axis, angle_deg.to_radians()) * self.up()).to_array();
+    }
+
+    /// F3D `elevation_camera`: rotate the eye (and up) about the target around the view-right axis. A positive angle
+    /// moves the camera up (VTK `Camera::Elevation`), so `+90` looks down from above.
+    pub fn elevation(&mut self, angle_deg: f64) {
+        let fwd = (self.target() - self.eye()).try_normalize();
+        let Some(right) = fwd.and_then(|f| f.cross(self.up()).try_normalize()) else { return };
+        let q = DQuat::from_axis_angle(-right, angle_deg.to_radians());
+        self.eye = (self.target() + q * (self.eye() - self.target())).to_array();
+        self.up = (q * self.up()).to_array();
+    }
+
+    /// Zoom by `factor` keeping the point under the cursor anchored (F3D Ctrl + wheel / Ctrl + right drag,
+    /// `DollyToPosition`). `(u, v)` are normalised screen coordinates, origin top-left. A perspective camera moves
+    /// toward the point on the focal plane under the cursor (eye and target translate together, as in F3D); an
+    /// orthographic camera scales its height about that point.
+    pub fn zoom_at(&mut self, factor: f64, u: f64, v: f64, aspect: f64) {
+        let f = factor.max(1e-6);
+        let Some(fwd) = (self.target() - self.eye()).try_normalize() else { return };
+        let Some(right) = fwd.cross(self.up()).try_normalize() else { return };
+        let up = right.cross(fwd);
+        let (x, y) = (2.0 * u - 1.0, 1.0 - 2.0 * v);
+        let k = 1.0 - 1.0 / f;
+        let shift = match &mut self.projection {
+            Projection::Perspective { fov_y_deg } => {
+                let d = DVec3::from(self.target).distance(DVec3::from(self.eye));
+                let t = (fov_y_deg.to_radians() * 0.5).tan();
+                // Point on the focal plane under the cursor, relative to the eye.
+                (fwd * d + right * (x * t * aspect * d) + up * (y * t * d)) * k
+            }
+            Projection::Orthographic { height } => {
+                let h = *height * 0.5;
+                *height /= f;
+                (right * (x * h * aspect) + up * (y * h)) * k
+            }
+        };
+        self.eye = (self.eye() + shift).to_array();
+        self.target = (self.target() + shift).to_array();
+    }
+
     /// Rotate around the target: `yaw` about the up axis and `pitch` about the right axis, in degrees.
     pub fn orbit(&mut self, yaw_deg: f64, pitch_deg: f64) {
         let up = self.up().normalize();
@@ -248,6 +362,107 @@ mod tests {
         let c = Camera::default_for(&b, [0.0, 0.0, 1.0]);
         let d = (c.target() - c.eye()).normalize();
         assert!((d - DVec3::new(-1.0, 1.0, -0.5).normalize()).length() < 1e-9, "{d:?}");
+    }
+
+    fn view_of(view: ViewKind, up: [f64; 3]) -> (DVec3, DVec3) {
+        let b = Aabb { min: [-1.0; 3], max: [1.0; 3] };
+        let mut c = Camera::default_for(&b, up);
+        c.set_view(view, DVec3::from(up), &b, 16.0 / 9.0);
+        assert!(c.target().length() < 1e-9, "centred on the bounds");
+        ((c.eye() - c.target()).normalize(), c.up())
+    }
+
+    #[test]
+    fn named_views_follow_f3d_for_y_up() {
+        use ViewKind::*;
+        let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+        let cases = [
+            (Front, z, y),
+            (Back, -z, y),
+            (Right, x, y),
+            (Left, -x, y),
+            (Top, y, -z),
+            (Bottom, -y, z),
+            (Isometric, DVec3::new(-1.0, 1.0, 1.0).normalize(), y),
+        ];
+        for (v, eye, up) in cases {
+            let (e, u) = view_of(v, [0.0, 1.0, 0.0]);
+            assert!((e - eye).length() < 1e-9, "{v:?} eye dir {e:?}");
+            assert!((u - up).length() < 1e-9, "{v:?} up {u:?}");
+        }
+    }
+
+    #[test]
+    fn named_views_follow_f3d_for_z_up() {
+        use ViewKind::*;
+        let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+        let cases = [
+            (Front, -y, z),
+            (Back, y, z),
+            (Right, x, z),
+            (Left, -x, z),
+            (Top, z, y),
+            (Bottom, -z, -y),
+            (Isometric, DVec3::new(-1.0, -1.0, 1.0).normalize(), z),
+        ];
+        for (v, eye, up) in cases {
+            let (e, u) = view_of(v, [0.0, 0.0, 1.0]);
+            assert!((e - eye).length() < 1e-9, "{v:?} eye dir {e:?}");
+            assert!((u - up).length() < 1e-9, "{v:?} up {u:?}");
+        }
+    }
+
+    #[test]
+    fn view_names_round_trip_and_keep_projection() {
+        for v in ViewKind::ALL {
+            assert_eq!(ViewKind::parse(v.name()), Some(v));
+        }
+        assert_eq!(ViewKind::parse("up"), None);
+        let b = Aabb { min: [-1.0; 3], max: [1.0; 3] };
+        let mut c = Camera { projection: Projection::Orthographic { height: 1.0 }, ..Camera::default() };
+        c.set_view(ViewKind::Top, DVec3::Y, &b, 1.0);
+        assert!(matches!(c.projection, Projection::Orthographic { height } if height > 1.0));
+    }
+
+    #[test]
+    fn roll_and_elevation_match_vtk() {
+        let mut c = Camera::default(); // eye +Z, looking down -Z, up +Y
+        c.roll(90.0);
+        assert!((c.up() - DVec3::X).length() < 1e-9, "{:?}", c.up());
+        c.roll(-90.0);
+        assert!((c.up() - DVec3::Y).length() < 1e-9);
+        c.elevation(90.0);
+        assert!((c.eye() - DVec3::new(0.0, 5.0, 0.0)).length() < 1e-9, "camera moves up: {:?}", c.eye());
+        assert!((c.up() - DVec3::NEG_Z).length() < 1e-9, "{:?}", c.up());
+        c.elevation(-90.0);
+        assert!((c.eye() - DVec3::new(0.0, 0.0, 5.0)).length() < 1e-9);
+        assert!((c.distance() - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zoom_at_keeps_anchor_and_centre_matches_dolly() {
+        let aspect = 1.5;
+        let (u, v) = (0.8, 0.3);
+        // Perspective: a point on the cursor ray stays on the cursor ray after the zoom.
+        let mut c = Camera::default();
+        let (o0, d0) = c.ray(u, v, aspect);
+        let p = o0 + d0 * 5.0;
+        c.zoom_at(2.0, u, v, aspect);
+        let (o1, d1) = c.ray(u, v, aspect);
+        assert!(((p - o1).normalize() - d1).length() < 1e-9, "point stays under the cursor");
+        assert!((c.distance() - 5.0).abs() < 1e-9, "F3D keeps the eye-target distance");
+        assert!((o1 - o0).length() > 1e-6);
+        // Centre anchor: the eye moves half-way to the focal point for factor 2.
+        let mut c = Camera::default();
+        c.zoom_at(2.0, 0.5, 0.5, aspect);
+        assert!((c.eye() - DVec3::new(0.0, 0.0, 2.5)).length() < 1e-9, "{:?}", c.eye());
+        // Orthographic: height halves and the anchored world point keeps its screen position.
+        let mut c = Camera { projection: Projection::Orthographic { height: 4.0 }, ..Camera::default() };
+        let anchor = c.ray(u, v, aspect).0;
+        c.zoom_at(2.0, u, v, aspect);
+        assert!(matches!(c.projection, Projection::Orthographic { height } if (height - 2.0).abs() < 1e-9));
+        let after = c.ray(u, v, aspect).0;
+        assert!((after - anchor).length() < 1e-9, "{after:?} vs {anchor:?}");
     }
 
     #[test]
