@@ -85,8 +85,8 @@ the fallback.
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 55/130, interactions 39/76, commands 25/47, formats 19/52, other features
-19/35. Some rows are stale; see M1.
+Parity (`docs/F3D_PARITY.md`): options 55/130, interactions 46/76, commands 27/47, formats 19/52, other features
+20/35. Some rows are stale; see M1.
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
 
@@ -223,10 +223,13 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
 - [ ] Overlays: FPS, file name, HDRI file name, metadata, scene hierarchy and notifications, plus the font and
       backdrop options and `--dpi-aware`.
-- [ ] Rebind the keys where igv differs from F3D: O (point sprite type), P (blending mode), T (tone mapping toggle),
-      F (HDRI ambient), Ctrl + P (opacity), plus L and Shift + L (light intensity). Move igv's own bindings
-      elsewhere.
-- [ ] Console: Tab completion, history, the minimal `:` console, `alias`, `exit`, and `clear` with F3D's meaning.
+- [ ] Rebind the keys where igv differs from F3D:
+  - [x] O (point sprite type), T (tone mapping toggle), F (HDRI ambient), Ctrl + P and Shift + P (opacity), plus
+        L and Shift + L (light intensity). igv's own bindings moved: fullscreen to F11, screenshot to F12 only,
+        orthographic stays on 5.
+  - [ ] P (blending mode): unbound, because igv has no blending option to cycle.
+- [x] Console: Tab completion, history, the minimal `:` console, `alias`, `exit`, and `clear` with F3D's meaning
+      (see `docs/F3D_PARITY.md` note 18).
 - [ ] File groups: `--multi-file-mode`, `--multi-file-regex`, `--recursive-dir-add`,
       `--remove-empty-file-groups`, keep-camera navigation, the down-arrow directory add, and the
       `*_file_group` commands.
