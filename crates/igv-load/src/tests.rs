@@ -218,7 +218,7 @@ fn formats_listed() {
 #[test]
 #[ignore]
 fn million_triangle_stl_timing() {
-    let base = if Path::new("E:/").exists() { PathBuf::from("E:/igv-tmp") } else { std::env::temp_dir() };
+    let base = std::env::var_os("IGV_TMP").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("igv-tmp"));
     std::fs::create_dir_all(&base).unwrap();
     let path = base.join("million.stl");
     let n = 1_000_000usize;

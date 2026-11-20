@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
 description = "NVIDIA RTX hardware path-tracing backend (ash + VK_KHR_ray_tracing_pipeline) for IronGeometryVisualizer"
 build = "build.rs"
 

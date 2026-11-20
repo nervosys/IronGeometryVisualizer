@@ -46,7 +46,6 @@ igv-app = { path = "crates/igv-app" }
 # IronGeometryConverter.
 iron-core = { path = "../IronGeometryConverter/crates/iron-core" }
 iron-geom = { path = "../IronGeometryConverter/crates/iron-geom" }
-iron-ops = { path = "../IronGeometryConverter/crates/iron-ops" }
 iron-formats = { path = "../IronGeometryConverter/crates/iron-formats", default-features = false }
 
 # Physicality suite.

@@ -322,7 +322,7 @@ fn bad_input_is_an_error_not_a_panic() {
     let mut bad_cam = cam;
     bad_cam.eye = bad_cam.target;
     assert!(matches!(r.render(&scene, &bad_cam, &o), Err(RenderError::Unsupported(_))));
-    o.hdri_file = Some("E:/igv-tmp/definitely-missing.hdr".into());
+    o.hdri_file = Some(out_dir().join("definitely-missing.hdr").to_string_lossy().into_owned());
     assert!(matches!(r.render(&scene, &cam, &o), Err(RenderError::Unsupported(_))));
     o.hdri_file = None;
     // Out-of-range indices, an empty mesh and a non-finite transform: repaired or skipped, and reported.
