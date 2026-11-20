@@ -519,6 +519,7 @@ const NAMES: &[(&str, &str)] = &[
     ("point-sprites-size", "point_sprites_size"),
     ("point-sprites-absolute-size", "point_sprites_absolute_size"),
     ("point-size", "render.point_size"),
+    ("light-intensity", "render.light.intensity"),
     ("line-width", "render.line_width"),
     ("color", "model.color.rgb"),
     ("opacity", "model.color.opacity"),

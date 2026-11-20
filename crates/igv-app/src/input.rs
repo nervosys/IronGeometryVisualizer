@@ -98,9 +98,29 @@ fn coloring_array<'a>(o: &RenderOptions, arrays: &'a [ArrayInfo]) -> Option<&'a 
     }
 }
 
+/// F3D camera hotkeys (`Any+1` .. `Any+9`): named views, 90 degree elevation and roll steps, orthographic toggle.
+fn camera_digit(key: Key, c: &KeyContext) -> Option<Action> {
+    match key {
+        Key::Num1 => cmd("camera_view", json!({"view": "front"})),
+        Key::Num2 => cmd("elevation", json!({"angle": -90.0})),
+        Key::Num3 => cmd("camera_view", json!({"view": "right"})),
+        Key::Num4 => cmd("roll", json!({"angle": -90.0})),
+        Key::Num5 => cmd("set_camera", json!({"orthographic": !c.orthographic})),
+        Key::Num6 => cmd("roll", json!({"angle": 90.0})),
+        Key::Num7 => cmd("camera_view", json!({"view": "top"})),
+        Key::Num8 => cmd("elevation", json!({"angle": 90.0})),
+        Key::Num9 => cmd("camera_view", json!({"view": "isometric"})),
+        _ => None,
+    }
+}
+
 /// Map a key press to an action (F3D-style bindings; see the cheat sheet).
 pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
     let o = c.options;
+    // F3D binds the camera digits with the `Any` modifier, so they also work with Ctrl or Shift held.
+    if let Some(a) = camera_digit(key, c) {
+        return Some(a);
+    }
     if mods.ctrl && !mods.shift {
         return match key {
             Key::P => Some(Action::Screenshot),
@@ -136,7 +156,9 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::D => set(json!({"raytracing_denoise": !o.raytracing_denoise})),
         Key::P => set(json!({"opacity": if o.opacity.is_some_and(|v| v < 1.0) { Value::Null } else { json!(0.5) }})),
         Key::F => Some(Action::Fullscreen),
-        Key::O | Key::Num5 => cmd("set_camera", json!({"orthographic": !c.orthographic})),
+        Key::O => cmd("set_camera", json!({"orthographic": !c.orthographic})),
+        Key::L if mods.shift => cmd("decrease_light_intensity", json!({})),
+        Key::L => cmd("increase_light_intensity", json!({})),
         Key::H => Some(Action::ToggleCheatSheet),
         Key::I | Key::N => Some(Action::ToggleInfo),
         Key::Z => Some(Action::ToggleFps),
@@ -159,6 +181,8 @@ pub struct PointerFrame {
     pub shift: bool,
     /// Wheel scroll in points, positive = scroll up (zoom in).
     pub scroll_y: f32,
+    /// Pointer position in points (`None` when it is outside the window).
+    pub pos: Option<(f32, f32)>,
     /// Double click position in points.
     pub double_click: Option<(f32, f32)>,
     /// Viewport size in points.
@@ -172,7 +196,41 @@ pub const ZOOM_PER_HEIGHT: f64 = 2.5;
 /// Zoom exponent per scroll point (a wheel notch is about 50 points).
 pub const ZOOM_PER_SCROLL: f64 = 0.002;
 
-/// Map pointer gestures to commands (F3D: left orbit, right or Ctrl+left zoom, middle or Shift+left pan, wheel zoom).
+/// Angle in degrees (y up) of a pointer position about the window centre, as VTK's `Spin` computes it.
+fn spin_angle(pos: (f32, f32), screen: (f32, f32)) -> f64 {
+    let (cx, cy) = (f64::from(screen.0) * 0.5, f64::from(screen.1) * 0.5);
+    (-(f64::from(pos.1) - cy)).atan2(f64::from(pos.0) - cx).to_degrees()
+}
+
+/// Roll of a Ctrl + left drag: the change of the pointer angle about the window centre (VTK `Spin`, which calls
+/// `Roll(newAngle - oldAngle)`), wrapped into (-180, 180].
+pub fn spin_roll_deg(p: &PointerFrame) -> Option<f64> {
+    let pos = p.pos?;
+    let old = (pos.0 - p.delta.0, pos.1 - p.delta.1);
+    let mut d = spin_angle(pos, p.screen) - spin_angle(old, p.screen);
+    if d > 180.0 {
+        d -= 360.0;
+    } else if d <= -180.0 {
+        d += 360.0;
+    }
+    Some(d)
+}
+
+/// `zoom` params for a factor, anchored at the pointer when Ctrl is held (F3D "zoom to mouse position").
+fn zoom_params(p: &PointerFrame, factor: f64) -> Value {
+    match (p.ctrl, p.pos) {
+        (true, Some((x, y))) => {
+            let (w, h) = (f64::from(p.screen.0.max(1.0)), f64::from(p.screen.1.max(1.0)));
+            let u = (f64::from(x) / w).clamp(0.0, 1.0);
+            let v = (f64::from(y) / h).clamp(0.0, 1.0);
+            json!({"factor": factor, "anchor": [u, v]})
+        }
+        _ => json!({"factor": factor}),
+    }
+}
+
+/// Map pointer gestures to commands (F3D: left orbit, Ctrl+left roll, right zoom, Ctrl+right and Ctrl+wheel zoom to
+/// the pointer, middle or Shift+left pan, wheel zoom).
 pub fn pointer_actions(p: &PointerFrame) -> Vec<Action> {
     let mut out = Vec::new();
     let h = f64::from(p.screen.1.max(1.0));
@@ -180,8 +238,12 @@ pub fn pointer_actions(p: &PointerFrame) -> Vec<Action> {
     if dx != 0.0 || dy != 0.0 {
         if p.middle || (p.left && p.shift) {
             out.extend(cmd("pan", json!({"dx": dx / h, "dy": dy / h})));
-        } else if p.right || (p.left && p.ctrl) {
-            out.extend(cmd("zoom", json!({"factor": (-dy / h * ZOOM_PER_HEIGHT).exp()})));
+        } else if p.left && p.ctrl {
+            if let Some(angle) = spin_roll_deg(p).filter(|a| *a != 0.0) {
+                out.extend(cmd("roll", json!({"angle": angle})));
+            }
+        } else if p.right {
+            out.extend(cmd("zoom", zoom_params(p, (-dy / h * ZOOM_PER_HEIGHT).exp())));
         } else if p.left {
             out.extend(cmd(
                 "orbit",
@@ -190,7 +252,7 @@ pub fn pointer_actions(p: &PointerFrame) -> Vec<Action> {
         }
     }
     if p.scroll_y != 0.0 {
-        out.extend(cmd("zoom", json!({"factor": (f64::from(p.scroll_y) * ZOOM_PER_SCROLL).exp()})));
+        out.extend(cmd("zoom", zoom_params(p, (f64::from(p.scroll_y) * ZOOM_PER_SCROLL).exp())));
     }
     if let Some((x, y)) = p.double_click {
         let w = f64::from(p.screen.0.max(1.0));
@@ -205,7 +267,9 @@ pub fn pointer_actions(p: &PointerFrame) -> Vec<Action> {
 /// Cheat sheet rows: key, action.
 pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Left drag", "Orbit"),
-    ("Right drag / Ctrl+Left drag", "Zoom"),
+    ("Right drag", "Zoom"),
+    ("Ctrl+Left drag", "Roll the camera"),
+    ("Ctrl+Right drag / Ctrl+Wheel", "Zoom to the pointer"),
     ("Middle drag / Shift+Left drag", "Pan"),
     ("Wheel", "Zoom"),
     ("Double click", "Pick (show hit)"),
@@ -224,6 +288,10 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("D", "Denoise"),
     ("P", "Translucency"),
     ("O / 5", "Orthographic"),
+    ("1 / 3 / 7 / 9", "Front / right / top / isometric view"),
+    ("2 / 8", "Elevation -90 / +90 degrees"),
+    ("4 / 6", "Roll -90 / +90 degrees"),
+    ("L / Shift+L", "Light intensity up / down"),
     ("F", "Full screen"),
     ("H", "Cheat sheet"),
     ("I / N", "Info panel"),
@@ -345,14 +413,103 @@ mod tests {
         let zoom = pointer_actions(&PointerFrame { delta: (0.0, -60.0), right: true, ..base.clone() });
         let Action::Command { name: "zoom", params } = &zoom[0] else { panic!() };
         assert!(params["factor"].as_f64().unwrap() > 1.0, "dragging up zooms in");
-        let ctrl = pointer_actions(&PointerFrame { delta: (0.0, 5.0), left: true, ctrl: true, ..base.clone() });
-        assert!(matches!(&ctrl[0], Action::Command { name: "zoom", .. }));
+        assert!(zoom[0] == Action::Command { name: "zoom", params: json!({"factor": params["factor"]}) });
         let wheel = pointer_actions(&PointerFrame { scroll_y: 50.0, ..base.clone() });
         let Action::Command { name: "zoom", params } = &wheel[0] else { panic!() };
         assert!((params["factor"].as_f64().unwrap() - 0.1f64.exp()).abs() < 1e-9);
+        assert!(params.get("anchor").is_none(), "plain wheel zooms about the target");
         let pick = pointer_actions(&PointerFrame { double_click: Some((400.0, 150.0)), ..base.clone() });
         assert_eq!(pick, vec![Action::Command { name: "pick", params: json!({"u": 0.5, "v": 0.25}) }]);
         assert!(pointer_actions(&PointerFrame { delta: (5.0, 5.0), ..base }).is_empty(), "no button, no action");
+    }
+
+    fn cam(a: Option<Action>) -> (&'static str, Value) {
+        match a {
+            Some(Action::Command { name, params }) => (name, params),
+            other => panic!("not a command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn camera_hotkeys_follow_f3d() {
+        let o = RenderOptions::default();
+        let n = Modifiers::NONE;
+        for (key, name, params) in [
+            (Key::Num1, "camera_view", json!({"view": "front"})),
+            (Key::Num2, "elevation", json!({"angle": -90.0})),
+            (Key::Num3, "camera_view", json!({"view": "right"})),
+            (Key::Num4, "roll", json!({"angle": -90.0})),
+            (Key::Num5, "set_camera", json!({"orthographic": true})),
+            (Key::Num6, "roll", json!({"angle": 90.0})),
+            (Key::Num7, "camera_view", json!({"view": "top"})),
+            (Key::Num8, "elevation", json!({"angle": 90.0})),
+            (Key::Num9, "camera_view", json!({"view": "isometric"})),
+        ] {
+            assert_eq!(act(key, n, &o), Some(Action::Command { name, params: params.clone() }), "{key:?}");
+            // F3D binds these with the Any modifier.
+            assert_eq!(act(key, Modifiers::CTRL, &o), Some(Action::Command { name, params: params.clone() }));
+            assert_eq!(act(key, Modifiers::SHIFT, &o), Some(Action::Command { name, params }));
+        }
+        assert_eq!(act(Key::Num0, n, &o), None);
+    }
+
+    #[test]
+    fn camera_hotkey_commands_are_valid_and_scripts_use_f3d_names() {
+        // Every command a hotkey emits exists in the command layer's schema list.
+        let o = RenderOptions::default();
+        let known: Vec<_> = igv_command::specs().iter().map(|s| s.name).collect();
+        for key in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::L] {
+            let (name, _) = cam(act(key, Modifiers::NONE, &o));
+            assert!(known.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn light_intensity_keys() {
+        let o = RenderOptions::default();
+        assert_eq!(cam(act(Key::L, Modifiers::NONE, &o)).0, "increase_light_intensity");
+        assert_eq!(cam(act(Key::L, Modifiers::SHIFT, &o)).0, "decrease_light_intensity");
+    }
+
+    #[test]
+    fn ctrl_left_drag_rolls_and_ctrl_zoom_anchors() {
+        let base = PointerFrame { screen: (800.0, 600.0), ..Default::default() };
+        // Pointer right of centre moving up (screen y decreases): counter-clockwise, positive roll of 90/..
+        let roll = pointer_actions(&PointerFrame {
+            delta: (0.0, -100.0),
+            pos: Some((500.0, 200.0)),
+            left: true,
+            ctrl: true,
+            ..base.clone()
+        });
+        let (name, params) = cam(roll.first().cloned());
+        assert_eq!(name, "roll");
+        let expect = (-(200.0f64 - 300.0)).atan2(100.0).to_degrees() - (-(300.0f64 - 300.0)).atan2(100.0).to_degrees();
+        assert!(expect > 0.0 && (params["angle"].as_f64().unwrap() - expect).abs() < 1e-9);
+        // A wrap across the negative x axis stays small.
+        let wrap = PointerFrame { delta: (0.0, -10.0), pos: Some((100.0, 295.0)), ..base.clone() };
+        assert!(spin_roll_deg(&wrap).unwrap().abs() < 10.0);
+        assert_eq!(spin_roll_deg(&base), None);
+        // No roll when the pointer position is unknown; Ctrl+left never zooms any more.
+        let none = pointer_actions(&PointerFrame { delta: (0.0, 5.0), left: true, ctrl: true, ..base.clone() });
+        assert!(none.is_empty());
+        // Ctrl + wheel and Ctrl + right drag anchor to the pointer (normalised, top-left origin).
+        let wheel =
+            pointer_actions(&PointerFrame { scroll_y: 50.0, ctrl: true, pos: Some((200.0, 150.0)), ..base.clone() });
+        let (name, params) = cam(wheel.first().cloned());
+        assert_eq!(name, "zoom");
+        assert_eq!(params["anchor"], json!([0.25, 0.25]));
+        let drag = pointer_actions(&PointerFrame {
+            delta: (0.0, -60.0),
+            right: true,
+            ctrl: true,
+            pos: Some((800.0, 600.0)),
+            ..base.clone()
+        });
+        let (name, params) = cam(drag.first().cloned());
+        assert_eq!(name, "zoom");
+        assert_eq!(params["anchor"], json!([1.0, 1.0]));
+        assert!(params["factor"].as_f64().unwrap() > 1.0);
     }
 
     #[test]

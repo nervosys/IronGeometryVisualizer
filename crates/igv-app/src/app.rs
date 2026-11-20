@@ -336,6 +336,7 @@ impl App {
             ctrl: i.modifiers.ctrl,
             shift: i.modifiers.shift,
             scroll_y: i.raw_scroll_delta.y,
+            pos: i.pointer.latest_pos().map(|p| (p.x, p.y)),
             double_click: if i.pointer.button_double_clicked(egui::PointerButton::Primary) {
                 i.pointer.interact_pos().map(|p| (p.x, p.y))
             } else {
