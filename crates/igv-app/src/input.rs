@@ -19,6 +19,8 @@ pub enum Action {
     ToggleInfo,
     ToggleFps,
     ToggleConsole,
+    /// F3D `:`: the one-line console.
+    OpenMinimalConsole,
     CloseConsole,
     Fullscreen,
     Screenshot,
@@ -60,11 +62,12 @@ pub fn next_aa(a: AntiAliasing) -> AntiAliasing {
     }
 }
 
-pub fn next_tone(t: ToneMapping) -> ToneMapping {
+/// F3D's T toggles tone mapping on (Khronos neutral, F3D's operator) and off. ACES stays reachable with
+/// `set_options` and counts as on, so the key turns it off.
+pub fn toggle_tone(t: ToneMapping) -> ToneMapping {
     match t {
-        ToneMapping::None => ToneMapping::Aces,
-        ToneMapping::Aces => ToneMapping::Khronos,
-        ToneMapping::Khronos => ToneMapping::None,
+        ToneMapping::None => ToneMapping::Khronos,
+        ToneMapping::Aces | ToneMapping::Khronos => ToneMapping::None,
     }
 }
 
@@ -123,7 +126,7 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
     }
     if mods.ctrl && !mods.shift {
         return match key {
-            Key::P => Some(Action::Screenshot),
+            Key::P => cmd("increase_opacity", json!({})),
             Key::Y => set(json!({"up": "+y"})),
             Key::Z => set(json!({"up": "+z"})),
             Key::Q => Some(Action::Quit),
@@ -131,8 +134,11 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         };
     }
     match key {
-        Key::Escape => Some(if c.console_open { Action::CloseConsole } else { Action::Quit }),
+        // F3D: Esc shows the console, or hides the console (and the minimal console). Quit is Ctrl+Q.
+        Key::Escape => Some(if c.console_open { Action::CloseConsole } else { Action::ToggleConsole }),
         Key::Backtick => Some(Action::ToggleConsole),
+        Key::Colon => Some(Action::OpenMinimalConsole),
+        Key::Semicolon if mods.shift => Some(Action::OpenMinimalConsole),
         Key::Enter => cmd("reset_camera", json!({})),
         Key::Space => None, // reserved for animation playback
         Key::E => set(json!({"edges": !o.edges})),
@@ -151,12 +157,15 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
             .and_then(|n| set(json!({"scalar_coloring": n, "scalar_component": Value::Null}))),
         Key::Q => set(json!({"ambient_occlusion": !o.ambient_occlusion})),
         Key::A => set(json!({"anti_aliasing": next_aa(o.anti_aliasing)})),
-        Key::T => set(json!({"tone_mapping": next_tone(o.tone_mapping)})),
+        Key::T => set(json!({"tone_mapping": toggle_tone(o.tone_mapping)})),
         Key::R => set(json!({"raytracing": !o.raytracing})),
         Key::D => set(json!({"raytracing_denoise": !o.raytracing_denoise})),
-        Key::P => set(json!({"opacity": if o.opacity.is_some_and(|v| v < 1.0) { Value::Null } else { json!(0.5) }})),
-        Key::F => Some(Action::Fullscreen),
-        Key::O => cmd("set_camera", json!({"orthographic": !c.orthographic})),
+        // F3D P cycles the translucency blending mode; igv has no blending option, so P is unbound (see the parity
+        // note). Shift + P and Ctrl + P step the opacity as in F3D.
+        Key::P if mods.shift => cmd("decrease_opacity", json!({})),
+        Key::F => set(json!({"hdri_ambient": !o.hdri_ambient})),
+        Key::F11 => Some(Action::Fullscreen),
+        Key::O => cmd("cycle_point_sprites", json!({})),
         Key::K => cmd("cycle_interactor_style", json!({})),
         Key::L if mods.shift => cmd("decrease_light_intensity", json!({})),
         Key::L => cmd("increase_light_intensity", json!({})),
@@ -316,25 +325,28 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Y", "Cycle colouring component"),
     ("Q", "Ambient occlusion"),
     ("A", "Cycle anti-aliasing"),
-    ("T", "Cycle tone mapping"),
+    ("T", "Toggle tone mapping"),
     ("R", "Ray tracing"),
     ("D", "Denoise"),
-    ("P", "Translucency"),
-    ("O / 5", "Orthographic"),
+    ("Ctrl+P / Shift+P", "Opacity up / down"),
+    ("O", "Cycle point sprite type"),
+    ("5", "Orthographic"),
     ("1 / 3 / 7 / 9", "Front / right / top / isometric view"),
     ("2 / 8", "Elevation -90 / +90 degrees"),
     ("4 / 6", "Roll -90 / +90 degrees"),
     ("L / Shift+L", "Light intensity up / down"),
-    ("F", "Full screen"),
+    ("F", "HDRI ambient lighting"),
+    ("F11", "Full screen"),
     ("H", "Cheat sheet"),
     ("I / N", "Info panel"),
     ("Z", "FPS counter"),
     ("Left / Right", "Previous / next file"),
     ("Up", "Reload"),
-    ("F12 / Ctrl+P", "Screenshot (PNG in current directory)"),
+    ("F12", "Screenshot (PNG in current directory)"),
     ("Ctrl+Y / Ctrl+Z", "Up axis +Y / +Z"),
-    ("` (backtick)", "Console (any command, JSON params)"),
-    ("Esc", "Close console, else quit"),
+    ("Esc / ` (backtick)", "Show or hide the console (Tab completes, Up / Down history)"),
+    (": (colon)", "One-line console"),
+    ("Ctrl+Q", "Quit"),
     ("Drop file", "Open"),
 ];
 
@@ -370,14 +382,16 @@ mod tests {
         assert_eq!(opts(act(Key::D, n, &o)), json!({"raytracing_denoise": true}));
         assert_eq!(opts(act(Key::B, n, &o)), json!({"scalar_bar": true}));
         assert_eq!(opts(act(Key::S, n, &o)), json!({"scalar_coloring": ""}));
-        assert_eq!(opts(act(Key::P, n, &o)), json!({"opacity": 0.5}));
         let mut on = o.clone();
         on.edges = true;
         on.scalar_coloring = Some("p".into());
-        on.opacity = Some(0.5);
         assert_eq!(opts(act(Key::E, n, &on)), json!({"edges": false}));
         assert_eq!(opts(act(Key::S, n, &on)), json!({"scalar_coloring": null}));
-        assert_eq!(opts(act(Key::P, n, &on)), json!({"opacity": null}));
+        assert_eq!(opts(act(Key::F, n, &o)), json!({"hdri_ambient": false}), "HDRI ambient defaults on");
+        assert_eq!(opts(act(Key::F, n, &on)), json!({"hdri_ambient": false}));
+        let mut off = o.clone();
+        off.hdri_ambient = false;
+        assert_eq!(opts(act(Key::F, n, &off)), json!({"hdri_ambient": true}));
     }
 
     #[test]
@@ -385,7 +399,17 @@ mod tests {
         let mut o = RenderOptions::default();
         let n = Modifiers::NONE;
         assert_eq!(opts(act(Key::A, n, &o)), json!({"anti_aliasing": "ssaa"}));
+        o.tone_mapping = ToneMapping::Aces;
+        assert_eq!(opts(act(Key::T, n, &o)), json!({"tone_mapping": "none"}), "T toggles; ACES counts as on");
+        o.tone_mapping = ToneMapping::None;
+        assert_eq!(opts(act(Key::T, n, &o)), json!({"tone_mapping": "khronos"}));
+        o.tone_mapping = ToneMapping::Khronos;
         assert_eq!(opts(act(Key::T, n, &o)), json!({"tone_mapping": "none"}));
+        let cyc = |k: Key, o: &RenderOptions| match act(k, Modifiers::NONE, o) {
+            Some(Action::Command { name, .. }) => name,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cyc(Key::O, &o), "cycle_point_sprites");
         o.scalar_coloring = Some("p".into());
         assert_eq!(opts(act(Key::C, n, &o)), json!({"scalar_coloring": "v", "scalar_component": null}));
         assert_eq!(act(Key::Y, n, &o), None, "p has one component");
@@ -406,26 +430,40 @@ mod tests {
         assert_eq!(act(Key::ArrowUp, n, &o), Some(Action::Command { name: "reload", params: json!({}) }));
         assert_eq!(act(Key::ArrowLeft, n, &o), Some(Action::PrevFile));
         assert_eq!(act(Key::F12, n, &o), Some(Action::Screenshot));
-        assert_eq!(act(Key::P, Modifiers::CTRL, &o), Some(Action::Screenshot));
+        assert_eq!(act(Key::F11, n, &o), Some(Action::Fullscreen));
+        assert_eq!(act(Key::F, n, &o).map(|a| matches!(a, Action::Fullscreen)), Some(false), "F is HDRI ambient now");
         assert_eq!(act(Key::Space, n, &o), None);
-        assert_eq!(act(Key::Escape, n, &o), Some(Action::Quit));
-        assert_eq!(
-            act(Key::O, n, &o),
-            Some(Action::Command { name: "set_camera", params: json!({"orthographic": true}) })
-        );
+        assert_eq!(act(Key::Escape, n, &o), Some(Action::ToggleConsole), "Esc shows the console, it no longer quits");
+        assert_eq!(act(Key::Q, Modifiers::CTRL, &o), Some(Action::Quit));
+        assert_eq!(act(Key::Colon, n, &o), Some(Action::OpenMinimalConsole));
+        assert_eq!(act(Key::Semicolon, Modifiers::SHIFT, &o), Some(Action::OpenMinimalConsole));
+        assert_eq!(act(Key::Semicolon, n, &o), None);
         let a = arrays();
         let c = KeyContext { options: &o, orthographic: true, arrays: &a, console_open: true };
         assert_eq!(key_action(Key::Escape, n, &c), Some(Action::CloseConsole));
-        assert_eq!(
-            key_action(Key::O, n, &c),
-            Some(Action::Command { name: "set_camera", params: json!({"orthographic": false}) })
-        );
+    }
+
+    #[test]
+    fn f3d_rebinds_o_p_t_f_and_ctrl_p() {
+        let o = RenderOptions::default();
+        let (n, ctrl, shift) = (Modifiers::NONE, Modifiers::CTRL, Modifiers::SHIFT);
+        let cmd_name = |a: Option<Action>| match a {
+            Some(Action::Command { name, params }) => (name, params),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cmd_name(act(Key::O, n, &o)), ("cycle_point_sprites", json!({})));
+        assert_eq!(cmd_name(act(Key::P, ctrl, &o)), ("increase_opacity", json!({})));
+        assert_eq!(cmd_name(act(Key::P, shift, &o)), ("decrease_opacity", json!({})));
+        assert_eq!(act(Key::P, n, &o), None, "blending mode: no igv option, so P is unbound");
+        assert_ne!(act(Key::P, ctrl, &o), Some(Action::Screenshot), "Ctrl+P no longer takes a screenshot");
+        // Orthographic stays on 5 only.
+        assert_eq!(cmd_name(act(Key::Num5, n, &o)).0, "set_camera");
     }
 
     #[test]
     fn every_toggle_is_a_valid_option_patch() {
         let mut o = RenderOptions::default();
-        for k in [Key::E, Key::G, Key::X, Key::S, Key::B, Key::Q, Key::A, Key::T, Key::R, Key::D, Key::P] {
+        for k in [Key::E, Key::G, Key::X, Key::S, Key::B, Key::Q, Key::A, Key::T, Key::R, Key::D, Key::F] {
             let p = opts(act(k, Modifiers::NONE, &o));
             o.apply_json(&p).unwrap_or_else(|e| panic!("{k:?}: {e}"));
         }
