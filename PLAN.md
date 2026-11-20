@@ -122,7 +122,7 @@ The repository moved from `modeling/visualization/` to `modeling/geometry/`. The
       under `ci-root/modeling/geometry/`).
 - [x] README converter link and the `docs/F3D_PARITY.md` source path.
 - [x] Build drive: the 33 GB build cache moved from `E:/cargo-target-igv` to `C:/cargo-target-igv` (2026-11-19), which
-      freed E: for other projects. Test output still goes to `E:/igv-tmp` (small).
+      freed E: for other projects. Test output now defaults to `<temp dir>/igv-tmp` (override with `IGV_TMP`).
 - [x] `cargo metadata`, then the lean build, then `cargo test` one crate at a time at `-j 2`, then
       `cargo clippy --workspace --all-targets -- -D warnings`. All green on 2026-11-20; igv-regress goldens pass.
 - [x] Confirm that wgpu 24 still matches physicality-gui after the Physicality move, then build `-p igv-physicality`.
@@ -175,9 +175,9 @@ limit, so the main session never reviewed its work. The config and piping work p
       mode. Bless `golden/llvmpipe/` from a first green run. RTX tests skip there.
 - [ ] Format the workspace (`cargo fmt -p <crate>` per package, because `--all` fails on Windows with os error 206),
       then make fmt blocking in CI.
-- [ ] Add `deny.toml` (licences, advisories, duplicates) and a `cargo deny` CI job.
+- [x] Add `deny.toml` (licences, advisories, duplicates) and a `cargo deny` CI job.
 - [x] Licence attribution for the F3D assets shipped in the binary: `NOTICE` and the colour-map `licenses.md`.
-- [ ] Licence attribution for the F3D test models used as fixtures.
+- [x] Licence attribution for the F3D test models used as fixtures (NOTICE section 3; provenance of three files unverified).
 - [ ] Decide whether the converter's "port, don't import" rule also applies to igv (see section 7).
 
 ### M3: hands-on verification of the window
