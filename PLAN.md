@@ -123,11 +123,11 @@ The repository moved from `modeling/visualization/` to `modeling/geometry/`. The
 - [x] README converter link and the `docs/F3D_PARITY.md` source path.
 - [x] Build drive: the 33 GB build cache moved from `E:/cargo-target-igv` to `C:/cargo-target-igv` (2026-11-19), which
       freed E: for other projects. Test output still goes to `E:/igv-tmp` (small).
-- [ ] `cargo metadata`, then the lean build, then `cargo test` one crate at a time at `-j 2`, then
-      `cargo clippy --workspace --all-targets -- -D warnings`.
-- [ ] Confirm that wgpu 24 still matches physicality-gui after the Physicality move, then build `-p igv-physicality`.
-- [ ] Re-check the counts pinned in tests after the converter's NURBS fix (dbb11a0) and the USDA materials change
-      (db18944). The last session started this rebuild but never saw it finish.
+- [x] `cargo metadata`, then the lean build, then `cargo test` one crate at a time at `-j 2`, then
+      `cargo clippy --workspace --all-targets -- -D warnings`. All green on 2026-11-20; igv-regress goldens pass.
+- [x] Confirm that wgpu 24 still matches physicality-gui after the Physicality move, then build `-p igv-physicality`.
+- [x] Re-check the counts pinned in tests after the converter's NURBS fix (dbb11a0) and the USDA materials change
+      (db18944). No pin or golden changed.
 - [x] Audit `crates/igv-load/src/lib.rs`. A subagent emptied it on 2026-11-18 and restored it from a 15:48 snapshot.
       Check it against that day's later edits in the transcript.
 
@@ -150,8 +150,9 @@ limit, so the main session never reviewed its work. The config and piping work p
   - [ ] `--colormap-file`.
 - [x] ~~Replace the `unsafe` `GetLocalTime` call~~. Kept: it is a sound six-line FFI call. The safe alternative is a
       time-zone crate, which adds size and conflicts with the open "port, don't import" question.
-- [ ] Give the window a time source for the final shader. `final_shader_time` is always 0 in igv-app.
-- [ ] Add `--colormap-discretization`.
+- [x] Give the window a time source for the final shader (seconds since enabled; continuous redraw while the source
+      mentions `time`).
+- [x] Add `--colormap-discretization`.
 - [ ] Re-measure Teapot.usd's dE now that USDA materials load.
 - [ ] Reconcile `docs/F3D_PARITY.md`, then recount the summary by script:
   - [ ] Section 1 still lists rows as todo that are done: `--config`, `--no-config`, `--force-reader`,
@@ -175,8 +176,8 @@ limit, so the main session never reviewed its work. The config and piping work p
 - [ ] Format the workspace (`cargo fmt -p <crate>` per package, because `--all` fails on Windows with os error 206),
       then make fmt blocking in CI.
 - [ ] Add `deny.toml` (licences, advisories, duplicates) and a `cargo deny` CI job.
-- [ ] Add licence attribution for the F3D assets shipped in the binary (default HDRI, colour maps; F3D is
-      BSD-3-Clause) and for the F3D test models used as fixtures.
+- [x] Licence attribution for the F3D assets shipped in the binary: `NOTICE` and the colour-map `licenses.md`.
+- [ ] Licence attribution for the F3D test models used as fixtures.
 - [ ] Decide whether the converter's "port, don't import" rule also applies to igv (see section 7).
 
 ### M3: hands-on verification of the window
@@ -212,11 +213,12 @@ when it was built.
 From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 
 - [ ] Camera:
-  - [ ] hotkeys 1–9 (front, right, top, isometric, and roll and elevation by 90 degrees);
-  - [ ] roll on Ctrl + left drag;
-  - [ ] zoom to the mouse position;
+  - [x] hotkeys 1–9 (front, right, top, isometric, and roll and elevation by 90 degrees);
+  - [x] roll on Ctrl + left drag;
+  - [x] zoom to the mouse position (Ctrl + wheel / Ctrl + right drag);
   - [ ] centre on the point under a middle click;
   - [ ] `--camera-zoom-factor`, `--camera-index` and `--invert-zoom`.
+- [x] Light intensity: `--light-intensity`, L and Shift + L (also scales ambient light, unlike F3D).
 - [ ] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
 - [ ] Overlays: FPS, file name, HDRI file name, metadata, scene hierarchy and notifications, plus the font and
       backdrop options and `--dpi-aware`.
