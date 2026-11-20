@@ -1,5 +1,6 @@
 //! egui overlays: info panel, status, FPS, cheat sheet, console and error toasts.
 
+use crate::console::{Completer, History};
 use crate::input::CHEAT_SHEET;
 use egui::{Align2, Color32, RichText};
 use std::time::{Duration, Instant};
@@ -22,8 +23,11 @@ pub struct Ui {
     pub console_input: String,
     /// Console scrollback: text and whether it is an error.
     pub console_log: Vec<(String, bool)>,
-    pub history: Vec<String>,
-    pub hist_pos: Option<usize>,
+    pub history: History,
+    /// The one-line console (F3D `:`): no scrollback; output goes to toasts; closes after Enter.
+    pub minimal_console: bool,
+    /// Tab completion data; rebuilt by the app when `None` (after a command may have added aliases).
+    pub completer: Option<Completer>,
     pub focus_console: bool,
     pub toasts: Vec<Toast>,
 }
@@ -43,9 +47,20 @@ impl Ui {
         }
     }
 
-    pub fn open_console(&mut self) {
+    pub fn open_console(&mut self, minimal: bool) {
         self.console_open = true;
+        self.minimal_console = minimal;
         self.focus_console = true;
+        self.completer = None;
+    }
+
+    /// Console output: the scrollback, plus a toast in the minimal console (which has no scrollback).
+    pub fn say(&mut self, text: impl Into<String>, is_error: bool) {
+        let text = text.into();
+        if self.minimal_console {
+            self.toast(text.lines().next().unwrap_or_default().to_string(), is_error);
+        }
+        self.log(text, is_error);
     }
 }
 
@@ -103,7 +118,19 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
 
     if !ui.toasts.is_empty() {
         egui::Area::new(egui::Id::new("toasts"))
-            .anchor(Align2::LEFT_BOTTOM, [8.0, if ui.console_open { -200.0 } else { -8.0 }])
+            .anchor(
+                Align2::LEFT_BOTTOM,
+                [
+                    8.0,
+                    if !ui.console_open {
+                        -8.0
+                    } else if ui.minimal_console {
+                        -40.0
+                    } else {
+                        -200.0
+                    },
+                ],
+            )
             .interactable(false)
             .show(ctx, |ui_| {
                 for t in &ui.toasts {
@@ -140,56 +167,102 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
 
     let mut submitted = None;
     if ui.console_open {
+        let id = egui::Id::new("console_input");
+        let minimal = ui.minimal_console;
         egui::TopBottomPanel::bottom("console").show(ctx, |p| {
-            egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).auto_shrink([false, true]).show(
-                p,
-                |p| {
-                    for (t, err) in &ui.console_log {
-                        let c = if *err { Color32::LIGHT_RED } else { Color32::LIGHT_GRAY };
-                        p.label(RichText::new(t).monospace().color(c));
-                    }
-                },
-            );
+            if !minimal {
+                egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).auto_shrink([false, true]).show(
+                    p,
+                    |p| {
+                        for (t, err) in &ui.console_log {
+                            let c = if *err { Color32::LIGHT_RED } else { Color32::LIGHT_GRAY };
+                            p.label(RichText::new(t).monospace().color(c));
+                        }
+                    },
+                );
+            }
+            // Tab completes; take the key before the text edit turns it into a focus change.
+            let tab = p.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             ui.console_input.retain(|c| c != '`');
-            let resp = p.add(
-                egui::TextEdit::singleline(&mut ui.console_input)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("command {\"param\": value}   (help lists commands, Esc closes)"),
-            );
+            if ui.focus_console {
+                // The `:` that opened the minimal console must not end up in the line.
+                ui.console_input = ui.console_input.trim_start_matches(':').to_string();
+            }
+            let hint = if minimal {
+                "command   (Tab completes, Up / Down history, Esc closes)"
+            } else {
+                "command {\"param\": value} or F3D syntax   (help lists commands, Tab completes, Esc closes)"
+            };
+            let resp = p
+                .horizontal(|p| {
+                    if minimal {
+                        p.label(RichText::new(":").monospace());
+                    }
+                    p.add(
+                        egui::TextEdit::singleline(&mut ui.console_input)
+                            .id(id)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(hint),
+                    )
+                })
+                .inner;
             if ui.focus_console {
                 resp.request_focus();
                 ui.focus_console = false;
             }
-            if resp.has_focus() {
+            if resp.changed() {
+                ui.history.reset_browse();
+            }
+            if resp.has_focus() || tab {
                 let (up, down) = p.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
-                if up && !ui.history.is_empty() {
-                    let pos = ui.hist_pos.map_or(ui.history.len() - 1, |i| i.saturating_sub(1));
-                    ui.hist_pos = Some(pos);
-                    ui.console_input = ui.history[pos].clone();
+                let replaced = if up {
+                    ui.history.prev(&ui.console_input)
                 } else if down {
-                    match ui.hist_pos {
-                        Some(i) if i + 1 < ui.history.len() => {
-                            ui.hist_pos = Some(i + 1);
-                            ui.console_input = ui.history[i + 1].clone();
-                        }
-                        _ => {
-                            ui.hist_pos = None;
-                            ui.console_input.clear();
-                        }
+                    ui.history.next()
+                } else {
+                    None
+                };
+                if let Some(line) = replaced {
+                    ui.console_input = line;
+                    cursor_to_end(ctx, id, &ui.console_input);
+                }
+            }
+            if tab {
+                if let Some(c) = &ui.completer {
+                    let r = c.complete(&ui.console_input);
+                    if r.line != ui.console_input {
+                        ui.console_input = r.line;
+                        cursor_to_end(ctx, id, &ui.console_input);
+                    }
+                    if !r.candidates.is_empty() {
+                        ui.say(r.candidates.join("  "), false);
                     }
                 }
+                resp.request_focus();
             }
             if resp.lost_focus() && p.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let line = std::mem::take(&mut ui.console_input);
                 if !line.trim().is_empty() {
-                    ui.history.push(line.clone());
-                    ui.hist_pos = None;
+                    ui.history.push(&line);
                     submitted = Some(line);
                 }
-                resp.request_focus();
+                if minimal {
+                    ui.console_open = false;
+                } else {
+                    resp.request_focus();
+                }
             }
         });
     }
     submitted
+}
+
+/// Put the text cursor after the last character (after a programmatic change of the line).
+fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        st.store(ctx, id);
+    }
 }

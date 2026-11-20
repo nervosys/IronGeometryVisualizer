@@ -57,6 +57,19 @@ impl PointSprites {
         })
     }
 
+    /// The next type in the cycle none, sphere, gaussian, circle, stddev, bound, cross, none.
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::Sphere,
+            Self::Sphere => Self::Gaussian,
+            Self::Gaussian => Self::Circle,
+            Self::Circle => Self::Stddev,
+            Self::Stddev => Self::Bound,
+            Self::Bound => Self::Cross,
+            Self::Cross => Self::None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::None => "none",

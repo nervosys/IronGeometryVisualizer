@@ -23,11 +23,11 @@ Sources (read-only):
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
 | 1. Options (`03-OPTIONS.md`) | 130 | 56 | 74 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 39 | 37 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 25 | 22 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 46 | 30 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 27 | 20 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 14 | 10 |
-| 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 5 | 6 |
+| 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 6 | 5 |
 
 Counts are the number of table rows in this file, verified by script after writing.
 
@@ -247,10 +247,10 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | B | Toggle scalar bar (colouring only) | key toggles `scalar_bar` | 6 | mapped |
 | V | Toggle volume rendering (forces colouring) | — | 6 | todo |
 | I | Invert opacity function (volume) | — | 6 | todo |
-| O | Cycle point sprite type | — (key O toggles orthographic projection) | 1 | todo |
-| P | Cycle translucency blending mode | — (key P toggles opacity 0.5) | 3 | todo |
+| O | Cycle point sprite type | `cycle_point_sprites` (key O; cycles none, sphere, gaussian, circle, stddev, bound, cross; see note 18) | 1 | mapped |
+| P | Cycle translucency blending mode | — (key P is unbound: igv has no `blending` option to cycle; see note 18) | 3 | todo |
 | Q | Toggle ambient occlusion | key toggles `ambient_occlusion` | 3 | mapped |
-| T | Toggle tone mapping | key cycles none, ACES, Khronos (F3D toggles) | 3 | todo |
+| T | Toggle tone mapping | key toggles `tone_mapping` between `none` and `khronos` (ACES counts as on; reach it with `set_options`) | 3 | mapped |
 | E | Toggle cell edges | key toggles `edges` | 1 | mapped |
 | X | Toggle trihedral axes | key toggles `axes` | 1 | mapped |
 | G | Toggle horizontal grid | key toggles `grid` | 1 | mapped |
@@ -264,12 +264,12 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | D | Toggle raytracing denoiser | key toggles `raytracing_denoise` | 4 | mapped |
 | U | Toggle background blur | — | 3 | todo |
 | K | Cycle interaction modes (default, trackball, 2d) | `cycle_interactor_style` | 5 | mapped |
-| F | Toggle HDRI ambient lighting | — (key F toggles fullscreen) | 3 | todo |
+| F | Toggle HDRI ambient lighting | key toggles `hdri_ambient` (fullscreen moved to F11) | 3 | mapped |
 | J | Toggle HDRI skybox display | — (`set_options` `hdri_skybox` only; no toggle) | 3 | todo |
 | L | Increase light intensity | `increase_light_intensity` (key L; F3D step sizes) | 1 | mapped |
 | Shift + L | Decrease light intensity | `decrease_light_intensity` (key Shift+L) | 1 | mapped |
-| Ctrl + P | Increase opacity | — (Ctrl + P takes a screenshot) | 3 | todo |
-| Shift + P | Decrease opacity | — | 3 | todo |
+| Ctrl + P | Increase opacity | `increase_opacity` (key Ctrl + P; the screenshot moved to F12 only) | 3 | mapped |
+| Shift + P | Decrease opacity | `decrease_opacity` (key Shift + P) | 3 | mapped |
 | Shift + A | Toggle armature | — | 3 | todo |
 | Ctrl + Y | Scene up direction to +Y (also under Scene Hotkeys) | `set_options` `up` `+y` (camera resets on change) | 1 | mapped |
 | Ctrl + Z | Scene up direction to +Z (also under Scene Hotkeys) | `set_options` `up` `+z` (camera resets on change) | 1 | mapped |
@@ -282,7 +282,7 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | 2 | Roll camera up (elevation) by 90 degrees | `elevation` angle -90 (key 2; F3D binds `elevation_camera -90`) | 5 | mapped |
 | 3 | Right view camera | `camera_view` `right` (key 3) | 5 | mapped |
 | 4 | Roll camera left by 90 degrees | `roll` angle -90 (key 4; F3D binds `roll_camera -90`) | 5 | mapped |
-| 5 | Toggle orthographic projection | key 5 toggles `set_camera` `orthographic` (key O does the same) | 5 | mapped |
+| 5 | Toggle orthographic projection | key 5 toggles `set_camera` `orthographic` (key O no longer does; it cycles point sprites) | 5 | mapped |
 | 6 | Roll camera right by 90 degrees | `roll` angle 90 (key 6) | 5 | mapped |
 | 7 | Top view camera | `camera_view` `top` (key 7) | 5 | mapped |
 | 8 | Roll camera down (elevation) by 90 degrees | `elevation` angle 90 (key 8; F3D binds `elevation_camera 90`) | 5 | mapped |
@@ -295,8 +295,8 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | H | Toggle cheat sheet | key toggles the cheat sheet | 5 | mapped |
 | Ctrl + Q | Close the window and quit | key quits | 5 | mapped |
-| Esc | Show the console, or hide console/minimal console | — (Esc closes the console, or quits when it is closed; backtick opens it) | 5 | todo |
-| : (colon) | Show the minimal console | — | 5 | todo |
+| Esc | Show the console, or hide console/minimal console | key Esc opens the console or closes it (also the minimal one); backtick does the same; Esc no longer quits, Ctrl + Q does | 5 | mapped |
+| : (colon) | Show the minimal console | key `:` opens a one-line console; results appear as toasts; Enter runs the line and closes it (see note 18) | 5 | mapped |
 | Ctrl + K | Toggle notifications | — | 5 | todo |
 | Space | Play/pause the animation | — | 5 | todo |
 | Ctrl + Shift + Space | Play/pause the animation backward | — | 5 | todo |
@@ -323,7 +323,7 @@ layer); both are listed.
 | `set option.name values` | Set a libf3d option by name | `set` (F3D libf3d names such as `render.grid.enable`, or igv keys; values parsed by type) and `set_options` | 2 | mapped |
 | `toggle option.name` | Toggle a boolean option | `toggle` (boolean options only; a non-boolean key such as `width` is rejected) | 2 | mapped |
 | `reset option.name` | Reset an option to its default | `reset` (F3D name or igv key) | 2 | mapped |
-| `clear` | Clear the console | — (`clear` in igv empties the scene; different meaning) | 5 | todo |
+| `clear` | Clear the console | `clear` typed in the app console clears its scrollback; in a command script it does nothing. igv's own `clear` command (empties the scene) is `remove_file_groups` there and stays `clear` in the JSON interface (note 18) | 5 | mapped |
 | `print option.name` | Print one option's value | `print` | 2 | mapped |
 | `set_reader_option Reader.option value` | Set a reader option | — | 8 | todo |
 | `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa; no taa) | 3 | mapped |
@@ -352,7 +352,7 @@ layer); both are listed.
 | `jump_to_keyframe n backward` | Jump to a keyframe | — | 5 | todo |
 | `cycle_verbose_level` | Cycle verbose levels | — | 1 | todo |
 | `add_files [file...]` (libf3d layer) | Add files to the scene | `open` (`append` true) | 1 | mapped |
-| `alias name command` | Create a command alias | — | 2 | todo |
+| `alias name command` | Create a command alias | `alias` (name, command; scripts and the console expand it on the first word, up to 8 levels) | 2 | mapped |
 | `help [command]` | Print command help | `describe` (returns command schemas) | 2 | mapped |
 | `exit` | Quit the application | `exit` in a command script ends the script and closes the window (`script.rs:130`, `app.rs` deferred-script `exit`) | 5 | mapped |
 | `load_previous_file_group [keep_camera]` | Load previous file or group | — | 1 | todo |
@@ -467,7 +467,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | Feature | Source | Summary | Phase | Status |
 |---|---|---|---|---|
 | Command script | 07, 03 | `--command-script` file, one command per line, `#` comments | 2 | mapped |
-| Interactive console | 07, 04 | Esc opens it; Tab completion; Up/Down history; Esc closes | 5 | todo |
+| Interactive console | 07, 04 | Esc opens it; Tab completion; Up/Down history; Esc closes | 5 | mapped |
 | Command syntax | 07 | Shell-like tokens, quoting, escapes, `#` comments in scripts only | 2 | mapped |
 | Filename templating | 03 | `{app}`, `{version}`, `{model}`, `{model.ext}`, `{model_ext}`, `{date}`, `{n}`, `{frame}`, brace escaping | 1 | mapped |
 | Piping | 03, 02 | stdin with `-` (needs `--force-reader` on older VTK), stdout with `--output=-` | 1 | mapped |
@@ -547,7 +547,7 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - Named views follow F3D's `SetViewOrbit` in the environment frame of `--up` (`environment_frame`: right, forward = right x up, up). For +Y up that is front = +Z, right = +X, top = +Y looking with -Z up, isometric from (-1, 1, 1); for +Z up front = -Y, isometric from (-1, -1, 1). The camera is then fitted to the bounds, keeping the projection. The earlier `camera_view` put isometric on the +X side and used an arbitrary up for top and bottom; both are fixed.
     - `elevation` rotates eye and up rigidly about the view-right axis through the target. F3D keeps the up vector fixed and orthogonalises it (with an epsilon workaround at exactly +-90 degrees); the two agree for angles below 90 degrees and igv is well defined at 90. F3D also sets a temporary up for later orbits; igv's `orbit` always uses the camera up.
     - Light intensity: step sizes and the clamp at 0 are F3D's `IncreaseLightIntensity` (+0.01 below 0.5, +0.02 below 1, +0.05 below 5, +0.10 below 10, else +0.25, in whole percent). F3D scales only its lights; igv also scales the ambient light (default environment and `--hdri-ambient`), because igv's ambient term is part of its calibrated light kit. Default 1.0 renders identically to before. The RTX path tracer takes the factor through the previously unused `envDims.z` uniform.
-    - Key conflicts: none. Keys 1 to 9 and L were unbound in igv except 5 (orthographic, as in F3D), so nothing moved. The digits also work with Ctrl or Shift held (F3D `Any`). Key O still toggles orthographic as an igv extra (F3D binds O to `cycle_point_sprites`).
+    - Key conflicts: none. Keys 1 to 9 and L were unbound in igv except 5 (orthographic, as in F3D), so nothing moved. The digits also work with Ctrl or Shift held (F3D `Any`). Key O used to toggle orthographic as an igv extra; note 18 rebinds it.
     - Ctrl + left drag now rolls (it zoomed before); right drag still zooms. Ctrl + wheel and Ctrl + right drag use `zoom` with `anchor`: a perspective camera translates eye and target towards the point under the cursor on the focal plane (F3D `DollyToPosition`, which does not change the eye-target distance). F3D's version does not scale an orthographic view; igv's orthographic zoom with an anchor halves the height about the cursor.
 17. **Interaction styles, middle click, zoom factor and camera index (branch `feat/camera-parity-2`).**
     - Styles: `RenderOptions.interaction_style` is `default`, `trackball` or `2d`. Trackball only changes the left drag: `orbit` with `trackball: true` (`Camera::orbit_trackball`) rotates about the focal point with no pole limit and turns the up vector, so the view can go upside down. It also becomes the `orbit` default when the style is trackball. Pure yaw is identical to the default style. F3D's trackball style is VTK's `vtkInteractorStyleTrackballCamera`, whose other gestures match the default ones.
@@ -557,3 +557,9 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - `--invert-zoom` flips the right-button drag (and Ctrl + right drag) only, as F3D documents; the wheel is unchanged.
     - `--camera-index` is partial: the option, CLI flag, config key and `scene.camera.index` set `RenderOptions.camera_index`, but `iron_geom::Document` has no cameras, so no camera is selected and the row stays todo. F3D also ignores the index when the file has no cameras. Selecting a glTF camera needs a converter-side `Document.cameras`.
     - K is bound in `key_action` (Ctrl + K, notifications, stays todo).
+18. **Key rebinds and console (branch `feat/keys-console`).** F3D's `04-INTERACTIONS.md` and `07-COMMANDS.md` were not available as local copies; the semantics below come from the rows in sections 2 and 3 of this file.
+    - Keys that moved. O was orthographic (5 still is). P was an opacity 0.5 toggle (Ctrl + P and Shift + P step the opacity by 0.05 instead, as F3D's `increase_opacity` and `decrease_opacity`; P itself is unbound). T cycled none, ACES, Khronos (now a toggle between none and Khronos; ACES is still available through `set_options`). F was fullscreen (now F11, the usual key). Ctrl + P was a screenshot (F12 remains). Esc quit when no console was open (now it shows or hides the console as in F3D; Ctrl + Q quits).
+    - O cycles `RenderOptions.point_sprites` through none, sphere, gaussian, circle, stddev, bound and cross (`cycle_point_sprites`). F3D's own set of types may be smaller; igv cycles every type it renders, including `none`.
+    - P stays todo: igv has no blending option (F3D `--blending` none/ddp/sort/sort_cpu/stochastic is also todo), and the translucency work in phase 3 is not an option that a key could cycle. Adding it needs a renderer-side option first.
+    - Console. Tab completes the command word (igv commands, F3D script commands, `clear`, `exit`, `help`, aliases), the option name after `set`, `toggle`, `reset` and `print`, and `key=` parameter names from the command schema; several matches extend to the common prefix and are listed. Up and Down browse a 500-line history (de-duplicated against the previous line, and the unfinished line is kept as a draft). Lines are either igv syntax (`name`, `name key=value`, `name {json}`) or F3D syntax (`set render.grid.enable true`, `roll_camera 30`; run through `run_script`). `exit` and `stop_interactor` close the window. `help` lists the commands.
+    - Deviations. The minimal console closes after Enter and has no scrollback (output is a toast; F3D's behaviour on Enter was not checked). Completion does not complete option values or file names, and does not complete inside a JSON object. `clear` means two things: in the console it is F3D's (clear the console); the igv JSON command `clear` still empties the scene, because agents already call it. An alias applies only to the first word of a line and is not stored across sessions. `alias` with one argument shows that alias and with none lists them (an igv extension). `Ctrl + K` (notifications) stays todo.

@@ -1,6 +1,8 @@
 //! The winit application: input to commands, rendering policy, watch mode.
 
-use crate::console::{file_name, parse_console, rt_next_spp, screenshot_name_now, step_index, title_for};
+use crate::console::{
+    CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, rt_next_spp, screenshot_name_now, step_index, title_for,
+};
 use crate::gfx::{Gfx, SCENE_FORMAT};
 use crate::input::{Action, ArrayInfo, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
 use crate::ui::{self, Ui, ViewInfo};
@@ -185,9 +187,10 @@ impl App {
                 if self.ui.console_open {
                     self.ui.console_open = false;
                 } else {
-                    self.ui.open_console();
+                    self.ui.open_console(false);
                 }
             }
+            Action::OpenMinimalConsole => self.ui.open_console(true),
             Action::CloseConsole => self.ui.console_open = false,
             Action::Fullscreen => {
                 window.set_fullscreen(if window.fullscreen().is_some() {
@@ -247,19 +250,60 @@ impl App {
         }
     }
 
-    fn run_console(&mut self, line: &str) {
+    /// Tab completion data from the session: igv commands and their parameters, F3D script commands, aliases and
+    /// option names.
+    fn build_completer(&self) -> Completer {
+        let cmds: Vec<(String, Vec<String>)> = igv_command::specs()
+            .iter()
+            .map(|s| {
+                let params = s
+                    .params
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .map(|o| o.keys().cloned().collect())
+                    .unwrap_or_default();
+                (s.name.to_string(), params)
+            })
+            .collect();
+        let options = igv_command::option_names(&serde_json::to_value(&self.session.options).unwrap_or_default());
+        Completer::new(&cmds, igv_command::SCRIPT_COMMANDS, self.session.aliases(), options)
+    }
+
+    /// Run one console line. Returns true when the window should close (`exit`).
+    fn run_console(&mut self, line: &str) -> bool {
         self.ui.log(format!("> {line}"), false);
-        if line.trim() == "help" {
-            let names: Vec<&str> = igv_command::specs().iter().map(|s| s.name).collect();
-            self.ui.log(
-                format!("commands: {}. Syntax: name {{\"param\": value}} or name key=value", names.join(", ")),
-                false,
-            );
-            return;
-        }
-        match parse_console(line) {
-            Err(e) => self.ui.log(e, true),
-            Ok((name, params)) => match self.exec(&name, params, false) {
+        self.ui.completer = None;
+        let specs = igv_command::specs();
+        let names: Vec<&str> = specs.iter().map(|s| s.name).collect();
+        let cmd = match classify(line, self.session.aliases(), &names) {
+            Ok(c) => c,
+            Err(e) => {
+                self.ui.say(e, true);
+                return false;
+            }
+        };
+        match cmd {
+            ConsoleCmd::Empty => {}
+            ConsoleCmd::Clear => self.ui.console_log.clear(),
+            ConsoleCmd::Exit => return true,
+            ConsoleCmd::Help => {
+                let mut all: Vec<&str> = names.clone();
+                all.extend(igv_command::SCRIPT_COMMANDS.iter().filter(|n| !names.contains(n)));
+                for w in CONSOLE_WORDS {
+                    if !all.contains(w) {
+                        all.push(w);
+                    }
+                }
+                self.ui.say(
+                    format!(
+                        "commands: {}. Syntax: name {{\"param\": value}}, name key=value, or F3D syntax (set render.grid.enable true). \
+                         Tab completes, Up / Down browse history, `clear` clears this console, `alias name command`, `exit` quits.",
+                        all.join(", ")
+                    ),
+                    false,
+                );
+            }
+            ConsoleCmd::Run { name, params } => match self.exec(&name, params, false) {
                 Ok(v) => {
                     if name == "pick" {
                         self.pick_text = Some(describe_pick(&v));
@@ -270,11 +314,26 @@ impl App {
                         text.truncate(cut);
                         text.push_str("\n...");
                     }
-                    self.ui.log(text, false);
+                    self.ui.say(text, false);
                 }
-                Err(e) => self.ui.log(format!("{}: {}", e.code, e.message), true),
+                Err(e) => self.ui.say(format!("{}: {}", e.code, e.message), true),
             },
+            ConsoleCmd::Script(text) => {
+                let r = self.session.run_script(&text);
+                self.dirty = true;
+                self.sync_files();
+                match r {
+                    Ok(v) => {
+                        let out: Vec<&str> =
+                            v["output"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                        self.ui.say(if out.is_empty() { "ok".to_string() } else { out.join("\n") }, false);
+                        return v["exit"] == true;
+                    }
+                    Err(e) => self.ui.say(format!("{}: {}", e.code, e.message), true),
+                }
+            }
         }
+        false
     }
 
     // ---- watch mode ----
@@ -553,10 +612,15 @@ impl App {
             self.title_dirty = false;
         }
         let view = self.view_info();
+        if self.ui.console_open && self.ui.completer.is_none() {
+            self.ui.completer = Some(self.build_completer());
+        }
         let submitted = ui::draw(&ctx, &mut self.ui, &view);
         let out = ctx.end_pass();
         if let Some(line) = submitted {
-            self.run_console(&line);
+            if self.run_console(&line) {
+                el.exit();
+            }
             g.window.request_redraw();
         }
 
