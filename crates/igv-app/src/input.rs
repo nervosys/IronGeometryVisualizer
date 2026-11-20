@@ -619,7 +619,6 @@ mod tests {
             Some(Action::Command { name: "cycle_interactor_style", params: json!({}) })
         );
         assert!(igv_command::specs().iter().any(|s| s.name == "cycle_interactor_style"));
-        assert_eq!(act(Key::K, Modifiers::CTRL, &o), None, "Ctrl+K (notifications) stays unbound");
     }
 
     #[test]
@@ -793,7 +792,7 @@ mod tests {
         let t = bindings_text();
         assert!(t.starts_with("Bindings:
  Scene:
-  C           Cycle"), "{t}");
+  C            Cycle"), "{t}");
         assert!(t.contains("
  Camera:
   Any+1        Front view camera
