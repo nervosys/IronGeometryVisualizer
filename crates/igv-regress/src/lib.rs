@@ -4,8 +4,8 @@
 //! * [`golden`]: golden-image comparison, `IGV_BLESS=1` blessing, `actual`/`diff` output on failure.
 //! * [`models`]: procedural test models (STL, OBJ+MTL, PLY, HDR) written to a temp directory, plus in-memory scenes.
 //!
-//! Environment variables: `IGV_BLESS=1` (re)writes goldens, `IGV_REGRESS_OUT` (default `E:/igv-tmp/regress-out` on
-//! Windows, the temp dir elsewhere), `IGV_GOLDEN_SET` (force a golden sub-directory), `IGV_REGRESS_SOFT_ADVISORY=1`
+//! Environment variables: `IGV_BLESS=1` (re)writes goldens, `IGV_REGRESS_OUT` (default `<tmp>/regress-out`), `IGV_TMP` (scratch root, default
+//! `<temp dir>/igv-tmp`), `IGV_GOLDEN_SET` (force a golden sub-directory), `IGV_REGRESS_SOFT_ADVISORY=1`
 //! (mismatches on a software adapter without its own goldens are warnings), `F3D_EXE` (vs-F3D report).
 
 pub mod golden;
@@ -14,12 +14,16 @@ pub mod models;
 
 use std::path::PathBuf;
 
+/// Scratch directory for test output: `$IGV_TMP`, else `<temp dir>/igv-tmp`.
+pub fn tmp_dir() -> PathBuf {
+    std::env::var_os("IGV_TMP").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("igv-tmp"))
+}
+
 /// Directory for `actual.png`, diff heat-maps and reports.
 pub fn out_dir() -> PathBuf {
     let p = match std::env::var_os("IGV_REGRESS_OUT") {
         Some(v) => PathBuf::from(v),
-        None if cfg!(windows) => PathBuf::from("E:/igv-tmp/regress-out"),
-        None => std::env::temp_dir().join("igv-regress-out"),
+        None => tmp_dir().join("regress-out"),
     };
     let _ = std::fs::create_dir_all(&p);
     p

@@ -26,9 +26,9 @@ struct Args {
     /// F3D installation root (for install size).
     #[arg(long, default_value = "C:/Program Files/F3D")]
     f3d_root: PathBuf,
-    /// Where generated models and images go (keep off a full C: drive).
-    #[arg(long, default_value = "E:/igv-tmp/bench")]
-    work: PathBuf,
+    /// Where generated models and images go (default `$IGV_TMP/bench`, else `<temp dir>/igv-tmp/bench`).
+    #[arg(long)]
+    work: Option<PathBuf>,
     /// Output directory for results.
     #[arg(long, default_value = "bench/out")]
     out: PathBuf,
@@ -145,8 +145,11 @@ fn dir_size(p: &Path) -> u64 {
 }
 
 fn main() {
-    let a = Args::parse();
-    fs::create_dir_all(&a.work).expect("create work dir");
+    let mut a = Args::parse();
+    let work = a.work.take().unwrap_or_else(|| {
+        std::env::var_os("IGV_TMP").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("igv-tmp")).join("bench")
+    });
+    fs::create_dir_all(&work).expect("create work dir");
     fs::create_dir_all(&a.out).expect("create out dir");
 
     let mut models = Vec::new();
@@ -154,7 +157,7 @@ fn main() {
         if tris > a.max_triangles {
             continue;
         }
-        let path = a.work.join(format!("sphere_{tris}.stl"));
+        let path = work.join(format!("sphere_{tris}.stl"));
         let n = if path.exists() {
             ((fs::metadata(&path).map(|m| m.len()).unwrap_or(84) - 84) / 50) as usize
         } else {
@@ -176,7 +179,7 @@ fn main() {
     let mut samples = Vec::new();
     for (model, tris) in &models {
         for (name, tool) in &tools {
-            let png = a.work.join(format!("{name}_{tris}.png"));
+            let png = work.join(format!("{name}_{tris}.png"));
             let mut times = Vec::new();
             let mut peaks = Vec::new();
             let mut error = None;

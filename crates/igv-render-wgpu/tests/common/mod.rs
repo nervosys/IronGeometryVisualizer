@@ -5,7 +5,11 @@ use igv_render_wgpu::WgpuRenderer;
 use igv_scene::{Camera, Image, MeshData, PbrMaterial, PointData, RenderBackend, RenderOptions, RenderOutput, Scene};
 use std::sync::{Mutex, OnceLock};
 
-pub const OUT_DIR: &str = "E:/igv-tmp/wgpu-test-out";
+/// Test output directory: `$IGV_TMP/wgpu-test-out`, else `<temp dir>/igv-tmp/wgpu-test-out`.
+pub fn out_dir() -> String {
+    let base = std::env::var_os("IGV_TMP").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("igv-tmp"));
+    base.join("wgpu-test-out").to_string_lossy().into_owned()
+}
 
 static RENDERER: OnceLock<Mutex<Option<WgpuRenderer>>> = OnceLock::new();
 
@@ -182,8 +186,8 @@ pub fn pixel(img: &Image, x: u32, y: u32) -> [u8; 4] {
 }
 
 pub fn save_png(name: &str, img: &Image) {
-    let _ = std::fs::create_dir_all(OUT_DIR);
-    let path = format!("{OUT_DIR}/{name}.png");
+    let _ = std::fs::create_dir_all(out_dir());
+    let path = format!("{}/{name}.png", out_dir());
     if let Err(e) = image::save_buffer(&path, &img.rgba8, img.width, img.height, image::ColorType::Rgba8) {
         eprintln!("could not write {path}: {e}");
     }

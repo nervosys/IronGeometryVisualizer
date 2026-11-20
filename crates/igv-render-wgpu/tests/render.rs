@@ -313,7 +313,7 @@ fn write_test_hdri(path: &str) {
             px.push(image::Rgb(c));
         }
     }
-    let _ = std::fs::create_dir_all(OUT_DIR);
+    let _ = std::fs::create_dir_all(out_dir());
     let file = std::fs::File::create(path).unwrap();
     image::codecs::hdr::HdrEncoder::new(std::io::BufWriter::new(file)).encode(&px, w, h).unwrap();
 }
@@ -321,7 +321,7 @@ fn write_test_hdri(path: &str) {
 #[test]
 fn metallic_sphere_with_hdri_is_not_black() {
     with_renderer(|r| {
-        let hdri = format!("{OUT_DIR}/test_env.hdr");
+        let hdri = format!("{}/test_env.hdr", out_dir());
         write_test_hdri(&hdri);
         let mut scene = Scene::new("metal");
         scene.materials.push(PbrMaterial {
@@ -366,7 +366,7 @@ fn metallic_sphere_with_hdri_is_not_black() {
 
         // Missing HDRI is an error, not a panic.
         let mut bad = o.clone();
-        bad.hdri_file = Some(format!("{OUT_DIR}/does-not-exist.hdr"));
+        bad.hdri_file = Some(format!("{}/does-not-exist.hdr", out_dir()));
         assert!(r.render(&scene, &cam, &bad).is_err());
     });
 }

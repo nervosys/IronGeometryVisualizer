@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 static GPU_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn out_dir() -> PathBuf {
-    let p = PathBuf::from("E:/igv-tmp/rtx-test-out");
+    let p = std::env::var_os("IGV_TMP").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("igv-tmp")).join("rtx-test-out");
     let _ = std::fs::create_dir_all(&p);
     p
 }
