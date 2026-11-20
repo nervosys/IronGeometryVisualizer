@@ -94,6 +94,9 @@ struct Cli {
     /// Show cell edges (F3D --edges).
     #[arg(long, short = 'e')]
     edges: bool,
+    /// Light intensity factor for the light kit and ambient light (F3D --light-intensity, default 1).
+    #[arg(long = "light-intensity")]
+    light_intensity: Option<f32>,
     /// Point size in pixels (F3D --point-size).
     #[arg(long = "point-size")]
     point_size: Option<f32>,
@@ -265,6 +268,12 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         if flag {
             o.insert(key.into(), json!(true));
         }
+    }
+    if let Some(v) = cli.light_intensity {
+        if !(v.is_finite() && v >= 0.0) {
+            return Err(CommandError::new("invalid_params", "--light-intensity must be a number >= 0"));
+        }
+        o.insert("light_intensity".into(), json!(v));
     }
     if let Some(v) = cli.point_size {
         o.insert("point_size".into(), json!(v));

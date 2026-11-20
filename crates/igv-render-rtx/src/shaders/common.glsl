@@ -82,7 +82,7 @@ layout(set = 0, binding = 13, std140) uniform ParamsBlock {
     uvec4 cfg;         // width, height, max bounces, flags (bit0 skybox, bit1 env light on, bit2 env is HDRI)
     uvec4 cfg2;        // seed lo, seed hi, emissive triangle count, punctual light count
     vec4 sel;          // pEnvSel, pEmisSel, scene diagonal, indirect clamp
-    vec4 envDims;      // width, height, unused, unused
+    vec4 envDims;      // width, height, light intensity scale (--light-intensity), unused
     vec4 envRotX;      // rows of the world -> environment rotation
     vec4 envRotY;
     vec4 envRotZ;

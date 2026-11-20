@@ -1067,3 +1067,29 @@ fn final_shader_examples_and_errors() {
         assert_eq!(diff_pixels(&reference.image, &render(r, &scene, &cam, &base).image), 0);
     });
 }
+
+#[test]
+fn light_intensity_scales_brightness_and_default_is_unchanged() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = opts(128, 128);
+        o.tone_mapping = ToneMapping::None;
+        let base = render(r, &scene, &cam, &o);
+        // 1.0 is the default: an explicit value renders identically.
+        o.light_intensity = 1.0;
+        let same = render(r, &scene, &cam, &o);
+        assert_eq!(base.image.hash(), same.image.hash());
+        o.light_intensity = 2.0;
+        let bright = render(r, &scene, &cam, &o);
+        o.light_intensity = 0.5;
+        let dim = render(r, &scene, &cam, &o);
+        let (b, d, l) = (mean_luma(&bright.image), mean_luma(&base.image), mean_luma(&dim.image));
+        eprintln!("mean luma: 0.5 -> {l:.1}, 1.0 -> {d:.1}, 2.0 -> {b:.1}");
+        assert!(b > d * 1.1 && d > l * 1.05, "{l} < {d} < {b} expected");
+        // Zero removes all lighting from an unlit-by-emission scene.
+        o.light_intensity = 0.0;
+        let dark = render(r, &scene, &cam, &o);
+        assert!(mean_luma(&dark.image) < l, "intensity 0 is darkest");
+    });
+}

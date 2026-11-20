@@ -146,6 +146,8 @@ pub struct RenderOptions {
     pub up: UpAxis,
     /// F3D `--ambient-occlusion`.
     pub ambient_occlusion: bool,
+    /// F3D `--light-intensity` (`render.light.intensity`, default 1): scales the light kit and the HDRI ambient light.
+    pub light_intensity: f32,
     /// Key-light shadows (igv extension; F3D has no equivalent option).
     pub shadows: bool,
     /// F3D `--tone-mapping`.
@@ -219,6 +221,7 @@ impl Default for RenderOptions {
             point_sprites_absolute_size: false,
             up: UpAxis::PosY,
             ambient_occlusion: false,
+            light_intensity: 1.0,
             shadows: false,
             tone_mapping: ToneMapping::Khronos,
             exposure: 0.0,
@@ -248,6 +251,25 @@ impl Default for RenderOptions {
     }
 }
 
+/// F3D's light-intensity step (`IncreaseLightIntensity`): percentage points added or removed per key press, chosen
+/// from the current value (when going down the thresholds are compared against `intensity - 1e-6`), then clamped at 0.
+pub fn step_light_intensity(intensity: f64, increase: bool) -> f64 {
+    let reference = if increase { intensity } else { intensity - 1e-6 };
+    let offset_pp: i64 = if reference < 0.5 {
+        1
+    } else if reference < 1.0 {
+        2
+    } else if reference < 5.0 {
+        5
+    } else if reference < 10.0 {
+        10
+    } else {
+        25
+    };
+    let pct = (intensity * 100.0).round() as i64 + if increase { offset_pp } else { -offset_pp };
+    pct.max(0) as f64 / 100.0
+}
+
 impl RenderOptions {
     /// Apply a JSON object of option overrides (unknown keys are an error). Used by `set_option` and config files.
     pub fn apply_json(&mut self, patch: &serde_json::Value) -> Result<(), String> {
@@ -269,6 +291,26 @@ impl RenderOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_intensity_steps_follow_f3d() {
+        let step = |v: f64, up: bool| (step_light_intensity(v, up) * 1000.0).round() / 1000.0;
+        assert_eq!(step(1.0, true), 1.05);
+        assert_eq!(step(1.0, false), 0.98);
+        assert_eq!(step(0.5, true), 0.52);
+        assert_eq!(step(0.5, false), 0.49);
+        assert_eq!(step(0.0, true), 0.01);
+        assert_eq!(step(0.0, false), 0.0, "clamped at zero");
+        assert_eq!(step(0.01, false), 0.0);
+        assert_eq!(step(5.0, true), 5.1);
+        assert_eq!(step(5.0, false), 4.95);
+        assert_eq!(step(10.0, true), 10.25);
+        assert_eq!(step(10.0, false), 9.9);
+        assert_eq!(RenderOptions::default().light_intensity, 1.0);
+        let mut o = RenderOptions::default();
+        o.apply_json(&serde_json::json!({"light_intensity": 2.0})).unwrap();
+        assert_eq!(o.light_intensity, 2.0);
+    }
 
     #[test]
     fn patch_options() {

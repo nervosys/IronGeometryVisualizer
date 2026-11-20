@@ -43,6 +43,7 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("render.raytracing.enable", "raytracing", Conv::Plain),
     ("render.raytracing.samples", "raytracing_samples", Conv::Plain),
     ("render.raytracing.denoise", "raytracing_denoise", Conv::Plain),
+    ("render.light.intensity", "light_intensity", Conv::Plain),
     ("render.hdri.file", "hdri_file", Conv::Plain),
     ("render.hdri.ambient", "hdri_ambient", Conv::Plain),
     ("render.background.color", "background", Conv::SrgbBackground),
