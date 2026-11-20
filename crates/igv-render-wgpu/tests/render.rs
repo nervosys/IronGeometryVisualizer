@@ -259,7 +259,9 @@ fn scalar_colouring_point_and_cell_arrays() {
         let mut bad = o.clone();
         bad.scalar_coloring = Some("height".into());
         bad.colormap = "not-a-map".into();
-        assert!(r.render(&scene, &cam, &bad).is_err());
+        // As in F3D, an unusable colour map falls back to the default map and is reported, not fatal.
+        let fallback = r.render(&scene, &cam, &bad).expect("falls back to the default colormap");
+        assert!(fallback.meta.approximations.iter().any(|a| a.contains("not-a-map")));
     });
 }
 

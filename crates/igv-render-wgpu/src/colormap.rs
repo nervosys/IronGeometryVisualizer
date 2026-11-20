@@ -242,7 +242,7 @@ pub fn parse_stops(spec: &str) -> Result<Vec<Stop>, String> {
 pub const IMAGE_EXTS: [&str; 11] =
     [".png", ".ppm", ".pgm", ".pnm", ".tif", ".tiff", ".bmp", ".hdr", ".jpg", ".jpeg", ".tga"];
 
-/// Directories searched after the current directory, in order: the user config dir (`%APPDATA%\f3d\colormaps`,
+/// Directories searched for a name that is not an existing path, in order: the user config dir (`%APPDATA%\f3d\colormaps`,
 /// or `$XDG_CONFIG_HOME` / `~/.config` `/f3d/colormaps`), system dirs, then the F3D install `share/f3d/colormaps`
 /// (next to the executable, `F3D_INSTALL_DIR`, or `C:\Program Files\F3D`).
 pub fn search_dirs() -> Vec<PathBuf> {
@@ -280,9 +280,9 @@ pub fn search_dirs() -> Vec<PathBuf> {
     v
 }
 
-/// Locate a colour map image: an existing path (absolute or relative to the current dir) wins; otherwise the
-/// current directory and then each directory of [`search_dirs`] is tried, with the supported extensions appended
-/// when `name` is a bare stem.
+/// Locate a colour map image: an existing path (absolute or relative to the current dir) wins; otherwise each
+/// directory of [`search_dirs`] is tried (the current directory is not searched for stems, as in F3D), with the
+/// supported extensions appended when `name` is a bare stem.
 pub fn find_file(name: &str) -> Option<PathBuf> {
     find_file_in(name, &search_dirs())
 }
@@ -293,7 +293,7 @@ pub fn find_file_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         return Some(direct.to_path_buf());
     }
     let is_stem = Path::new(name).file_stem().is_some_and(|s| s == name);
-    for dir in std::iter::once(&PathBuf::from(".")).chain(dirs) {
+    for dir in dirs {
         if is_stem {
             for ext in IMAGE_EXTS {
                 let p = dir.join(format!("{name}{ext}"));
@@ -342,12 +342,43 @@ fn bundled_stops(name: &str) -> Option<Result<Vec<Stop>, String>> {
     )
 }
 
+/// Largest accepted colour map image (a map is one row; these bounds only stop hostile files).
+pub const MAX_WIDTH: u32 = 65536;
+pub const MAX_HEIGHT: u32 = 16384;
+
+/// Decode an image file with dimension and allocation limits.
+fn open_limited(path: &Path) -> Result<image::DynamicImage, String> {
+    let what = path.display();
+    let open = || {
+        image::ImageReader::open(path)
+            .and_then(|r| r.with_guessed_format())
+            .map_err(|e| format!("cannot read colormap {what}: {e}"))
+    };
+    let (w, h) = open()?.into_dimensions().map_err(|e| format!("cannot read colormap {what}: {e}"))?;
+    if w > MAX_WIDTH || h > MAX_HEIGHT {
+        return Err(format!("colormap {what} is too large ({w}x{h}); the limit is {MAX_WIDTH}x{MAX_HEIGHT}"));
+    }
+    let mut reader = open()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_WIDTH);
+    limits.max_image_height = Some(MAX_HEIGHT);
+    limits.max_alloc = Some(512 << 20);
+    reader.limits(limits);
+    reader.decode().map_err(|e| format!("cannot read colormap {what}: {e}"))
+}
+
+/// Embedded copy of a bundled map for a file spec such as `viridis` or `viridis.png` that no search dir holds.
+fn bundled_for_file_spec(name: &str) -> Option<Result<Vec<Stop>, String>> {
+    let stem = Path::new(name).file_stem()?.to_string_lossy().to_ascii_lowercase();
+    bundled_stops(&stem)
+}
+
 fn file_stops(name: &str) -> Result<Vec<Stop>, String> {
-    let path = find_file(name).ok_or_else(|| {
-        format!("cannot find the colormap image '{name}' (searched the current directory and {:?})", search_dirs())
-    })?;
-    let img = image::open(&path).map_err(|e| format!("cannot read colormap {}: {e}", path.display()))?;
-    image_stops(img, &path.display().to_string())
+    let Some(path) = find_file(name) else {
+        return bundled_for_file_spec(name)
+            .unwrap_or_else(|| Err(format!("cannot find the colormap image '{name}' (searched {:?})", search_dirs())));
+    };
+    image_stops(open_limited(&path)?, &path.display().to_string())
 }
 
 /// Resolve a spec (see the module docs) to sorted stops.
@@ -384,17 +415,48 @@ pub fn sample(spec: &str, x: f32) -> Option<[f32; 3]> {
 }
 
 /// RGBA8 (sRGB-encoded) 256x1 table; `Err` explains why the spec could not be resolved.
-pub fn lut_rgba8(spec: &str) -> Result<Vec<u8>, String> {
+///
+/// `discretization` = N > 0 quantises the table into N bands as VTK's discretizable transfer function does: band
+/// k of the range holds the colour of the map at k / (N - 1) (N = 1: the first colour). `None` or 0 is smooth.
+pub fn lut_rgba8(spec: &str, discretization: Option<u32>) -> Result<Vec<u8>, String> {
     let stops = resolve_stops(spec)?;
+    let bands = discretization.filter(|n| *n > 0);
     let mut out = Vec::with_capacity(LUT_SIZE * 4);
     for i in 0..LUT_SIZE {
-        let c = clamp3(eval_stops(&stops, i as f32 / (LUT_SIZE - 1) as f32));
+        let mut x = i as f32 / (LUT_SIZE - 1) as f32;
+        if let Some(n) = bands {
+            let band = ((x * n as f32).floor() as u32).min(n - 1);
+            x = if n > 1 { band as f32 / (n - 1) as f32 } else { 0.0 };
+        }
+        let c = clamp3(eval_stops(&stops, x));
         for ch in c {
             out.push((ch * 255.0 + 0.5) as u8);
         }
         out.push(255);
     }
     Ok(out)
+}
+
+/// Cache key of a rendered table. `file:` paths keep their case (and include the file's modification time so that
+/// edits reload); other specs are case-insensitive. A bare image stem also carries its file's time.
+pub fn cache_key(spec: &str, discretization: Option<u32>) -> String {
+    let t = spec.trim();
+    let mtime = |p: Option<PathBuf>| {
+        p.and_then(|p| std::fs::metadata(p).ok()?.modified().ok())
+            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos())
+    };
+    let base = if let Some(name) = t.strip_prefix("file:") {
+        let name = name.trim();
+        format!("file:{name}@{}", mtime(find_file(name)))
+    } else {
+        let lower = t.to_ascii_lowercase();
+        let builtin = lower == "f3d"
+            || matches!(lower.as_str(), "turbo" | "coolwarm")
+            || BUNDLED.iter().any(|(n, _)| *n == lower);
+        if builtin || t.contains(',') { lower } else { format!("{lower}@{}", mtime(find_file(t))) }
+    };
+    format!("{base}|{}", discretization.unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -434,18 +496,18 @@ mod tests {
     #[test]
     fn all_named_maps_resolve() {
         for n in &NAMES[..12] {
-            assert_eq!(lut_rgba8(n).unwrap().len(), 1024, "{n}");
+            assert_eq!(lut_rgba8(n, None).unwrap().len(), 1024, "{n}");
         }
         assert!(close(sample("turbo", 0.0).unwrap(), [0.19, 0.07, 0.23], 0.13));
-        assert!(lut_rgba8("nope").is_err());
-        assert!(lut_rgba8("VIRIDIS").is_ok());
+        assert!(lut_rgba8("nope", None).is_err());
+        assert!(lut_rgba8("VIRIDIS", None).is_ok());
     }
 
     #[test]
     fn f3d_default_equals_its_documented_stops() {
         let doc = "0.0,rgb(0,0,0),0.4,rgb(230,0,0),0.8,rgb(230,230,0),1.0,rgb(255,255,255)";
-        let a = lut_rgba8(doc).unwrap();
-        let b = lut_rgba8("f3d").unwrap();
+        let a = lut_rgba8(doc, None).unwrap();
+        let b = lut_rgba8("f3d", None).unwrap();
         for (x, y) in a.iter().zip(&b) {
             assert!((*x as i32 - *y as i32).abs() <= 2);
         }
@@ -459,7 +521,7 @@ mod tests {
         assert_eq!(s.len(), 3);
         assert!(close(eval_stops(&s, 0.25), [0.5, 0.5, 0.0], 1e-6));
         assert!(close(eval_stops(&s, 1.0), [0.0, 0.0, 1.0], 1e-6));
-        let lut = lut_rgba8("0,red,1,blue").unwrap();
+        let lut = lut_rgba8("0,red,1,blue", None).unwrap();
         assert_eq!(&lut[0..4], &[255, 0, 0, 255]);
         assert_eq!(&lut[1020..1024], &[0, 0, 255, 255]);
     }
@@ -488,10 +550,74 @@ mod tests {
         assert!(find_file_in("missing", &dirs).is_none());
         let p = find_file_in("mymap", &dirs).unwrap();
         let spec = format!("file:{}", p.display());
-        let lut = lut_rgba8(&spec).unwrap();
+        let lut = lut_rgba8(&spec, None).unwrap();
         assert_eq!(&lut[0..3], &[255, 0, 0]);
         assert_eq!(&lut[1020..1023], &[0, 0, 255]);
-        assert!(lut_rgba8("file:definitely-not-here").is_err());
+        assert!(lut_rgba8("file:definitely-not-here", None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_spec_falls_back_to_the_bundled_map() {
+        for spec in ["file:viridis", "file:Viridis.PNG", "file:somewhere/inferno.png"] {
+            assert_eq!(lut_rgba8(spec, None).unwrap().len(), 1024, "{spec}");
+        }
+        assert_eq!(lut_rgba8("file:viridis", None).unwrap(), lut_rgba8("viridis", None).unwrap());
+        assert!(lut_rgba8("file:no_such_map_xyz", None).is_err());
+    }
+
+    #[test]
+    fn current_directory_is_not_searched_for_stems() {
+        let dir = std::env::temp_dir().join(format!("igv-cm-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbImage::new(2, 1).save(dir.join("zzcwdmap.png")).unwrap();
+        // An exact path works; a stem does not unless its directory is a search dir.
+        assert!(find_file_in(&dir.join("zzcwdmap.png").to_string_lossy(), &[]).is_some());
+        assert!(find_file_in("zzcwdmap", &[]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_images_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("igv-cm-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("tall.png");
+        image::GrayImage::new(1, MAX_HEIGHT + 1).save(&p).unwrap();
+        let e = open_limited(&p).unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_key_keeps_file_case_and_tracks_mtime() {
+        assert_eq!(cache_key("VIRIDIS", None), cache_key("viridis", None));
+        assert_ne!(cache_key("file:/A/b.png", None), cache_key("file:/a/b.png", None));
+        assert_ne!(cache_key("viridis", Some(4)), cache_key("viridis", None));
+        let dir = std::env::temp_dir().join(format!("igv-cm-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("m.png");
+        image::RgbImage::new(2, 1).save(&p).unwrap();
+        let spec = format!("file:{}", p.display());
+        let k1 = cache_key(&spec, None);
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        drop(f);
+        assert_ne!(k1, cache_key(&spec, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discretization_quantises_into_bands() {
+        let smooth = lut_rgba8("0,black,1,white", None).unwrap();
+        let q = lut_rgba8("0,black,1,white", Some(4)).unwrap();
+        let mut distinct: Vec<u8> = (0..LUT_SIZE).map(|i| q[i * 4]).collect();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 4, "{distinct:?}");
+        // Bands hold the colours at k / 3 and the ends are preserved.
+        assert_eq!(&q[0..3], &[0, 0, 0]);
+        assert_eq!(&q[1020..1023], &[255, 255, 255]);
+        assert_eq!(distinct[1], 85);
+        assert_eq!(lut_rgba8("0,black,1,white", Some(1)).unwrap()[1020], 0);
+        assert_eq!(lut_rgba8("0,black,1,white", Some(0)).unwrap(), smooth);
     }
 }
