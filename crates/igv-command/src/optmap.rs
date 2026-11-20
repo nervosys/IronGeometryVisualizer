@@ -19,7 +19,7 @@ pub enum Conv {
     AaBool,
     /// Boolean to scalar colouring (`""` = first array / `null`).
     SciVisBool,
-    /// Integer, where -1 means magnitude (`null`).
+    /// Integer, where a negative value means unset (`null`): magnitude for a component, smooth for a discretization.
     Component,
 }
 
@@ -35,6 +35,7 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("model.scivis.component", "scalar_component", Conv::Component),
     ("model.scivis.range", "scalar_range", Conv::Plain),
     ("model.scivis.colormap", "colormap", Conv::Plain),
+    ("model.scivis.discretization", "colormap_discretization", Conv::Component),
     ("render.line_width", "line_width", Conv::Plain),
     ("render.point_size", "point_size", Conv::Plain),
     ("render.show_edges", "edges", Conv::Plain),

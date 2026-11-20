@@ -166,6 +166,9 @@ struct Cli {
     /// (%APPDATA%\f3d\colormaps or ~/.config/f3d/colormaps) and F3D's install dir (F3D --colormap-file).
     #[arg(long = "colormap-file")]
     colormap_file: Option<String>,
+    /// Number of distinct colours of the colour map; values below 1 keep it smooth (F3D --colormap-discretization).
+    #[arg(long = "colormap-discretization", allow_negative_numbers = true)]
+    colormap_discretization: Option<i32>,
     /// GLSL defining `vec4 pixel(vec2 uv)` (uniforms `source`, `resolution`, `time`), run last in the post
     /// pipeline of the wgpu backend (F3D --final-shader). Use @file to read the code from a file.
     #[arg(long = "final-shader")]
@@ -322,6 +325,11 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     if let Some(v) = &cli.colormap_file {
         // Takes precedence over --colormap, as in F3D.
         o.insert("colormap".into(), json!(format!("file:{v}")));
+    }
+    if let Some(v) = cli.colormap_discretization {
+        if v > 0 {
+            o.insert("colormap_discretization".into(), json!(v));
+        }
     }
     if let Some(v) = &cli.final_shader {
         let code = match v.strip_prefix('@') {
