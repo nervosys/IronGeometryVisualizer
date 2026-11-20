@@ -22,16 +22,16 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 130 | 52 | 78 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 34 | 42 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 24 | 23 |
+| 1. Options (`03-OPTIONS.md`) | 130 | 55 | 75 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 39 | 37 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 25 | 22 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 14 | 10 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 5 | 6 |
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 78 todo options, 3 are plugin options marked `n/a`.
+Of the 75 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -87,9 +87,9 @@ Of the 78 todo options, 3 are plugin options marked `n/a`.
 | `--axes-grid` | bool, false | — | 1 | todo |
 | `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
 | `--armature` | bool, false | — | 3 | todo |
-| `--camera-index=<idx>` | int, auto | — | 3 | todo |
-| `-k`, `--interaction-style=<default/trackball/2d>` | string, `default` | — | 5 | todo |
-| `--invert-zoom` | bool, false | — | 5 | todo |
+| `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key and `scene.camera.index` are wired, but the converter's `Document` has no cameras, so nothing selects a camera yet; partial, see note 17) | 3 | todo |
+| `-k`, `--interaction-style=<default/trackball/2d>` | string, `default` | `RenderOptions.interaction_style` (`InteractionStyle`; CLI `-k` / `--interaction-style`, config key `interaction-style`, `cycle_interactor_style`) | 5 | mapped |
+| `--invert-zoom` | bool, false | `RenderOptions.invert_zoom` (`interactor.invert_zoom`; inverts the right-button drag, `input.rs` `PointerMode`) | 5 | mapped |
 | `--animation-autoplay` | bool, false | — | 5 | todo |
 | `--animation-indices=<idx1,idx2>` | vector of int, `0` | — | 5 | todo |
 | `--animation-speed-factor=<ratio>` | ratio, 1 | — | 5 | todo |
@@ -177,7 +177,7 @@ Of the 78 todo options, 3 are plugin options marked `n/a`.
 | `--camera-view-up=<direction>` | direction | `set_camera` (`up`; stored as given, F3D orthogonalises) | 1 | mapped |
 | `--camera-view-angle=<angle>` | double, degrees | `set_camera` (`fov_y_deg`) | 1 | mapped |
 | `--camera-direction=<direction>` | direction | CLI `--camera-direction X,Y,Z` (looks at the model centre) | 1 | mapped |
-| `--camera-zoom-factor=<factor>` | double (absolute, relative to autozoom) | — (`zoom` is relative) | 1 | todo |
+| `--camera-zoom-factor=<factor>` | double (absolute, relative to autozoom) | `RenderOptions.camera_zoom_factor` (`Option<f64>`, > 0): the fraction of the viewport the fitted bounds fill, used by `reset_camera`, `fit`, `camera_view` and `--camera-direction`; default 0.9, or 1.0 in the 2d style (`RenderOptions::fit_fraction`) | 1 | mapped |
 | `--camera-azimuth-angle=<angle>` | double, 0.0 | `orbit` (`yaw`) | 1 | mapped |
 | `--camera-elevation-angle=<angle>` | double, 0.0 | `orbit` (`pitch`) | 1 | mapped |
 | `--camera-orthographic` | bool | `set_camera` (`orthographic`) | 1 | mapped |
@@ -225,15 +225,15 @@ Of the 78 todo options, 3 are plugin options marked `n/a`.
 | Ctrl + right drag, vertical | Zoom in/out to mouse position | `zoom` with `anchor` `[u, v]` (`Camera::zoom_at`) | 5 | mapped |
 | Ctrl + mouse wheel | Zoom to mouse position | `zoom` with `anchor` `[u, v]` (`Camera::zoom_at`) | 5 | mapped |
 | Middle drag | Translate the camera | `pan` | 1 | mapped |
-| Middle click | Centre the camera on the point under the cursor | — (`pick` returns the hit only) | 5 | todo |
-| Shift + middle click | Centre, allowing forward/backward movement | — | 5 | todo |
+| Middle click | Centre the camera on the point under the cursor | `center_camera` with `u`, `v` (CPU pick, then `Camera::center_on`; a miss changes nothing) | 5 | mapped |
+| Shift + middle click | Centre, allowing forward/backward movement | `center_camera` with `depth: true` (see note 17) | 5 | mapped |
 
 ### 2D mode
 
 | Binding | Action | igv command | Phase | Status |
 |---|---|---|---|---|
-| 2D mode: left or middle drag | Pan (rotation disabled in 2D) | `pan` (no 2D mode yet) | 5 | todo |
-| 2D mode: right drag or mouse wheel | Zoom (default zoom factor 1.0 in 2D) | `zoom` (no 2D mode yet) | 5 | todo |
+| 2D mode: left or middle drag | Pan (rotation disabled in 2D) | `pan` when `interaction_style` is `2d` (`input.rs` `pointer_actions`; no orbit, no roll) | 5 | mapped |
+| 2D mode: right drag or mouse wheel | Zoom (default zoom factor 1.0 in 2D) | `zoom`; the default fit fraction is 1.0 in the 2d style | 5 | mapped |
 
 ### Bindings (letter and symbol keys)
 
@@ -263,7 +263,7 @@ Of the 78 todo options, 3 are plugin options marked `n/a`.
 | R | Toggle raytracing | key toggles `raytracing` | 4 | mapped |
 | D | Toggle raytracing denoiser | key toggles `raytracing_denoise` | 4 | mapped |
 | U | Toggle background blur | — | 3 | todo |
-| K | Cycle interaction modes (default, trackball, 2d) | — | 5 | todo |
+| K | Cycle interaction modes (default, trackball, 2d) | `cycle_interactor_style` | 5 | mapped |
 | F | Toggle HDRI ambient lighting | — (key F toggles fullscreen) | 3 | todo |
 | J | Toggle HDRI skybox display | — (`set_options` `hdri_skybox` only; no toggle) | 3 | todo |
 | L | Increase light intensity | `increase_light_intensity` (key L; F3D step sizes) | 1 | mapped |
@@ -331,7 +331,7 @@ layer); both are listed.
 | `cycle_coloring field/array/component` | Cycle colouring | — | 6 | todo |
 | `roll_camera value` | Roll the camera by degrees | `roll` | 5 | mapped |
 | `elevation_camera value` | Tilt the camera by degrees | `elevation` | 1 | mapped |
-| `azimuth_camera value` | Rotate the camera by degrees | `orbit` (`yaw`) | 1 | mapped |
+| `azimuth_camera value` | Rotate the camera by degrees | `azimuth` (`angle`; disabled in the 2d style) | 1 | mapped |
 | `increase_light_intensity` | Increase light intensity | `increase_light_intensity` | 1 | mapped |
 | `decrease_light_intensity` | Decrease light intensity | `decrease_light_intensity` | 1 | mapped |
 | `increase_opacity` | Increase opacity | `increase_opacity` (+0.05, as F3D) | 3 | mapped |
@@ -343,7 +343,7 @@ layer); both are listed.
 | `print_config_info` | Print config file information | `print_config_info` reports "config file: none" and changed options; it does not list the loaded config files (`lib.rs:431`) | 2 | todo |
 | `set_camera front/top/right/back/bottom/left/isometric` | Position the camera at a named view | `camera_view` (`view` names, relative to the up axis) | 5 | mapped |
 | `toggle_volume_rendering` | Toggle volume rendering | — | 6 | todo |
-| `cycle_interactor_style` | Cycle default, trackball, 2d | — | 5 | todo |
+| `cycle_interactor_style` | Cycle default, trackball, 2d | `cycle_interactor_style` (returns the new style) | 5 | mapped |
 | `stop_interactor` | Stop the interactor and quit | same as `exit` (`script.rs:130`) | 5 | mapped |
 | `reset_camera` | Reset the camera | `reset_camera` | 1 | mapped |
 | `toggle_animation` | Start/stop animation | — | 5 | todo |
@@ -537,7 +537,7 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 7. **Final shader language.** Resolved: F3D GLSL runs unchanged (wrapped in a GLSL 450 fragment shader, translated by naga `glsl-in` to WGSL; `texture(source, uv)` is v-flipped to emulate OpenGL's bottom-left origin; `textureLod`/`texelFetch` are not remapped). It runs after the normal final pass on display-referred values, in the wgpu backend and its headless `--output` path. The RTX backend ignores it. `time` is `RenderOptions.final_shader_time` (0 headless). Compile errors are returned as `RenderError::Unsupported`. Fixtures: `crates/igv-render-wgpu/tests/final_shaders/*.glsl`. Colour map notes: the nine bundled maps are F3D's own 256x1 PNGs embedded in the binary; colour names cover CSS basics and `f3d_*` only, not the full VTK list; only formats the `image` crate decodes are read (no slc/MR/CT/mhd/pic), so the row "Colour map image formats" stays todo.
 8. **igv-only fields** (not in F3D 03): `edge_color`, `shadows`, `exposure`, `max_bounces`, `deterministic`, `seed`.
 9. **igv-only commands** (not in F3D 07): `list_scene`, `set_visibility`, `get_camera`, `fit`, `pick`, `measure`, `history`, `replay`, `describe` (partly). Two names clash with F3D with different meanings: `set_camera` (vectors, not named views) and `clear` (scene, not console).
-10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `--multi-file-mode` (covers `all` only), `--camera-zoom-factor` (`zoom` is relative, not absolute).
+10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `--multi-file-mode` (covers `all` only), `--camera-index` (stored, no scene cameras to select; note 17).
 11. **Replace vs multiply.** `override_color`, `override_roughness` and `override_metallic` replace material values. F3D multiplies them with texture values. Revisit once textures exist in Phase 3.
 12. **Repeated rows.** Ctrl+Y and Ctrl+Z appear under Bindings and Scene Hotkeys, counted once. C/S/Y appear under Bindings and Cycling Coloring, counted once. K appears under 2D Mode and Bindings, counted once. The F3D `add_files` command appears in both layers and is listed twice.
 13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader carries no materials, so a loose textured `.usda` renders untextured.
@@ -549,3 +549,11 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - Light intensity: step sizes and the clamp at 0 are F3D's `IncreaseLightIntensity` (+0.01 below 0.5, +0.02 below 1, +0.05 below 5, +0.10 below 10, else +0.25, in whole percent). F3D scales only its lights; igv also scales the ambient light (default environment and `--hdri-ambient`), because igv's ambient term is part of its calibrated light kit. Default 1.0 renders identically to before. The RTX path tracer takes the factor through the previously unused `envDims.z` uniform.
     - Key conflicts: none. Keys 1 to 9 and L were unbound in igv except 5 (orthographic, as in F3D), so nothing moved. The digits also work with Ctrl or Shift held (F3D `Any`). Key O still toggles orthographic as an igv extra (F3D binds O to `cycle_point_sprites`).
     - Ctrl + left drag now rolls (it zoomed before); right drag still zooms. Ctrl + wheel and Ctrl + right drag use `zoom` with `anchor`: a perspective camera translates eye and target towards the point under the cursor on the focal plane (F3D `DollyToPosition`, which does not change the eye-target distance). F3D's version does not scale an orthographic view; igv's orthographic zoom with an anchor halves the height about the cursor.
+17. **Interaction styles, middle click, zoom factor and camera index (branch `feat/camera-parity-2`).**
+    - Styles: `RenderOptions.interaction_style` is `default`, `trackball` or `2d`. Trackball only changes the left drag: `orbit` with `trackball: true` (`Camera::orbit_trackball`) rotates about the focal point with no pole limit and turns the up vector, so the view can go upside down. It also becomes the `orbit` default when the style is trackball. Pure yaw is identical to the default style. F3D's trackball style is VTK's `vtkInteractorStyleTrackballCamera`, whose other gestures match the default ones.
+    - 2D: left, middle and Shift + left drags pan; Ctrl + left drag no longer rolls; right drag and the wheel zoom; the default fit fraction is 1.0. `roll`, `elevation`, `azimuth` and `camera_view` (the commands behind F3D's `roll_camera`, `elevation_camera`, `azimuth_camera` and `set_camera`) fail with code `invalid_state`. Deviation: `orbit` and the CLI `--camera-azimuth-angle` / `--camera-elevation-angle` (which use it) still work in 2D, and switching to 2D does not refit the camera.
+    - Middle click is a press and release without a drag (egui `button_clicked`). `center_camera` picks the surface point under the cursor and translates eye and focal point together so that point sits at the screen centre. Without Shift the translation stays in the view plane, so the focal distance is unchanged; with Shift the eye and focal point both move by the full offset to the point, which also moves the camera forward or backward. That reading of F3D's "hold Shift to allow forward or backward movement" is igv's own: F3D's source was not consulted. It does not orbit or change the view direction, and a click that misses the model does nothing. `center_camera` also takes a world `point`.
+    - `--camera-zoom-factor` follows F3D's wording for the 2D default (1.0 instead of 0.9): the value replaces the 0.9 fit fraction. It applies when the camera is fitted (reset, `fit`, a named view, `--camera-direction`), not to `--camera-position`, which overrides it as in F3D. An orthographic camera scales its height by 0.9 / factor.
+    - `--invert-zoom` flips the right-button drag (and Ctrl + right drag) only, as F3D documents; the wheel is unchanged.
+    - `--camera-index` is partial: the option, CLI flag, config key and `scene.camera.index` set `RenderOptions.camera_index`, but `iron_geom::Document` has no cameras, so no camera is selected and the row stays todo. F3D also ignores the index when the file has no cameras. Selecting a glTF camera needs a converter-side `Document.cameras`.
+    - K is bound in `key_action` (Ctrl + K, notifications, stays todo).

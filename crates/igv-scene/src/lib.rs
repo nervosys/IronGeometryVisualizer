@@ -12,7 +12,9 @@ pub mod options;
 pub mod scene;
 
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
-pub use options::{AntiAliasing, PointSprites, RenderOptions, ToneMapping, UpAxis, step_light_intensity};
+pub use options::{
+    AntiAliasing, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis, step_light_intensity,
+};
 pub use scene::{
     Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
     ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform,

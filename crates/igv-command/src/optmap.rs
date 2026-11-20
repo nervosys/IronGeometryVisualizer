@@ -44,6 +44,8 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("render.raytracing.samples", "raytracing_samples", Conv::Plain),
     ("render.raytracing.denoise", "raytracing_denoise", Conv::Plain),
     ("render.light.intensity", "light_intensity", Conv::Plain),
+    ("scene.camera.index", "camera_index", Conv::Plain),
+    ("interactor.invert_zoom", "invert_zoom", Conv::Plain),
     ("render.hdri.file", "hdri_file", Conv::Plain),
     ("render.hdri.ambient", "hdri_ambient", Conv::Plain),
     ("render.background.color", "background", Conv::SrgbBackground),
@@ -127,7 +129,7 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
                 Ok(json!(f as u64))
             }
             Value::Array(_) => Ok(json!(parse_numbers(value)?)),
-            Value::String(_) if matches!(key, "up" | "tone_mapping" | "anti_aliasing") => {
+            Value::String(_) if matches!(key, "up" | "tone_mapping" | "anti_aliasing" | "interaction_style") => {
                 Ok(json!(value.to_ascii_lowercase()))
             }
             Value::String(_) => Ok(json!(value)),
