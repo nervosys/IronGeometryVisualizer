@@ -273,6 +273,8 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [ ] rough transmission and volume absorption;
   - [ ] splats lit by and visible to secondary rays;
   - [ ] the final shader applied to RTX output.
+  - [ ] Flaky test: `deterministic_runs_are_bit_identical` failed once in 7 runs on 2026-11-20 ("fresh renderer
+        differs", `igv-render-rtx/tests/rtx.rs:75`); suspect an uninitialised accumulation or RNG buffer.
 - [ ] Denoisers: Intel OIDN as an optional feature (check licence and redistribution), then OptiX and DLSS-RR as
       separately shipped options.
 - [ ] Confirm the hybrid ray-query shadows and AO on the raster path, or drop them from scope.
