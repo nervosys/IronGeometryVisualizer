@@ -1093,3 +1093,89 @@ fn light_intensity_scales_brightness_and_default_is_unchanged() {
         assert!(mean_luma(&dark.image) < l, "intensity 0 is darkest");
     });
 }
+
+#[test]
+fn transparent_background_gives_straight_alpha() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let opaque_o = opts(128, 128);
+        let opaque = render(r, &scene, &cam, &opaque_o);
+        for aa in [AntiAliasing::None, AntiAliasing::Fxaa] {
+            let mut o = opaque_o.clone();
+            o.anti_aliasing = aa;
+            o.background[3] = 0.0;
+            let out = render(r, &scene, &cam, &o);
+            save_png("no_background", &out.image);
+            // Nothing drawn: fully transparent. The sphere's middle: fully opaque.
+            assert_eq!(pixel(&out.image, 0, 0)[3], 0, "corner is transparent ({aa:?})");
+            assert_eq!(pixel(&out.image, 127, 127)[3], 0);
+            assert_eq!(pixel(&out.image, 64, 64)[3], 255, "sphere is opaque ({aa:?})");
+            // Straight alpha: the covered colour is unchanged by dropping the background.
+            let (a, b) = (pixel(&out.image, 64, 64), pixel(&opaque.image, 64, 64));
+            assert!((0..3).all(|i| (i32::from(a[i]) - i32::from(b[i])).abs() <= 2), "{a:?} vs {b:?}");
+            // The silhouette has partial alpha somewhere only when anti-aliased; either way it is non-trivial.
+            let partial = out.image.rgba8.chunks_exact(4).filter(|p| p[3] > 0 && p[3] < 255).count();
+            let opaque_px = out.image.rgba8.chunks_exact(4).filter(|p| p[3] == 255).count();
+            assert!(opaque_px > 4000 && opaque_px < 12000, "opaque pixels {opaque_px}");
+            if aa == AntiAliasing::Fxaa {
+                eprintln!("fxaa partial-alpha pixels: {partial}");
+            }
+        }
+        // The default background stays opaque.
+        assert!(opaque.image.rgba8.chunks_exact(4).all(|p| p[3] == 255));
+    });
+}
+
+#[test]
+fn grid_colour_unit_and_subdivisions() {
+    with_renderer(|r| {
+        let mut scene = sphere_scene(1.0, [0.0; 3]);
+        scene.add_mesh(plane(0.1, -1.0), None);
+        let cam = Camera { eye: [2.0, 3.5, 4.0], target: [0.0; 3], ..Default::default() };
+        let mut base_o = opts(320, 240);
+        base_o.anti_aliasing = AntiAliasing::None;
+        let none = render(r, &scene, &cam, &base_o);
+        let mut o = base_o.clone();
+        o.grid = true;
+        let auto = render(r, &scene, &cam, &o);
+        assert!(diff_pixels(&none.image, &auto.image) > 200, "grid is visible");
+
+        // --grid-color: the pixels the grid adds take the colour.
+        let mut red = o.clone();
+        red.grid_color = Some([1.0, 0.0, 0.0]);
+        let red = render(r, &scene, &cam, &red);
+        save_png("grid_red", &red.image);
+        let tinted = |img: &igv_scene::Image| {
+            img.rgba8
+                .chunks_exact(4)
+                .zip(none.image.rgba8.chunks_exact(4))
+                .filter(|(a, b)| a[..3] != b[..3] && a[0] > a[1].saturating_add(40) && a[0] > a[2].saturating_add(40))
+                .count()
+        };
+        assert!(tinted(&red.image) > 100, "red grid pixels: {}", tinted(&red.image));
+        assert_eq!(tinted(&auto.image), 0, "the automatic grid is neutral grey");
+
+        // --grid-unit and --grid-subdivisions change the line pattern.
+        let mut unit = o.clone();
+        unit.grid_unit = Some(0.5);
+        let unit = render(r, &scene, &cam, &unit);
+        assert!(diff_pixels(&auto.image, &unit.image) > 200, "unit had no effect");
+        let mut sub = o.clone();
+        sub.grid_subdivisions = 2;
+        let sub = render(r, &scene, &cam, &sub);
+        assert!(diff_pixels(&auto.image, &sub.image) > 200, "subdivisions had no effect");
+        // The defaults (auto unit, 10 subdivisions) are what the grid always drew.
+        let mut explicit = o.clone();
+        explicit.grid_subdivisions = 10;
+        let explicit = render(r, &scene, &cam, &explicit);
+        assert_eq!(diff_pixels(&auto.image, &explicit.image), 0);
+
+        // --grid-absolute moves the plane to the origin: with the model above it, the grid no longer sits under it.
+        let mut abs = o.clone();
+        abs.grid_absolute = true;
+        let abs = render(r, &scene, &cam, &abs);
+        assert!(diff_pixels(&auto.image, &abs.image) > 200, "absolute had no effect");
+    });
+}
+

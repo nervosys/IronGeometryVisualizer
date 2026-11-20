@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 /// Settings the CLI passes before `run`.
 #[derive(Debug, Clone, Default)]
 pub struct AppConfig {
+    /// `--max-size` in MiB: dropped files and file navigation skip bigger files. Negative or `None`: no limit.
+    pub max_size_mib: Option<f64>,
     /// `--screenshot-filename` (a template, see `igv_command::template`).
     pub screenshot_template: Option<String>,
     /// `(bind, commands)` from config `bindings` blocks, e.g. `("Ctrl+Shift+O", ["toggle ui.filename"])`. Each
@@ -43,6 +45,7 @@ pub fn parse_bind(s: &str) -> Option<Bind> {
 }
 
 struct Parsed {
+    max_size_mib: Option<f64>,
     screenshot_template: Option<String>,
     bindings: Vec<(Bind, Vec<String>)>,
 }
@@ -62,7 +65,7 @@ pub fn configure(c: AppConfig) {
             }
         })
         .collect();
-    let _ = CONFIG.set(Parsed { screenshot_template: c.screenshot_template, bindings });
+    let _ = CONFIG.set(Parsed { max_size_mib: c.max_size_mib, screenshot_template: c.screenshot_template, bindings });
 }
 
 /// Commands of the user binding for this key press: an exact modifier match first, then an `Any+` bind.
@@ -77,6 +80,12 @@ pub fn lookup(binds: &[(Bind, Vec<String>)], key: Key, mods: Modifiers) -> Optio
 /// [`lookup`] against the installed configuration.
 pub fn user_binding(key: Key, mods: Modifiers) -> Option<Vec<String>> {
     CONFIG.get().and_then(|c| lookup(&c.bindings, key, mods)).map(<[String]>::to_vec)
+}
+
+/// True when `path` is within `--max-size` (or no limit is set). Unreadable sizes pass, so the loader reports why.
+pub fn within_max_size(path: &std::path::Path) -> bool {
+    let Some(max) = CONFIG.get().and_then(|c| c.max_size_mib).filter(|m| *m >= 0.0) else { return true };
+    std::fs::metadata(path).map_or(true, |m| (m.len() as f64) <= max * 1_048_576.0)
 }
 
 /// The screenshot filename template in effect.

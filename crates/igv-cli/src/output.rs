@@ -26,6 +26,9 @@ pub fn write_output(session: &mut Session, cli: &Cli) -> Result<(), CommandError
     if let Some(b) = &cli.backend {
         p["backend"] = json!(b);
     }
+    if cli.no_background {
+        p["no_background"] = json!(true);
+    }
     let r = session.execute("render", p)?;
     if to_stdout {
         let img = session

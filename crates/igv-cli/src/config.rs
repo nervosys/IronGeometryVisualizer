@@ -509,6 +509,17 @@ const NAMES: &[(&str, &str)] = &[
     ("loading-progress", "ui.loader_progress"),
     ("animation-progress", "ui.animation_progress"),
     ("axis", "ui.axis"),
+    ("fps", "ui.fps"),
+    ("filename", "ui.filename"),
+    ("metadata", "ui.metadata"),
+    ("hdri-filename", "ui.hdri_filename"),
+    ("notifications", "ui.notifications.enable"),
+    ("font-file", "ui.font_file"),
+    ("font-scale", "ui.font_scale"),
+    ("font-color", "ui.font_color"),
+    ("backdrop-color", "ui.backdrop.color"),
+    ("backdrop-opacity", "ui.backdrop.opacity"),
+    ("dpi-aware", "ui.dpi_aware"),
     ("grid", "render.grid.enable"),
     ("grid-absolute", "render.grid.absolute"),
     ("grid-unit", "render.grid.unit"),
@@ -631,6 +642,22 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
                 }
             }
             "screenshot-filename" => put(&mut cli.screenshot_filename, s, force),
+            "verbose" => put(&mut cli.verbose, s, force),
+            "no-background" => match truthy(&s) {
+                Some(true) => cli.no_background = true,
+                Some(false) if force => cli.no_background = false,
+                _ => {}
+            },
+            "no-render" => match truthy(&s) {
+                Some(true) => cli.no_render = true,
+                Some(false) if force => cli.no_render = false,
+                _ => {}
+            },
+            "max-size" => {
+                if let (Ok(v), true) = (s.parse::<f64>(), force || cli.max_size.is_none()) {
+                    cli.max_size = Some(v);
+                }
+            }
             "force-reader" => put(&mut cli.force_reader, s, force),
             // As on the command line, a colormap file takes precedence over `colormap`.
             "colormap-file" => push(&mut a, "colormap", format!("file:{s}")),
@@ -896,6 +923,27 @@ mod tests {
 
     fn resolved(json_text: &str, path: &str) -> Resolved {
         resolve(&parse_blocks(json_text, "t").unwrap(), &[path.to_string()])
+    }
+
+    #[test]
+    fn app_and_overlay_options_from_config() {
+        let r = resolved(
+            r#"[{"options": {"verbose": "info", "no-background": true, "max-size": 3, "fps": true, "grid-unit": 2,
+                 "font-scale": 1.5, "notifications": true}}]"#,
+            "a.stl",
+        );
+        let mut c = cli(&["--max-size=7"]);
+        let a = apply_to_cli(&mut c, &r);
+        assert_eq!(c.verbose.as_deref(), Some("info"));
+        assert!(c.no_background);
+        assert_eq!(c.max_size, Some(7.0), "the command line wins");
+        let has = |k: &str, v: &str| a.pre.iter().any(|(n, x)| n == k && x == v);
+        assert!(has("ui.fps", "true") && has("render.grid.unit", "2"));
+        assert!(has("ui.font_scale", "1.5") && has("ui.notifications.enable", "true"));
+        let mut s = Session::new(std::sync::Arc::new(NoLoader));
+        run_sets(&mut s, &a.pre);
+        assert!(s.options.fps && s.options.notifications);
+        assert_eq!((s.options.grid_unit, s.options.font_scale), (Some(2.0), 1.5));
     }
 
     #[test]

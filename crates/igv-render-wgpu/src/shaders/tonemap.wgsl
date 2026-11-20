@@ -28,5 +28,6 @@ fn fs_tonemap(in: FsOut) -> @location(0) vec4<f32> {
     }
     let col = rgb * cov + frame.bg.rgb * (1.0 - cov);
     let a = cov + frame.bg.a * (1.0 - cov);
-    return vec4<f32>(srgb_encode(col), a);
+    // Straight alpha: with a transparent background the colour above is premultiplied by coverage.
+    return vec4<f32>(srgb_encode(col / max(a, 1e-4)), a);
 }

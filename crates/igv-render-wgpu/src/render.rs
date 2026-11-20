@@ -1425,12 +1425,21 @@ impl WgpuRenderer {
                 );
                 h_min = h_min.min(c.dot(up_world));
             }
+            // `--grid-absolute`: the plane through the world origin instead of the model's lowest point.
+            if options.grid_absolute {
+                h_min = 0.0;
+            }
             let centre = bounds.center();
             let plane_c = centre - up_world * (centre.dot(up_world) - h_min);
-            let spacing = nice_number(diag / 10.0);
+            let (major, subdiv) = grid_spacing(options, diag);
+            let spacing = major / subdiv;
             let (cu, cv) = (plane_c.dot(u), plane_c.dot(v));
             let lum = 0.2126 * options.background[0] + 0.7152 * options.background[1] + 0.0722 * options.background[2];
-            let gc = if lum > 0.35 { [0.12, 0.12, 0.12, 1.0] } else { [0.8, 0.8, 0.8, 1.0] };
+            let gc = match options.grid_color {
+                Some(c) => [c[0], c[1], c[2], 1.0],
+                None if lum > 0.35 => [0.12, 0.12, 0.12, 1.0],
+                None => [0.8, 0.8, 0.8, 1.0],
+            };
             let cv3 = view_m.transform_point3(plane_c);
             let uv3 = view_m.transform_vector3(u);
             let vv3 = view_m.transform_vector3(v);
@@ -1438,12 +1447,12 @@ impl WgpuRenderer {
                 center_view: [cv3.x as f32, cv3.y as f32, cv3.z as f32, 0.0],
                 u_view: [uv3.x as f32, uv3.y as f32, uv3.z as f32, 0.0],
                 v_view: [vv3.x as f32, vv3.y as f32, vv3.z as f32, 0.0],
-                dims: [(diag * 3.0) as f32, spacing as f32, (diag * 2.5) as f32, 0.0],
+                dims: [(diag * 3.0) as f32, spacing as f32, (diag * 2.5) as f32, subdiv as f32],
                 phase: [
                     (cu / spacing).rem_euclid(1.0) as f32,
                     (cv / spacing).rem_euclid(1.0) as f32,
-                    (cu / (spacing * 10.0)).rem_euclid(1.0) as f32,
-                    (cv / (spacing * 10.0)).rem_euclid(1.0) as f32,
+                    (cu / major).rem_euclid(1.0) as f32,
+                    (cv / major).rem_euclid(1.0) as f32,
                 ],
                 color: gc,
             };
@@ -1961,6 +1970,17 @@ fn draw_mesh_runs(
             pass.draw_indexed(0..g.icount, 0, r.first..r.first + r.count);
         }
     }
+}
+
+/// Major grid square size and subdivisions per square: `--grid-unit` (else a size picked from the scene diagonal, ten
+/// times the old minor spacing) and `--grid-subdivisions` (default 10, at least 2).
+fn grid_spacing(options: &RenderOptions, diag: f64) -> (f64, f64) {
+    let major = options
+        .grid_unit
+        .map(f64::from)
+        .filter(|u| u.is_finite() && *u > 0.0)
+        .unwrap_or_else(|| 10.0 * nice_number(diag / 10.0));
+    (major, f64::from(options.grid_subdivisions.clamp(2, 1000)))
 }
 
 /// 1, 2, 5 times a power of ten, nearest to `x`.

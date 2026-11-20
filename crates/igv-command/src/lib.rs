@@ -8,6 +8,7 @@ mod optmap;
 mod pick;
 mod script;
 pub mod template;
+pub mod verbose;
 
 use glam::DVec3;
 use igv_scene::{
@@ -145,6 +146,11 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({}), &[]),
         },
         CommandSpec {
+            name: "cycle_verbose_level",
+            summary: "Cycle the log verbosity debug, info, warning, error, quiet (F3D Shift + V). Process-wide. Returns the new level.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
             name: "alias",
             summary: "Define a command alias (`alias name command`: a script or console line starting with name runs command; later words are appended). With only name, show that alias; with neither, list all.",
             params: obj(
@@ -276,7 +282,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     "path": {"type": "string"},
                     "width": {"type": "integer", "minimum": 1},
                     "height": {"type": "integer", "minimum": 1},
-                    "backend": {"type": "string", "description": "wgpu or rtx; default follows the raytracing option"}
+                    "backend": {"type": "string", "description": "wgpu or rtx; default follows the raytracing option"},
+                    "no_background": {"type": "boolean", "description": "Transparent background (alpha 0 where nothing is drawn); F3D --no-background"},
+                    "minimal": {"type": "boolean", "description": "Minimal screenshot (F3D take_minimal_screenshot): no grid, axes or scalar bar, transparent background"}
                 }),
                 &[],
             ),
@@ -543,6 +551,7 @@ impl Session {
                 self.options.opacity = Some(next as f32);
                 Ok(json!({"opacity": self.options.opacity}))
             }
+            "cycle_verbose_level" => Ok(json!({"verbose": verbose::cycle()})),
             "cycle_point_sprites" => {
                 self.options.point_sprites = self.options.point_sprites.next();
                 Ok(json!({"point_sprites": self.options.point_sprites.name()}))
@@ -976,6 +985,17 @@ impl Session {
 
     fn render_cmd(&mut self, p: &Value) -> Result<Value, CommandError> {
         let saved = (self.options.width, self.options.height);
+        let saved_opts = self.options.clone();
+        let minimal = p.get("minimal").and_then(Value::as_bool).unwrap_or(false);
+        if minimal {
+            self.options.grid = false;
+            self.options.axes = false;
+            self.options.scalar_bar = false;
+        }
+        // The HDRI skybox overrides the transparent background, as in F3D.
+        if (minimal || p.get("no_background").and_then(Value::as_bool).unwrap_or(false)) && !self.options.hdri_skybox {
+            self.options.background[3] = 0.0;
+        }
         if let Some(w) = p.get("width").and_then(Value::as_u64) {
             self.options.width = (w as u32).clamp(1, 16384);
         }
@@ -986,6 +1006,7 @@ impl Session {
         let result = self
             .render_frame(backend.as_deref())
             .map(|o| (o.meta.clone(), o.image.hash(), o.image.width, o.image.height));
+        self.options = saved_opts;
         self.options.width = saved.0;
         self.options.height = saved.1;
         let (meta, hash, w, h) = result?;

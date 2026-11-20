@@ -18,8 +18,9 @@ pub struct Toast {
 pub struct Ui {
     pub cheat: bool,
     pub info: bool,
-    pub fps: bool,
     pub console_open: bool,
+    /// Name of the file being loaded, while the loading bar shows.
+    pub loading: Option<String>,
     pub console_input: String,
     /// Console scrollback: text and whether it is an error.
     pub console_log: Vec<(String, bool)>,
@@ -64,16 +65,74 @@ impl Ui {
     }
 }
 
+/// Overlay colours: text and the backdrop behind it (F3D `--font-color`, `--backdrop-color`, `--backdrop-opacity`).
+#[derive(Clone, Copy)]
+pub struct UiStyle {
+    pub font: Color32,
+    pub backdrop: Color32,
+}
+
+impl Default for UiStyle {
+    fn default() -> Self {
+        Self::from_options(&igv_scene::RenderOptions::default())
+    }
+}
+
+/// sRGB floats in [0, 1] to a colour.
+fn rgb8(c: [f32; 3]) -> [u8; 3] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+impl UiStyle {
+    pub fn from_options(o: &igv_scene::RenderOptions) -> Self {
+        let [fr, fg, fb] = rgb8(o.font_color);
+        let [br, bg, bb] = rgb8(o.backdrop_color);
+        let a = (o.backdrop_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self { font: Color32::from_rgb(fr, fg, fb), backdrop: Color32::from_rgba_unmultiplied(br, bg, bb, a) }
+    }
+}
+
 /// Text the overlays show, prepared by the app from the session.
 #[derive(Default)]
 pub struct ViewInfo {
+    /// Top-left lines: file name, HDRI file name, metadata and the info panel, as enabled.
     pub info_lines: Vec<String>,
     pub status_lines: Vec<String>,
     pub fps_line: Option<String>,
+    pub style: UiStyle,
+    /// A file is being loaded (`--loading-progress`): its name, shown with a moving bar.
+    pub loading: Option<String>,
 }
 
-fn panel_frame() -> egui::Frame {
-    egui::Frame::new().fill(Color32::from_black_alpha(150)).corner_radius(4.0).inner_margin(6.0)
+fn panel_frame(style: &UiStyle) -> egui::Frame {
+    egui::Frame::new().fill(style.backdrop).corner_radius(4.0).inner_margin(6.0)
+}
+
+/// Text of the notification a hotkey raises (F3D shows them with `--notifications`): `grid: ON` for a toggled option,
+/// `Verbose level changed to: info`. `None` for commands that announce nothing.
+pub fn notification_text(name: &str, params: &serde_json::Value, result: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    match name {
+        "set_options" => {
+            let o = params.get("options")?.as_object()?;
+            if o.len() != 1 {
+                return None;
+            }
+            let (k, v) = o.iter().next()?;
+            let label = k.replace('_', " ");
+            Some(match v {
+                Value::Bool(b) => format!("{label}: {}", if *b { "ON" } else { "OFF" }),
+                Value::Null => format!("{label}: off"),
+                Value::String(s) if s.is_empty() => format!("{label}: on"),
+                Value::String(s) => format!("{label}: {s}"),
+                other => format!("{label}: {other}"),
+            })
+        }
+        "cycle_verbose_level" => Some(format!("Verbose level changed to: {}", result["verbose"].as_str()?)),
+        "cycle_point_sprites" => Some(format!("point sprites: {}", result["point_sprites"].as_str()?)),
+        "cycle_interactor_style" => Some(format!("interaction style: {}", result["interaction_style"].as_str()?)),
+        _ => None,
+    }
 }
 
 /// Draw everything. Returns a console line when the user pressed Enter.
@@ -84,13 +143,13 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
         ctx.request_repaint_after(next.saturating_duration_since(now) + Duration::from_millis(20));
     }
 
-    if ui.info && !v.info_lines.is_empty() {
+    if !v.info_lines.is_empty() {
         egui::Area::new(egui::Id::new("info")).anchor(Align2::LEFT_TOP, [8.0, 8.0]).interactable(false).show(
             ctx,
             |ui| {
-                panel_frame().show(ui, |ui| {
+                panel_frame(&v.style).show(ui, |ui| {
                     for l in &v.info_lines {
-                        ui.label(RichText::new(l).monospace().color(Color32::WHITE));
+                        ui.label(RichText::new(l).monospace().color(v.style.font));
                     }
                 });
             },
@@ -98,18 +157,16 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
     }
 
     let mut right: Vec<&str> = v.status_lines.iter().map(String::as_str).collect();
-    if ui.fps {
-        if let Some(f) = &v.fps_line {
-            right.push(f);
-        }
+    if let Some(f) = &v.fps_line {
+        right.push(f);
     }
     if !right.is_empty() {
         egui::Area::new(egui::Id::new("status")).anchor(Align2::RIGHT_TOP, [-8.0, 8.0]).interactable(false).show(
             ctx,
             |ui| {
-                panel_frame().show(ui, |ui| {
+                panel_frame(&v.style).show(ui, |ui| {
                     for l in right {
-                        ui.label(RichText::new(l).monospace().color(Color32::WHITE));
+                        ui.label(RichText::new(l).monospace().color(v.style.font));
                     }
                 });
             },
@@ -140,10 +197,23 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
                         Color32::from_rgba_unmultiplied(20, 70, 40, 210)
                     };
                     egui::Frame::new().fill(fill).corner_radius(4.0).inner_margin(6.0).show(ui_, |ui_| {
-                        ui_.label(RichText::new(&t.text).monospace().color(Color32::WHITE));
+                        ui_.label(RichText::new(&t.text).monospace().color(v.style.font));
                     });
                 }
             });
+    }
+
+    if let Some(name) = &v.loading {
+        egui::Area::new(egui::Id::new("loading")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).interactable(false).show(
+            ctx,
+            |ui| {
+                panel_frame(&v.style).show(ui, |ui| {
+                    ui.label(RichText::new(format!("Loading {name}")).monospace().color(v.style.font));
+                    ui.add(egui::ProgressBar::new(0.0).desired_width(240.0).animate(true));
+                });
+            },
+        );
+        ctx.request_repaint();
     }
 
     if ui.cheat {
@@ -264,5 +334,39 @@ fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
         let end = egui::text::CCursor::new(text.chars().count());
         st.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
         st.store(ctx, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn notifications_describe_hotkeys() {
+        let n = |name, p, r| notification_text(name, &p, &r);
+        assert_eq!(n("set_options", json!({"options": {"grid": true}}), json!({})).as_deref(), Some("grid: ON"));
+        assert_eq!(
+            n("set_options", json!({"options": {"hdri_ambient": false}}), json!({})).as_deref(),
+            Some("hdri ambient: OFF")
+        );
+        assert_eq!(
+            n("cycle_verbose_level", json!({}), json!({"verbose": "info"})).as_deref(),
+            Some("Verbose level changed to: info")
+        );
+        assert_eq!(n("set_options", json!({"options": {"a": 1, "b": 2}}), json!({})), None);
+        assert_eq!(n("orbit", json!({}), json!({})), None);
+    }
+
+    #[test]
+    fn style_follows_options() {
+        let mut o = igv_scene::RenderOptions::default();
+        let s = UiStyle::from_options(&o);
+        assert_eq!(s.font, Color32::from_rgb(244, 244, 244));
+        assert_eq!(s.backdrop.a(), 230);
+        o.backdrop_opacity = 0.0;
+        o.font_color = [1.0, 0.0, 0.0];
+        let s = UiStyle::from_options(&o);
+        assert_eq!((s.font, s.backdrop.a()), (Color32::from_rgb(255, 0, 0), 0));
     }
 }
