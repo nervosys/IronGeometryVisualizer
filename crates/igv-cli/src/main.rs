@@ -47,6 +47,23 @@ struct Cli {
     /// under the pictures directory).
     #[arg(long = "screenshot-filename")]
     screenshot_filename: Option<String>,
+    /// List the key bindings of the window and exit (F3D --list-bindings).
+    #[arg(long = "list-bindings")]
+    list_bindings: bool,
+    /// Log verbosity: debug, info, warning, error or quiet; a bare flag means debug (F3D --verbose). Without it igv
+    /// logs warnings and errors only (F3D defaults to info). Shift + V cycles the level in the window.
+    #[arg(long, num_args = 0..=1, default_missing_value = "debug", require_equals = true)]
+    verbose: Option<String>,
+    /// With --output, write a PNG with a transparent background (F3D --no-background). An HDRI skybox overrides it.
+    #[arg(long = "no-background")]
+    no_background: bool,
+    /// Load the files, print the scene information and exit without rendering (F3D --no-render; combine with
+    /// --verbose for more detail).
+    #[arg(long = "no-render")]
+    no_render: bool,
+    /// Skip files bigger than this many MiB; a negative value means no limit (F3D --max-size).
+    #[arg(long = "max-size", allow_negative_numbers = true)]
+    max_size: Option<f64>,
     /// Run an MCP / JSON-RPC server on stdin/stdout for agents.
     #[arg(long)]
     mcp: bool,
@@ -54,7 +71,7 @@ struct Cli {
     #[arg(long)]
     describe: bool,
     /// List readable formats and exit (F3D --list-readers).
-    #[arg(long = "list-formats", alias = "list-readers")]
+    #[arg(long = "list-formats", visible_alias = "list-readers")]
     list_formats: bool,
     /// Execute a JSON file of commands ([{"name": .., "params": {..}}, ..]) after loading.
     #[arg(long)]
@@ -91,6 +108,18 @@ struct Cli {
     /// Show axes (F3D --axis).
     #[arg(long = "axis", short = 'x')]
     axis: bool,
+    /// Size of one major grid square in world units; default picked from the scene size (F3D --grid-unit).
+    #[arg(long = "grid-unit")]
+    grid_unit: Option<f32>,
+    /// Minor lines per major grid square, at least 2 (F3D --grid-subdivisions, default 10).
+    #[arg(long = "grid-subdivisions")]
+    grid_subdivisions: Option<u32>,
+    /// Grid line colour R,G,B in [0,1] (F3D --grid-color; default contrasts with the background, F3D's is black).
+    #[arg(long = "grid-color")]
+    grid_color: Option<String>,
+    /// Put the grid on the world origin plane instead of under the model (F3D --grid-absolute).
+    #[arg(long = "grid-absolute")]
+    grid_absolute: bool,
     /// Show cell edges (F3D --edges).
     #[arg(long, short = 'e')]
     edges: bool,
@@ -113,6 +142,44 @@ struct Cli {
     /// Line width in pixels (F3D --line-width).
     #[arg(long = "line-width")]
     line_width: Option<f32>,
+
+    // ---- window overlays ----
+    /// Show the FPS counter (F3D -z/--fps; key Z).
+    #[arg(long, short = 'z')]
+    fps: bool,
+    /// Show the file name (F3D -n/--filename; key N).
+    #[arg(long, short = 'n')]
+    filename: bool,
+    /// Show the scene metadata (F3D -m/--metadata; key M).
+    #[arg(long, short = 'm')]
+    metadata: bool,
+    /// Show the HDRI file name (F3D --hdri-filename; Shift + N).
+    #[arg(long = "hdri-filename")]
+    hdri_filename: bool,
+    /// Show notifications at the bottom left (F3D --notifications; Ctrl + K). Errors always show.
+    #[arg(long)]
+    notifications: bool,
+    /// Show a progress bar while loading (F3D --loading-progress).
+    #[arg(long = "loading-progress")]
+    loading_progress: bool,
+    /// TrueType or OpenType font for the overlay text, e.g. for non-ASCII file names (F3D --font-file).
+    #[arg(long = "font-file")]
+    font_file: Option<String>,
+    /// Scale of the overlay text (F3D --font-scale, default 1).
+    #[arg(long = "font-scale")]
+    font_scale: Option<f32>,
+    /// Overlay text colour R,G,B in [0,1] (F3D --font-color, default 0.957,0.957,0.957).
+    #[arg(long = "font-color")]
+    font_color: Option<String>,
+    /// Colour behind the overlay text R,G,B in [0,1] (F3D --backdrop-color, default F3D black).
+    #[arg(long = "backdrop-color")]
+    backdrop_color: Option<String>,
+    /// Opacity of the backdrop behind the overlay text (F3D --backdrop-opacity, default 0.9).
+    #[arg(long = "backdrop-opacity")]
+    backdrop_opacity: Option<f32>,
+    /// Scale the initial window size by the display scale factor (F3D --dpi-aware). Overlay text always follows it.
+    #[arg(long = "dpi-aware")]
+    dpi_aware: bool,
 
     // ---- material ----
     /// Solid colour R,G,B overriding materials (F3D --color).
@@ -277,10 +344,56 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.raytracing, "raytracing"),
         (cli.raytracing_denoise, "raytracing_denoise"),
         (cli.deterministic, "deterministic"),
+        (cli.grid_absolute, "grid_absolute"),
+        (cli.fps, "fps"),
+        (cli.filename, "filename"),
+        (cli.metadata, "metadata"),
+        (cli.hdri_filename, "hdri_filename"),
+        (cli.notifications, "notifications"),
+        (cli.loading_progress, "loader_progress"),
+        (cli.dpi_aware, "dpi_aware"),
     ] {
         if flag {
             o.insert(key.into(), json!(true));
         }
+    }
+    if let Some(v) = cli.grid_unit {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(CommandError::new("invalid_params", "--grid-unit must be a number > 0"));
+        }
+        o.insert("grid_unit".into(), json!(v));
+    }
+    if let Some(v) = cli.grid_subdivisions {
+        o.insert("grid_subdivisions".into(), json!(v.max(2)));
+    }
+    if let Some(c) = &cli.grid_color {
+        let v = parse_list(c, 3, "--grid-color")?;
+        o.insert("grid_color".into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2])]));
+    }
+    // Overlay colours are display (sRGB) values as written.
+    for (flag, key, what) in [
+        (&cli.font_color, "font_color", "--font-color"),
+        (&cli.backdrop_color, "backdrop_color", "--backdrop-color"),
+    ] {
+        if let Some(c) = flag {
+            let v = parse_list(c, 3, what)?;
+            o.insert(key.into(), json!([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]));
+        }
+    }
+    if let Some(v) = cli.font_scale {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(CommandError::new("invalid_params", "--font-scale must be a number > 0"));
+        }
+        o.insert("font_scale".into(), json!(v));
+    }
+    if let Some(v) = cli.backdrop_opacity {
+        if !(v.is_finite() && (0.0..=1.0).contains(&v)) {
+            return Err(CommandError::new("invalid_params", "--backdrop-opacity must be in [0, 1]"));
+        }
+        o.insert("backdrop_opacity".into(), json!(v));
+    }
+    if let Some(v) = &cli.font_file {
+        o.insert("font_file".into(), json!(v));
     }
     if let Some(v) = cli.light_intensity {
         if !(v.is_finite() && v >= 0.0) {
@@ -416,7 +529,7 @@ fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
 
 fn build_session(cli: &Cli) -> Session {
     let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
-    let headless = cli.output.is_some() || cli.mcp || cfg!(not(feature = "window"));
+    let headless = !cli.no_render && (cli.output.is_some() || cli.mcp || cfg!(not(feature = "window")));
     if headless {
         // GPU start-up runs on a thread while files load; the backend is joined on first use.
         let wgpu_thread = std::thread::spawn(igv_render_wgpu::WgpuRenderer::new_headless);
@@ -454,8 +567,31 @@ fn emit(cli: &Cli, name: &str, v: &Value) {
     }
 }
 
+/// True when `path` may be loaded under `--max-size` (MiB; negative or absent means no limit). A file whose size
+/// cannot be read is let through, so the loader reports the real error.
+fn within_max_size(path: &std::path::Path, max_mib: Option<f64>) -> bool {
+    let Some(max) = max_mib.filter(|m| *m >= 0.0) else { return true };
+    std::fs::metadata(path).map_or(true, |m| (m.len() as f64) <= max * 1_048_576.0)
+}
+
+/// F3D's `--list-bindings` text for the window's key map.
+fn bindings_text() -> Result<String, CommandError> {
+    #[cfg(feature = "window")]
+    {
+        Ok(igv_app::bindings_text())
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        Err(CommandError::new("no_window", "built without the window feature, so there are no key bindings"))
+    }
+}
+
 fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     mark("start");
+    if cli.list_bindings {
+        print!("{}", bindings_text()?);
+        return Ok(());
+    }
     let mut session = build_session(cli);
 
     if cli.describe || cli.list_formats {
@@ -483,12 +619,27 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     // Imperative (`!`) config options win over the command line.
     config::run_sets(&mut session, &cfg.post);
 
-    for (i, f) in cli.files.iter().enumerate() {
+    let mut opened = 0usize;
+    for f in &cli.files {
+        if !within_max_size(f, cli.max_size) {
+            log::warn!("{} skipped, file is bigger than max size", f.display());
+            continue;
+        }
         let path = f.to_string_lossy().to_string();
-        let r = session.execute("open", json!({"path": path, "append": i > 0}))?;
+        let r = session.execute("open", json!({"path": path, "append": opened > 0}))?;
+        opened += 1;
         emit(cli, "open", &r);
     }
     mark("files loaded");
+    if cli.no_render {
+        // F3D loads the first file and quits; igv loads every file given and prints the scene information.
+        let stats = session.execute("stats", json!({}))?;
+        emit(cli, "stats", &stats);
+        if !cli.json {
+            println!("{}", serde_json::to_string_pretty(&stats).unwrap_or_default());
+        }
+        return Ok(());
+    }
     // A source that declares its up axis (e.g. Z-up CAD) sets the default unless --up was given.
     if cli.up.is_none() {
         if let Some(up) = session.scene.metadata.get("up").and_then(|u| igv_scene::UpAxis::parse(u)) {
@@ -578,6 +729,7 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
             deferred = Some(igv_app::DeferredScript { name: script.display().to_string(), text });
         }
         igv_app::configure(igv_app::AppConfig {
+            max_size_mib: cli.max_size,
             screenshot_template: cli.screenshot_filename.clone(),
             bindings: cfg.bindings.clone(),
         });
@@ -589,10 +741,36 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     }
 }
 
+/// Install the logger. `--verbose` sets the level; otherwise `RUST_LOG`, else warnings and errors. Without `RUST_LOG`
+/// the logger lets everything through and the global `log` level does the filtering, so Shift + V can raise it later.
+fn init_logging(verbose: Option<&str>) {
+    let mut b = env_logger::Builder::new();
+    b.target(env_logger::Target::Stderr);
+    let level = match verbose {
+        Some(v) => match igv_command::verbose::parse(v) {
+            Some(l) => Some(l),
+            None => {
+                eprintln!("igv: warning: unrecognized verbose level '{v}', using warning");
+                Some(log::LevelFilter::Warn)
+            }
+        },
+        None if std::env::var_os("RUST_LOG").is_some() => None,
+        None => Some(log::LevelFilter::Warn),
+    };
+    match level {
+        Some(l) => {
+            b.filter_level(log::LevelFilter::Trace);
+            let _ = b.try_init();
+            log::set_max_level(l);
+        }
+        None => {
+            b.parse_default_env();
+            let _ = b.try_init();
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
-        .target(env_logger::Target::Stderr)
-        .init();
     let mut cli = Cli::parse();
     // Stdin model (`-`) and configuration files; the guard removes the spooled stdin file at exit.
     let (cfg, _stdin_guard) = match pipe::prepare(&mut cli) {
@@ -602,6 +780,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    init_logging(cli.verbose.as_deref());
     match run(&cli, &cfg) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -611,6 +790,132 @@ fn main() -> ExitCode {
                 eprintln!("igv: error: {e}");
             }
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cli(args: &[&str]) -> Cli {
+        let mut v = vec!["igv"];
+        v.extend_from_slice(args);
+        Cli::try_parse_from(v).unwrap()
+    }
+
+    #[test]
+    fn app_options_parse() {
+        let c = cli(&["--list-bindings"]);
+        assert!(c.list_bindings);
+        assert_eq!(cli(&["--verbose"]).verbose.as_deref(), Some("debug"), "a bare flag means debug");
+        assert_eq!(cli(&["--verbose=quiet", "a.stl"]).verbose.as_deref(), Some("quiet"));
+        assert_eq!(cli(&[]).verbose, None);
+        let c = cli(&["--no-background", "--no-render", "--max-size=2.5", "a.stl"]);
+        assert!(c.no_background && c.no_render);
+        assert_eq!(c.max_size, Some(2.5));
+        assert_eq!(cli(&["--max-size", "-1"]).max_size, Some(-1.0));
+        assert!(Cli::try_parse_from(["igv", "--max-size=big"]).is_err());
+    }
+
+    #[test]
+    fn grid_and_overlay_options_reach_the_options_patch() {
+        let c = cli(&[
+            "--grid",
+            "--grid-unit=2.5",
+            "--grid-subdivisions=4",
+            "--grid-color=1,0,0",
+            "--grid-absolute",
+            "-z",
+            "-n",
+            "-m",
+            "--hdri-filename",
+            "--notifications",
+            "--loading-progress",
+            "--dpi-aware",
+            "--font-file=f.ttf",
+            "--font-scale=1.5",
+            "--font-color=1,0.5,0",
+            "--backdrop-color=0,0,1",
+            "--backdrop-opacity=0.25",
+        ]);
+        let p = options_patch(&c).unwrap();
+        assert_eq!(p["grid_unit"], json!(2.5));
+        assert_eq!(p["grid_subdivisions"], json!(4));
+        assert_eq!(p["grid_color"], json!([1.0, 0.0, 0.0]));
+        for k in ["grid_absolute", "fps", "filename", "metadata", "hdri_filename", "notifications", "loader_progress", "dpi_aware"] {
+            assert_eq!(p[k], json!(true), "{k}");
+        }
+        assert_eq!(p["font_file"], json!("f.ttf"));
+        assert_eq!(p["font_scale"], json!(1.5));
+        assert_eq!(p["font_color"], json!([1.0, 0.5, 0.0]), "overlay colours stay sRGB");
+        assert_eq!(p["backdrop_opacity"], json!(0.25));
+        // The patch is accepted by RenderOptions.
+        let mut o = igv_scene::RenderOptions::default();
+        o.apply_json(&p).unwrap();
+        assert_eq!(o.grid_unit, Some(2.5));
+        assert!(o.fps && o.filename && o.notifications);
+        // Defaults do not appear unless asked for.
+        let p = options_patch(&cli(&[])).unwrap();
+        assert!(p.get("grid_unit").is_none() && p.get("fps").is_none());
+        for bad in ["--grid-unit=0", "--font-scale=-1", "--backdrop-opacity=2", "--grid-color=1,2"] {
+            assert!(options_patch(&cli(&[bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn max_size_skips_big_files() {
+        let dir = std::env::temp_dir().join(format!("igv-maxsize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("two_mib.bin");
+        std::fs::write(&f, vec![0u8; 2 * 1_048_576]).unwrap();
+        assert!(within_max_size(&f, None));
+        assert!(within_max_size(&f, Some(-1.0)), "negative means unlimited");
+        assert!(within_max_size(&f, Some(2.0)), "equal to the limit is allowed");
+        assert!(!within_max_size(&f, Some(1.5)));
+        assert!(!within_max_size(&f, Some(0.0)));
+        assert!(within_max_size(std::path::Path::new("does-not-exist"), Some(1.0)), "the loader reports it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn help_lists_every_application_option() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        for opt in [
+            "--output",
+            "--no-background",
+            "--help",
+            "--version",
+            "--list-formats",
+            "--list-bindings",
+            "--config",
+            "--no-config",
+            "--no-render",
+            "--max-size",
+            "--screenshot-filename",
+            "--verbose",
+            "--loading-progress",
+            "--command-script",
+            "--define",
+            "--reset",
+            "--fps",
+            "--filename",
+            "--metadata",
+            "--hdri-filename",
+            "--notifications",
+            "--font-file",
+            "--font-scale",
+            "--font-color",
+            "--backdrop-color",
+            "--backdrop-opacity",
+            "--dpi-aware",
+            "--grid-unit",
+            "--grid-subdivisions",
+            "--grid-color",
+            "--grid-absolute",
+        ] {
+            assert!(help.contains(opt), "--help does not mention {opt}");
         }
     }
 }

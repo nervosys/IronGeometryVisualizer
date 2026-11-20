@@ -180,6 +180,43 @@ pub struct RenderOptions {
     pub grid: bool,
     /// F3D `--axis`.
     pub axes: bool,
+    /// F3D `--grid-unit` (`render.grid.unit`): size of one major grid square in world units. `None` picks one from
+    /// the scene size.
+    pub grid_unit: Option<f32>,
+    /// F3D `--grid-subdivisions` (`render.grid.subdivisions`, default 10): minor lines per major square (at least 2).
+    pub grid_subdivisions: u32,
+    /// F3D `--grid-color` (`render.grid.color`), linear RGB. `None` (igv default) picks a light or dark grey that
+    /// contrasts with the background; F3D's own default is black.
+    pub grid_color: Option<[f32; 3]>,
+    /// F3D `--grid-absolute` (`render.grid.absolute`): put the grid on the world origin plane instead of under the
+    /// model.
+    pub grid_absolute: bool,
+    /// F3D `-z`, `--fps` (`ui.fps`): FPS counter overlay (window only).
+    pub fps: bool,
+    /// F3D `-n`, `--filename` (`ui.filename`): file name overlay (window only).
+    pub filename: bool,
+    /// F3D `-m`, `--metadata` (`ui.metadata`): scene metadata overlay (window only).
+    pub metadata: bool,
+    /// F3D `--hdri-filename` (`ui.hdri_filename`): HDRI file name overlay (window only).
+    pub hdri_filename: bool,
+    /// F3D `--notifications` (`ui.notifications.enable`): show notifications (toasts) at the bottom left. Errors always
+    /// show (window only).
+    pub notifications: bool,
+    /// F3D `--font-file` (`ui.font_file`): TrueType or OpenType font for the overlay text (window only).
+    pub font_file: Option<String>,
+    /// F3D `--font-scale` (`ui.font_scale`): overlay text scale (window only).
+    pub font_scale: f32,
+    /// F3D `--font-color` (`ui.font_color`): overlay text colour, sRGB as written (window only).
+    pub font_color: [f32; 3],
+    /// F3D `--backdrop-color` (`ui.backdrop.color`): colour behind overlay text, sRGB as written (window only).
+    pub backdrop_color: [f32; 3],
+    /// F3D `--backdrop-opacity` (`ui.backdrop.opacity`): opacity of the backdrop (window only).
+    pub backdrop_opacity: f32,
+    /// F3D `--dpi-aware` (`ui.dpi_aware`): scale the initial window size by the display scale factor. Overlay text is
+    /// always scaled by it (window only).
+    pub dpi_aware: bool,
+    /// F3D `--loading-progress` (`ui.loader_progress`): show a progress bar while loading (window only).
+    pub loader_progress: bool,
     /// F3D `--edges`.
     pub edges: bool,
     /// Edge colour, linear RGB.
@@ -273,6 +310,23 @@ impl Default for RenderOptions {
             background: [0.0331, 0.0331, 0.0331, 1.0],
             grid: false,
             axes: false,
+            grid_unit: None,
+            grid_subdivisions: 10,
+            grid_color: None,
+            grid_absolute: false,
+            fps: false,
+            filename: false,
+            metadata: false,
+            hdri_filename: false,
+            notifications: false,
+            font_file: None,
+            font_scale: 1.0,
+            // F3D white (#F4F4F4) and F3D black (#141414).
+            font_color: [0.957, 0.957, 0.957],
+            backdrop_color: [0.078, 0.078, 0.078],
+            backdrop_opacity: 0.9,
+            dpi_aware: false,
+            loader_progress: false,
             edges: false,
             edge_color: [0.0, 0.0, 0.0],
             // F3D's generic importer draws points 10 px wide unless `--point-size` says otherwise.

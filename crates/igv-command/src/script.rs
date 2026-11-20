@@ -86,6 +86,8 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "reload_current_file_group",
     "cycle_anti_aliasing",
     "cycle_point_sprites",
+    "cycle_verbose_level",
+    "take_minimal_screenshot",
     "increase_opacity",
     "decrease_opacity",
     "cycle_interactor_style",
@@ -179,9 +181,9 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             }
             one("alias", json!({"name": args[0], "command": args[1..].join(" ")}))
         }
-        "cycle_point_sprites" => {
+        "cycle_point_sprites" | "cycle_verbose_level" => {
             argc(name, args, 0, 0).map_err(bad)?;
-            one("cycle_point_sprites", json!({}))
+            one(name, json!({}))
         }
         "roll_camera" => {
             argc(name, args, 1, 1).map_err(bad)?;
@@ -208,6 +210,14 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
         "take_screenshot" | "screenshot" | "render" => {
             argc(name, args, 0, 1).map_err(bad)?;
             one("render", args.first().map_or_else(|| json!({}), |p| json!({"path": p})))
+        }
+        "take_minimal_screenshot" => {
+            argc(name, args, 0, 1).map_err(bad)?;
+            let mut p = json!({"minimal": true});
+            if let Some(f) = args.first() {
+                p["path"] = json!(f);
+            }
+            one("render", p)
         }
         "exit" | "stop_interactor" => Ok(Step::Exit),
         _ => Err(None),

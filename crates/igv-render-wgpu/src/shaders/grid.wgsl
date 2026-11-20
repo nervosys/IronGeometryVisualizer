@@ -4,7 +4,7 @@ struct Grid {
     center_view: vec4<f32>,
     u_view: vec4<f32>,
     v_view: vec4<f32>,
-    dims: vec4<f32>,    // half_size, spacing, fade_radius, 0
+    dims: vec4<f32>,    // half_size, minor spacing, fade_radius, subdivisions per major square
     phase: vec4<f32>,
     color: vec4<f32>,
 };
@@ -38,7 +38,7 @@ fn grid_line(g: vec2<f32>) -> f32 {
 @fragment
 fn fs_grid(in: GOut) -> @location(0) vec4<f32> {
     let g1 = in.local / grid.dims.y + grid.phase.xy;
-    let g10 = in.local / (grid.dims.y * 10.0) + grid.phase.zw;
+    let g10 = in.local / (grid.dims.y * grid.dims.w) + grid.phase.zw;
     let w1 = fwidth(g1);
     let dense = smoothstep(0.25, 0.5, max(w1.x, w1.y));
     let minor = grid_line(g1) * (1.0 - dense);

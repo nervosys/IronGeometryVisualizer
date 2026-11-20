@@ -17,13 +17,14 @@ pub enum Action {
     },
     ToggleCheatSheet,
     ToggleInfo,
-    ToggleFps,
     ToggleConsole,
     /// F3D `:`: the one-line console.
     OpenMinimalConsole,
     CloseConsole,
     Fullscreen,
     Screenshot,
+    /// F3D Ctrl + F12: no grid, axes or scalar bar, transparent background.
+    MinimalScreenshot,
     /// Command-script lines from a user key binding in a config file.
     UserScript(Vec<String>),
     PrevFile,
@@ -130,6 +131,8 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
             Key::Y => set(json!({"up": "+y"})),
             Key::Z => set(json!({"up": "+z"})),
             Key::Q => Some(Action::Quit),
+            Key::K => set(json!({"notifications": !o.notifications})),
+            Key::F12 => Some(Action::MinimalScreenshot),
             _ => None,
         };
     }
@@ -170,8 +173,12 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::L if mods.shift => cmd("decrease_light_intensity", json!({})),
         Key::L => cmd("increase_light_intensity", json!({})),
         Key::H => Some(Action::ToggleCheatSheet),
-        Key::I | Key::N => Some(Action::ToggleInfo),
-        Key::Z => Some(Action::ToggleFps),
+        Key::N if mods.shift => set(json!({"hdri_filename": !o.hdri_filename})),
+        Key::N => set(json!({"filename": !o.filename})),
+        Key::M => set(json!({"metadata": !o.metadata})),
+        Key::I => Some(Action::ToggleInfo),
+        Key::Z => set(json!({"fps": !o.fps})),
+        Key::V if mods.shift => cmd("cycle_verbose_level", json!({})),
         Key::ArrowLeft => Some(Action::PrevFile),
         Key::ArrowRight => Some(Action::NextFile),
         Key::ArrowUp => cmd("reload", json!({})),
@@ -338,17 +345,100 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("F", "HDRI ambient lighting"),
     ("F11", "Full screen"),
     ("H", "Cheat sheet"),
-    ("I / N", "Info panel"),
+    ("I", "Info panel"),
+    ("N / Shift+N", "File name / HDRI file name"),
+    ("M", "Scene metadata"),
     ("Z", "FPS counter"),
+    ("Ctrl+K", "Notifications"),
+    ("Shift+V", "Cycle verbosity"),
     ("Left / Right", "Previous / next file"),
     ("Up", "Reload"),
-    ("F12", "Screenshot (PNG in current directory)"),
+    ("F12", "Screenshot (PNG in the pictures folder)"),
+    ("Ctrl+F12", "Minimal screenshot: no grid or axes, transparent background"),
     ("Ctrl+Y / Ctrl+Z", "Up axis +Y / +Z"),
     ("Esc / ` (backtick)", "Show or hide the console (Tab completes, Up / Down history)"),
     (": (colon)", "One-line console"),
     ("Ctrl+Q", "Quit"),
-    ("Drop file", "Open"),
+    ("Drop file", "Open (an .hdr or .exr sets the HDRI)"),
+    ("Shift+Drop file", "Use the file as the HDRI, whatever its extension"),
 ];
+
+/// The key map in F3D's `--list-bindings` layout: (group, key, what it does). Keys follow F3D's naming (`Shift+V`,
+/// `Any+1`, `Return`). Only bindings igv has are listed; config-file bindings are not.
+pub const BINDINGS: &[(&str, &str, &str)] = &[
+    ("Scene", "C", "Cycle the coloring array"),
+    ("Scene", "Y", "Cycle the coloring component"),
+    ("Scene", "S", "Toggle scalar coloring"),
+    ("Scene", "B", "Toggle the scalar bar"),
+    ("Scene", "Q", "Toggle ambient occlusion"),
+    ("Scene", "A", "Cycle anti-aliasing"),
+    ("Scene", "T", "Toggle tone mapping"),
+    ("Scene", "E", "Toggle edges display"),
+    ("Scene", "X", "Toggle axes display"),
+    ("Scene", "G", "Toggle grid display"),
+    ("Scene", "N", "Toggle the file name"),
+    ("Scene", "M", "Toggle the metadata"),
+    ("Scene", "Shift+N", "Toggle the HDRI file name"),
+    ("Scene", "Z", "Toggle the FPS counter"),
+    ("Scene", "I", "Toggle the info panel (igv)"),
+    ("Scene", "R", "Toggle ray tracing"),
+    ("Scene", "D", "Toggle denoising when ray tracing"),
+    ("Scene", "O", "Cycle the point sprites type"),
+    ("Scene", "K", "Cycle the interaction style"),
+    ("Scene", "F", "Toggle HDRI ambient lighting"),
+    ("Scene", "L", "Increase the lights intensity"),
+    ("Scene", "Shift+L", "Decrease the lights intensity"),
+    ("Scene", "Ctrl+P", "Increase the opacity"),
+    ("Scene", "Shift+P", "Decrease the opacity"),
+    ("Scene", "Ctrl+Y", "Set the scene up direction to +Y"),
+    ("Scene", "Ctrl+Z", "Set the scene up direction to +Z"),
+    ("Camera", "Any+1", "Front view camera"),
+    ("Camera", "Any+2", "Rotate the camera down"),
+    ("Camera", "Any+3", "Right view camera"),
+    ("Camera", "Any+4", "Rotate the camera right"),
+    ("Camera", "Any+5", "Toggle the orthographic projection"),
+    ("Camera", "Any+6", "Rotate the camera left"),
+    ("Camera", "Any+7", "Top view camera"),
+    ("Camera", "Any+8", "Rotate the camera up"),
+    ("Camera", "Any+9", "Isometric view camera"),
+    ("Others", "H", "Cheatsheet"),
+    ("Others", "Escape", "Console"),
+    ("Others", "Colon", "Minimal console"),
+    ("Others", "Ctrl+K", "Toggle notifications"),
+    ("Others", "Ctrl+Q", "Stop the interactor"),
+    ("Others", "Return", "Reset the camera to its initial parameters"),
+    ("Others", "Left", "Load the previous file"),
+    ("Others", "Right", "Load the next file"),
+    ("Others", "Up", "Reload the current file"),
+    ("Others", "F11", "Toggle full screen"),
+    ("Others", "F12", "Take a screenshot"),
+    ("Others", "Ctrl+F12", "Take a minimal screenshot"),
+    ("Others", "Drop", "Add the dropped file to the scene, or set an .hdr / .exr as the HDRI"),
+    ("Others", "Shift+Drop", "Set the dropped file as the HDRI"),
+    ("Others", "Shift+V", "Cycle the verbose level"),
+];
+
+/// `--list-bindings` output, as F3D prints it: `Bindings:`, then each group (`  Scene:`) with its keys, the key padded
+/// to 12 columns, and a blank line after each group.
+pub fn bindings_text() -> String {
+    use std::fmt::Write;
+    let mut out = String::from("Bindings:\n");
+    let mut groups: Vec<&str> = Vec::new();
+    for (g, _, _) in BINDINGS {
+        if !groups.contains(g) {
+            groups.push(g);
+        }
+    }
+    for g in groups {
+        let _ = writeln!(out, " {g}:");
+        for (_, key, doc) in BINDINGS.iter().filter(|(bg, _, _)| *bg == g) {
+            let pad = if key.len() > 12 { format!("\n  {:12}", "") } else { String::new() };
+            let _ = writeln!(out, "  {key:<12}{pad} {doc}");
+        }
+        out.push('\n');
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -676,6 +766,57 @@ mod tests {
         assert_eq!(name, "zoom");
         assert_eq!(params["anchor"], json!([1.0, 1.0]));
         assert!(params["factor"].as_f64().unwrap() > 1.0);
+    }
+
+    #[test]
+    fn overlay_keys_toggle_options() {
+        let mut o = RenderOptions::default();
+        let n = Modifiers::NONE;
+        assert_eq!(opts(act(Key::Z, n, &o)), json!({"fps": true}));
+        assert_eq!(opts(act(Key::N, n, &o)), json!({"filename": true}));
+        assert_eq!(opts(act(Key::N, Modifiers::SHIFT, &o)), json!({"hdri_filename": true}));
+        assert_eq!(opts(act(Key::M, n, &o)), json!({"metadata": true}));
+        assert_eq!(opts(act(Key::K, Modifiers::CTRL, &o)), json!({"notifications": true}));
+        assert_eq!(act(Key::I, n, &o), Some(Action::ToggleInfo));
+        o.fps = true;
+        o.notifications = true;
+        assert_eq!(opts(act(Key::Z, n, &o)), json!({"fps": false}));
+        assert_eq!(opts(act(Key::K, Modifiers::CTRL, &o)), json!({"notifications": false}));
+        assert_eq!(act(Key::V, Modifiers::SHIFT, &o), Some(Action::Command { name: "cycle_verbose_level", params: json!({}) }));
+        assert_eq!(act(Key::V, n, &o), None);
+        assert_eq!(act(Key::F12, Modifiers::CTRL, &o), Some(Action::MinimalScreenshot));
+        assert_eq!(act(Key::K, n, &o), Some(Action::Command { name: "cycle_interactor_style", params: json!({}) }));
+    }
+
+    #[test]
+    fn bindings_text_follows_f3d_layout() {
+        let t = bindings_text();
+        assert!(t.starts_with("Bindings:
+ Scene:
+  C           Cycle"), "{t}");
+        assert!(t.contains("
+ Camera:
+  Any+1        Front view camera
+"));
+        assert!(t.contains("
+ Others:
+"));
+        assert!(t.contains("  Shift+V      Cycle the verbose level
+"));
+        assert!(t.ends_with("
+
+"), "a blank line closes each group");
+        let mut keys: Vec<_> = BINDINGS.iter().map(|b| (b.0, b.1)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), BINDINGS.len(), "no duplicate binding within a group");
+        // Every plain letter key in the list does something.
+        let mut o = RenderOptions::default();
+        o.scalar_coloring = Some("v".into());
+        for (_, key, _) in BINDINGS.iter().filter(|b| b.1.len() == 1 && b.1.chars().all(|c| c.is_ascii_uppercase())) {
+            let k = egui::Key::from_name(key).unwrap();
+            assert!(act(k, Modifiers::NONE, &o).is_some(), "{key} is listed but unbound");
+        }
     }
 
     #[test]

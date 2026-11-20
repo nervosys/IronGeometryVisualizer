@@ -5,7 +5,7 @@ use crate::console::{
 };
 use crate::gfx::{Gfx, SCENE_FORMAT};
 use crate::input::{Action, ArrayInfo, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
-use crate::ui::{self, Ui, ViewInfo};
+use crate::ui::{self, Ui, UiStyle, ViewInfo, notification_text};
 use igv_command::{CommandError, Session};
 use igv_scene::{FrameMeta, Projection};
 use serde_json::{Value, json};
@@ -62,7 +62,22 @@ pub fn run_deferred(session: &mut Session, script: &DeferredScript) -> ScriptOut
     }
 }
 
+/// A file open held back one frame so the loading bar can be drawn first (`--loading-progress`).
+struct PendingOpen {
+    path: PathBuf,
+    /// Index in the file list when the open came from Left / Right.
+    step: Option<usize>,
+    /// Open came from a drop (the file joins the list).
+    dropped: bool,
+    /// The loading overlay has been drawn once.
+    drawn: bool,
+}
+
 pub struct App {
+    pending_open: Option<PendingOpen>,
+    /// Font file and UI scale currently installed in egui.
+    applied_font: Option<String>,
+    applied_zoom: f32,
     pending_script: Option<DeferredScript>,
     session: Session,
     ctx: egui::Context,
@@ -107,6 +122,9 @@ impl App {
         let mtimes = watched.iter().map(|p| mtime(p)).collect();
         let now = Instant::now();
         Self {
+            pending_open: None,
+            applied_font: None,
+            applied_zoom: 1.0,
             pending_script,
             session,
             ctx: egui::Context::default(),
@@ -171,18 +189,28 @@ impl App {
         v
     }
 
-    fn apply(&mut self, a: Action, el: &ActiveEventLoop, window: &Window) {
+    fn apply(&mut self, a: Action, from_key: bool, el: &ActiveEventLoop, window: &Window) {
         match a {
             Action::Command { name, params } => {
+                let shown = params.clone();
                 if let Ok(v) = self.exec(name, params, true) {
                     if name == "pick" {
                         self.pick_text = Some(describe_pick(&v));
                     }
+                    // F3D notifications: hotkeys announce what they changed (Ctrl + K turns them on).
+                    if from_key && self.session.options.notifications {
+                        if let Some(t) = notification_text(name, &shown, &v) {
+                            self.ui.toast(t, false);
+                        }
+                    }
+                }
+                // Turning notifications on announces itself, as in F3D.
+                if from_key && name == "set_options" && shown["options"].get("notifications") == Some(&json!(true)) {
+                    self.ui.toast("Notifications: ON", false);
                 }
             }
             Action::ToggleCheatSheet => self.ui.cheat = !self.ui.cheat,
             Action::ToggleInfo => self.ui.info = !self.ui.info,
-            Action::ToggleFps => self.ui.fps = !self.ui.fps,
             Action::ToggleConsole => {
                 if self.ui.console_open {
                     self.ui.console_open = false;
@@ -199,12 +227,14 @@ impl App {
                     Some(Fullscreen::Borderless(None))
                 });
             }
-            Action::Screenshot => {
+            Action::Screenshot | Action::MinimalScreenshot => {
+                let minimal = a == Action::MinimalScreenshot;
                 let ctx = igv_command::template::TemplateCtx::new(&self.session.files);
                 let path = igv_command::template::screenshot_path(&crate::userconf::screenshot_template(), &ctx)
                     .unwrap_or_else(|_| PathBuf::from(screenshot_name_now()));
                 let name = path.to_string_lossy().to_string();
-                if self.exec("render", json!({"path": name}), true).is_ok() {
+                let params = if minimal { json!({"path": name, "minimal": true}) } else { json!({"path": name}) };
+                if self.exec("render", params, true).is_ok() {
                     let full = std::path::absolute(&path).unwrap_or(path);
                     self.ui.toast(format!("saved {}", full.display()), false);
                 }
@@ -223,10 +253,8 @@ impl App {
                 let forward = a == Action::NextFile;
                 match step_index(self.cur_file, self.file_list.len(), forward) {
                     Some(i) => {
-                        let path = self.file_list[i].to_string_lossy().to_string();
-                        if self.exec("open", json!({"path": path, "append": false}), true).is_ok() {
-                            self.cur_file = Some(i);
-                        }
+                        let path = self.file_list[i].clone();
+                        self.begin_open(PendingOpen { path, step: Some(i), dropped: false, drawn: false });
                     }
                     None => self.ui.toast("only one file loaded", false),
                 }
@@ -235,19 +263,46 @@ impl App {
         }
     }
 
-    fn drop_file(&mut self, path: PathBuf) {
+    /// Open a dropped or stepped-to file now, or after one frame with the loading bar when `--loading-progress`.
+    fn begin_open(&mut self, p: PendingOpen) {
+        if !crate::userconf::within_max_size(&p.path) {
+            self.ui.toast(format!("{} skipped, file is bigger than max size", p.path.display()), true);
+            return;
+        }
+        if self.session.options.loader_progress {
+            self.ui.loading = Some(file_name(&p.path));
+            self.pending_open = Some(p);
+            self.dirty = true;
+        } else {
+            self.finish_open(p);
+        }
+    }
+
+    fn finish_open(&mut self, p: PendingOpen) {
+        self.ui.loading = None;
+        let path_str = p.path.to_string_lossy().to_string();
+        if self.exec("open", json!({"path": path_str, "append": false}), true).is_ok() {
+            if let Some(i) = p.step {
+                self.cur_file = Some(i);
+            } else if p.dropped {
+                if !self.file_list.contains(&p.path) {
+                    self.file_list.push(p.path.clone());
+                }
+                self.cur_file = self.file_list.iter().position(|f| *f == p.path);
+            }
+        }
+    }
+
+    /// A file dropped on the window: an `.hdr` / `.exr` sets the HDRI, anything else opens. With Shift the file is
+    /// the HDRI whatever its extension (F3D "Shift + drop HDRI").
+    fn drop_file(&mut self, path: PathBuf, shift: bool) {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let p = path.to_string_lossy().to_string();
-        if ext == "hdr" || ext == "exr" {
+        if shift || ext == "hdr" || ext == "exr" {
+            let p = path.to_string_lossy().to_string();
             let _ = self.exec("set_options", json!({"options": {"hdri_file": p}}), true);
             return;
         }
-        if self.exec("open", json!({"path": p, "append": false}), true).is_ok() {
-            if !self.file_list.contains(&path) {
-                self.file_list.push(path.clone());
-            }
-            self.cur_file = self.file_list.iter().position(|f| *f == path);
-        }
+        self.begin_open(PendingOpen { path, step: None, dropped: true, drawn: false });
     }
 
     /// Tab completion data from the session: igv commands and their parameters, F3D script commands, aliases and
@@ -357,8 +412,8 @@ impl App {
 
     // ---- input ----
 
-    fn gather(&mut self, ctx: &egui::Context) -> (Vec<Action>, Vec<PathBuf>) {
-        let mut actions = Vec::new();
+    fn gather(&mut self, ctx: &egui::Context) -> (Vec<(Action, bool)>, Vec<PathBuf>, bool) {
+        let mut actions: Vec<(Action, bool)> = Vec::new();
         let wants_kb = ctx.wants_keyboard_input();
         let over_ui = ctx.wants_pointer_input();
 
@@ -386,10 +441,10 @@ impl App {
                     continue;
                 }
                 if let Some(cmds) = crate::userconf::user_binding(key, mods) {
-                    actions.push(Action::UserScript(cmds));
+                    actions.push((Action::UserScript(cmds), false));
                     continue;
                 }
-                actions.extend(key_action(key, mods, &kc));
+                actions.extend(key_action(key, mods, &kc).map(|a| (a, true)));
             }
         }
 
@@ -432,8 +487,9 @@ impl App {
             pf.double_click = None;
             pf.middle_click = None;
         }
-        actions.extend(pointer_actions(&pf, &PointerMode::from_options(&self.session.options)));
-        (actions, drops)
+        actions.extend(pointer_actions(&pf, &PointerMode::from_options(&self.session.options)).into_iter().map(|a| (a, false)));
+        let shift = ctx.input(|i| i.modifiers.shift);
+        (actions, drops, shift)
     }
 
     // ---- overlay text ----
@@ -459,23 +515,44 @@ impl App {
             let n = if name.is_empty() { "first array" } else { name.as_str() };
             v.status_lines.push(format!("scalars: {n} ({comp}, {})", o.colormap));
         }
-        v.fps_line = Some(if self.fps > 0.0 {
-            format!("{:.0} fps, {:.1} ms", self.fps, self.last_meta.as_ref().map_or(0.0, |m| m.frame_ms))
-        } else {
-            format!("idle, last frame {:.1} ms", self.last_meta.as_ref().map_or(0.0, |m| m.frame_ms))
-        });
+        v.style = UiStyle::from_options(o);
+        v.loading = self.ui.loading.clone();
+        if o.fps {
+            v.fps_line = Some(if self.fps > 0.0 {
+                format!("{:.0} fps, {:.1} ms", self.fps, self.last_meta.as_ref().map_or(0.0, |m| m.frame_ms))
+            } else {
+                format!("idle, last frame {:.1} ms", self.last_meta.as_ref().map_or(0.0, |m| m.frame_ms))
+            });
+        }
+        let name = match self.session.files.as_slice() {
+            [] => "(no file)".to_string(),
+            [f] => file_name(f),
+            [f, rest @ ..] => format!("{} (+{} more)", file_name(f), rest.len()),
+        };
+        if o.filename && !self.ui.info {
+            v.info_lines.push(name.clone());
+        }
+        if o.hdri_filename {
+            v.info_lines.push(match &o.hdri_file {
+                Some(h) => format!("HDRI: {}", file_name(Path::new(h))),
+                None => "HDRI: (built-in)".to_string(),
+            });
+        }
+        if o.metadata {
+            let meta = &self.session.scene.metadata;
+            if meta.is_empty() {
+                v.info_lines.push("Metadata: (none)".to_string());
+            }
+            for (k, val) in meta.iter().take(40) {
+                v.info_lines.push(format!("{k}: {}", val.lines().next().unwrap_or_default()));
+            }
+        }
         if self.ui.info {
             let rev = self.session.scene.revision;
             if self.stats_cache.as_ref().is_none_or(|(r, _)| *r != rev) {
                 self.stats_cache = Some((rev, self.session.scene.stats()));
             }
             let s = &self.stats_cache.as_ref().expect("just set").1;
-            let files = &self.session.files;
-            let name = match files.as_slice() {
-                [] => "(no file)".to_string(),
-                [f] => file_name(f),
-                [f, rest @ ..] => format!("{} (+{} more)", file_name(f), rest.len()),
-            };
             v.info_lines.push(format!("file: {name}"));
             v.info_lines.push(format!(
                 "{} triangles, {} vertices, {} points, {} instances",
@@ -582,6 +659,33 @@ impl App {
         self.dirty = false;
     }
 
+    /// Install `--font-file` and `--font-scale` in egui when they change.
+    fn sync_ui_text(&mut self, ctx: &egui::Context) {
+        let o = &self.session.options;
+        let zoom = if o.font_scale.is_finite() && o.font_scale > 0.0 { o.font_scale } else { 1.0 };
+        if (zoom - self.applied_zoom).abs() > f32::EPSILON {
+            ctx.set_zoom_factor(zoom);
+            self.applied_zoom = zoom;
+        }
+        if o.font_file != self.applied_font {
+            let want = o.font_file.clone();
+            let mut fonts = egui::FontDefinitions::default();
+            if let Some(path) = &want {
+                match std::fs::read(path) {
+                    Ok(bytes) => {
+                        fonts.font_data.insert("igv-user".into(), Arc::new(egui::FontData::from_owned(bytes)));
+                        for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                            fonts.families.entry(fam).or_default().insert(0, "igv-user".into());
+                        }
+                    }
+                    Err(e) => self.ui.toast(format!("--font-file {path}: {e}"), true),
+                }
+            }
+            ctx.set_fonts(fonts);
+            self.applied_font = want;
+        }
+    }
+
     fn redraw(&mut self, el: &ActiveEventLoop) {
         let Some(mut g) = self.gfx.take() else { return };
         let size = g.window.inner_size();
@@ -600,13 +704,20 @@ impl App {
         let ctx = self.ctx.clone();
         let raw = g.egui_state.take_egui_input(&g.window);
         ctx.begin_pass(raw);
-        let (actions, drops) = self.gather(&ctx);
-        for a in actions {
-            self.apply(a, el, &g.window);
+        let (actions, drops, shift) = self.gather(&ctx);
+        for (a, from_key) in actions {
+            self.apply(a, from_key, el, &g.window);
         }
         for p in drops {
-            self.drop_file(p);
+            self.drop_file(p, shift);
         }
+        // A file waiting behind its loading bar opens once the bar has been on screen for a frame.
+        if self.pending_open.as_ref().is_some_and(|p| p.drawn) {
+            if let Some(p) = self.pending_open.take() {
+                self.finish_open(p);
+            }
+        }
+        self.sync_ui_text(&ctx);
         if self.title_dirty {
             g.window.set_title(&title_for(&self.session.files));
             self.title_dirty = false;
@@ -616,6 +727,10 @@ impl App {
             self.ui.completer = Some(self.build_completer());
         }
         let submitted = ui::draw(&ctx, &mut self.ui, &view);
+        if let Some(p) = self.pending_open.as_mut() {
+            p.drawn = true;
+            g.window.request_redraw();
+        }
         let out = ctx.end_pass();
         if let Some(line) = submitted {
             if self.run_console(&line) {
@@ -639,7 +754,7 @@ impl App {
                 eprintln!("igv: first frame {ms:.0} ms after event loop start ({})", g.adapter_name);
             }
         }
-        if repaint.is_zero() || self.final_animating || (rendered && (self.ui.info || self.ui.fps)) {
+        if repaint.is_zero() || self.final_animating || (rendered && (self.ui.info || self.session.options.fps)) {
             g.window.request_redraw();
         } else if repaint < Duration::from_secs(3600) {
             let t = Instant::now() + repaint;
@@ -671,9 +786,12 @@ impl ApplicationHandler for App {
             return;
         }
         let o = &self.session.options;
+        // F3D --dpi-aware: scale the requested size by the display scale factor.
+        let dpi = if o.dpi_aware { el.primary_monitor().map_or(1.0, |m| m.scale_factor()) } else { 1.0 };
+        let (w, h) = ((f64::from(o.width) * dpi) as u32, (f64::from(o.height) * dpi) as u32);
         let attrs = Window::default_attributes()
             .with_title(title_for(&self.session.files))
-            .with_inner_size(PhysicalSize::new(o.width.clamp(160, 8192), o.height.clamp(120, 8192)));
+            .with_inner_size(PhysicalSize::new(w.clamp(160, 8192), h.clamp(120, 8192)));
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {

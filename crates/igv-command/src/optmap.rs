@@ -55,7 +55,23 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("render.effect.tone_mapping", "tone_mapping", Conv::ToneBool),
     ("render.effect.antialiasing.enable", "anti_aliasing", Conv::AaBool),
     ("render.effect.antialiasing.mode", "anti_aliasing", Conv::Plain),
+    ("render.grid.unit", "grid_unit", Conv::Plain),
+    ("render.grid.subdivisions", "grid_subdivisions", Conv::Plain),
+    ("render.grid.color", "grid_color", Conv::Srgb3),
+    ("render.grid.absolute", "grid_absolute", Conv::Plain),
     ("ui.axis", "axes", Conv::Plain),
+    ("ui.fps", "fps", Conv::Plain),
+    ("ui.filename", "filename", Conv::Plain),
+    ("ui.metadata", "metadata", Conv::Plain),
+    ("ui.hdri_filename", "hdri_filename", Conv::Plain),
+    ("ui.notifications.enable", "notifications", Conv::Plain),
+    ("ui.font_file", "font_file", Conv::Plain),
+    ("ui.font_scale", "font_scale", Conv::Plain),
+    ("ui.font_color", "font_color", Conv::Plain),
+    ("ui.backdrop.color", "backdrop_color", Conv::Plain),
+    ("ui.backdrop.opacity", "backdrop_opacity", Conv::Plain),
+    ("ui.dpi_aware", "dpi_aware", Conv::Plain),
+    ("ui.loader_progress", "loader_progress", Conv::Plain),
     ("ui.scalar_bar", "scalar_bar", Conv::Plain),
 ];
 
@@ -145,7 +161,7 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
             }
             Value::String(_) => Ok(json!(value)),
             // Optional options hold null until set: string-typed ones stay strings, the rest are inferred.
-            _ if matches!(key, "hdri_file" | "scalar_coloring" | "final_shader") => Ok(json!(value)),
+            _ if matches!(key, "hdri_file" | "scalar_coloring" | "final_shader" | "font_file") => Ok(json!(value)),
             _ => {
                 if !matches!(value, "0" | "1") {
                     if let Ok(b) = parse_bool(value) {
