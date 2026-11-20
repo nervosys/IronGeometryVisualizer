@@ -272,9 +272,18 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [ ] RTX:
   - [ ] rough transmission and volume absorption;
   - [ ] splats lit by and visible to secondary rays;
-  - [ ] the final shader applied to RTX output.
-  - [ ] Flaky test: `deterministic_runs_are_bit_identical` failed once in 7 runs on 2026-11-20 ("fresh renderer
-        differs", `igv-render-rtx/tests/rtx.rs:75`); suspect an uninitialised accumulation or RNG buffer.
+  - [ ] the final shader applied to RTX output. Design: `igv-render-rtx` is ash-only and has no wgpu, so do not
+        port the pass into it. Instead expose from `igv-render-wgpu` a `apply_final_shader(&Image, src, time) -> Image`
+        (upload the RTX RGBA8 image as a texture, run `FinalShaderGpu` with `srgb_out` and `opaque` set as for an
+        8-bit target, read back) and call it from the code that dispatches `raytracing: true` renders when
+        `options.final_shader` is set. The input is already display-referred, as the pass expects. Needs a wgpu device
+        in that path (the CLI and app already have one); skip with a warning where there is none.
+- [x] Flaky test: `deterministic_runs_are_bit_identical` ("fresh renderer differs", `igv-render-rtx/tests/rtx.rs:75`).
+        Not an uninitialised buffer (poisoning every buffer with 0xCD changed nothing) and not the adaptive batch size
+        (the image is identical for batch sizes 1, 2 and the default). With parallel test threads, 8 of 50 full-suite runs
+        failed (5 driver segfaults, 1 image mismatch, 2 others); with one test thread, 0 of 20 did, so `.cargo/config.toml`
+        now sets `RUST_TEST_THREADS=1`. Root cause (Vulkan device create/destroy across threads in one process) is not
+        pinned down; a shared per-process device would be the real fix.
 - [ ] Denoisers: Intel OIDN as an optional feature (check licence and redistribution), then OptiX and DLSS-RR as
       separately shipped options.
 - [ ] Confirm the hybrid ray-query shadows and AO on the raster path, or drop them from scope.
