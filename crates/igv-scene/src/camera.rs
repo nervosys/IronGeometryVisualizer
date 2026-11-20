@@ -139,6 +139,12 @@ impl Camera {
     /// `ResetCameraScreenSpace(0.9)`, a perspective camera looks at the box centre from the distance at which the
     /// projected box corners just fill [`F3D_FIT_FRACTION`] of the viewport (`aspect` = width / height).
     pub fn fit_aspect(&mut self, bounds: &Aabb, aspect: f64) {
+        self.fit_aspect_frac(bounds, aspect, F3D_FIT_FRACTION);
+    }
+
+    /// [`Camera::fit_aspect`] with an explicit fill fraction (F3D `--camera-zoom-factor`; 0.9 is the default).
+    pub fn fit_aspect_frac(&mut self, bounds: &Aabb, aspect: f64, fraction: f64) {
+        let fraction = if fraction.is_finite() && fraction > 0.0 { fraction } else { F3D_FIT_FRACTION };
         if bounds.is_empty() {
             return;
         }
@@ -160,14 +166,14 @@ impl Camera {
                     ) - c;
                     // Depth of the corner from the eye is `d - corner.dir`; it must project within the fraction.
                     let along = corner.dot(dir);
-                    d = d.max(along + corner.dot(right).abs() / (F3D_FIT_FRACTION * t * aspect));
-                    d = d.max(along + corner.dot(upv).abs() / (F3D_FIT_FRACTION * t));
+                    d = d.max(along + corner.dot(right).abs() / (fraction * t * aspect));
+                    d = d.max(along + corner.dot(upv).abs() / (fraction * t));
                 }
                 self.target = c.to_array();
                 self.eye = (c + dir * d).to_array();
             }
             Projection::Orthographic { height } => {
-                *height = 2.0 * r;
+                *height = 2.0 * r * F3D_FIT_FRACTION / fraction;
                 self.target = c.to_array();
                 self.eye = (c + dir * (3.0 * r)).to_array();
             }
@@ -182,6 +188,11 @@ impl Camera {
 
     /// [`Camera::default_for`] fitted to a viewport of the given aspect ratio.
     pub fn default_for_aspect(bounds: &Aabb, up: [f64; 3], aspect: f64) -> Self {
+        Self::default_for_aspect_frac(bounds, up, aspect, F3D_FIT_FRACTION)
+    }
+
+    /// [`Camera::default_for_aspect`] with an explicit fill fraction.
+    pub fn default_for_aspect_frac(bounds: &Aabb, up: [f64; 3], aspect: f64, fraction: f64) -> Self {
         let up_v = DVec3::from(up).normalize();
         // The side facing the viewer: +Z when up is ±Y, -Y when up is +Z (+Y when -Z), else +Z.
         let front = if up_v.abs().dot(DVec3::Y) > 0.9 {
@@ -193,7 +204,7 @@ impl Camera {
         };
         let right = up_v.cross(front).normalize();
         let offset = front + right + up_v * 0.5;
-        Self::looking_aspect(bounds, -offset, up_v, aspect)
+        Self::looking_aspect_frac(bounds, -offset, up_v, aspect, fraction)
     }
 
     /// Camera looking along `direction` (F3D `--camera-direction`) at the centre of `bounds`, fitted to it.
@@ -203,17 +214,27 @@ impl Camera {
 
     /// [`Camera::looking`] fitted to a viewport of the given aspect ratio.
     pub fn looking_aspect(bounds: &Aabb, direction: DVec3, up: DVec3, aspect: f64) -> Self {
+        Self::looking_aspect_frac(bounds, direction, up, aspect, F3D_FIT_FRACTION)
+    }
+
+    /// [`Camera::looking_aspect`] with an explicit fill fraction.
+    pub fn looking_aspect_frac(bounds: &Aabb, direction: DVec3, up: DVec3, aspect: f64, fraction: f64) -> Self {
         let d = direction.try_normalize().unwrap_or(DVec3::NEG_Z);
         // Keep `up` usable when the view direction is parallel to it.
         let up = if d.cross(up).length() < 1e-6 { d.any_orthonormal_vector() } else { up };
         let mut cam = Camera { eye: (-d).to_array(), target: [0.0; 3], up: up.to_array(), ..Default::default() };
-        cam.fit_aspect(bounds, aspect);
+        cam.fit_aspect_frac(bounds, aspect, fraction);
         cam
     }
 
     /// F3D `set_camera <view>` (`SetViewOrbit`): put the camera on the named side of the focal point, relative to the
     /// scene `up` direction, then fit the bounds along that direction. The projection is kept.
     pub fn set_view(&mut self, view: ViewKind, up: DVec3, bounds: &Aabb, aspect: f64) {
+        self.set_view_frac(view, up, bounds, aspect, F3D_FIT_FRACTION);
+    }
+
+    /// [`Camera::set_view`] with an explicit fill fraction.
+    pub fn set_view_frac(&mut self, view: ViewKind, up: DVec3, bounds: &Aabb, aspect: f64, fraction: f64) {
         let (right, fwd, up) = environment_frame(up);
         // F3D's local axes are (x = right, y = forward, z = up); the camera sits `axis` away from the focal point.
         let (axis, view_up) = match view {
@@ -227,7 +248,7 @@ impl Camera {
         };
         self.eye = (self.target() + axis).to_array();
         self.up = view_up.to_array();
-        self.fit_aspect(bounds, aspect);
+        self.fit_aspect_frac(bounds, aspect, fraction);
     }
 
     /// F3D `roll_camera`: rotate the view-up about the direction of projection (VTK `Camera::Roll`).
@@ -289,6 +310,32 @@ impl Camera {
             let q = DQuat::from_axis_angle(up, -yaw_deg.to_radians());
             self.eye = (self.target() + q * offset).to_array();
         }
+    }
+
+    /// Trackball rotation (F3D `trackball` interaction style): like [`Camera::orbit`] but free, with no pole limit.
+    /// The up vector turns with the camera, so the view can go over the top and upside down.
+    pub fn orbit_trackball(&mut self, yaw_deg: f64, pitch_deg: f64) {
+        let Some(up) = self.up().try_normalize() else { return };
+        let offset = self.eye() - self.target();
+        let right = offset.cross(up).try_normalize().unwrap_or_else(|| up.any_orthonormal_vector());
+        let q =
+            DQuat::from_axis_angle(up, -yaw_deg.to_radians()) * DQuat::from_axis_angle(right, pitch_deg.to_radians());
+        self.eye = (self.target() + q * offset).to_array();
+        self.up = (q * up).normalize().to_array();
+    }
+
+    /// Centre the view on a world point (F3D middle click). The camera translates so the point is at the screen
+    /// centre. Without `depth` the translation stays in the view plane (the focal distance to the point's depth is
+    /// unchanged); with `depth` (Shift) the eye and focal point both move to the point, so the camera also moves
+    /// forward or backward. The view direction and projection are kept.
+    pub fn center_on(&mut self, point: DVec3, depth: bool) {
+        let Some(fwd) = (self.target() - self.eye()).try_normalize() else { return };
+        let mut delta = point - self.target();
+        if !depth {
+            delta -= fwd * delta.dot(fwd);
+        }
+        self.eye = (self.eye() + delta).to_array();
+        self.target = (self.target() + delta).to_array();
     }
 
     /// Translate eye and target in the view plane by fractions of the view height.
@@ -422,6 +469,64 @@ mod tests {
         let mut c = Camera { projection: Projection::Orthographic { height: 1.0 }, ..Camera::default() };
         c.set_view(ViewKind::Top, DVec3::Y, &b, 1.0);
         assert!(matches!(c.projection, Projection::Orthographic { height } if height > 1.0));
+    }
+
+    #[test]
+    fn fit_fraction_scales_distance() {
+        let b = Aabb { min: [-1.0; 3], max: [1.0; 3] };
+        let mut a = Camera::default();
+        a.fit_aspect(&b, 1.0);
+        let mut c = Camera::default();
+        c.fit_aspect_frac(&b, 1.0, 0.45);
+        assert!(c.distance() > 1.5 * a.distance(), "a smaller fill moves the camera back");
+        let mut d = Camera::default();
+        d.fit_aspect_frac(&b, 1.0, 0.9);
+        assert_eq!(d, a);
+        let mut o = Camera { projection: Projection::Orthographic { height: 1.0 }, ..Default::default() };
+        let mut o2 = o;
+        o.fit_aspect(&b, 1.0);
+        o2.fit_aspect_frac(&b, 1.0, 1.0);
+        let (Projection::Orthographic { height: h1 }, Projection::Orthographic { height: h2 }) =
+            (o.projection, o2.projection)
+        else {
+            panic!()
+        };
+        assert!((h2 / h1 - 0.9).abs() < 1e-12);
+        let mut bad = Camera::default();
+        bad.fit_aspect_frac(&b, 1.0, -3.0);
+        assert_eq!(bad, a, "a non-positive fraction falls back to the default");
+    }
+
+    #[test]
+    fn trackball_rotates_freely() {
+        let mut c = Camera::default();
+        let d0 = c.distance();
+        c.orbit_trackball(0.0, 90.0);
+        assert!(c.eye().y > 0.999 * d0, "camera ends up above the target");
+        assert!((c.distance() - d0).abs() < 1e-9);
+        assert!(c.up().dot((c.target() - c.eye()).normalize()).abs() < 1e-9, "up stays perpendicular");
+        assert!((c.up().length() - 1.0).abs() < 1e-9);
+        let mut e = Camera::default();
+        e.orbit_trackball(0.0, 180.0);
+        assert!(e.up().y < -0.999, "upside down after a half pitch turn: {:?}", e.up());
+        let mut y = Camera::default();
+        let mut y2 = Camera::default();
+        y.orbit_trackball(30.0, 0.0);
+        y2.orbit(30.0, 0.0);
+        assert!((y.eye() - y2.eye()).length() < 1e-9, "pure yaw matches the default style");
+    }
+
+    #[test]
+    fn center_on_translates_view() {
+        let mut c = Camera::default(); // eye +Z, target origin, looking -Z
+        c.center_on(DVec3::new(1.0, 2.0, -3.0), false);
+        assert!((c.target() - DVec3::new(1.0, 2.0, 0.0)).length() < 1e-12, "in-plane only");
+        assert!((c.eye() - DVec3::new(1.0, 2.0, 5.0)).length() < 1e-12);
+        let mut d = Camera::default();
+        d.center_on(DVec3::new(1.0, 2.0, -3.0), true);
+        assert!((d.target() - DVec3::new(1.0, 2.0, -3.0)).length() < 1e-12);
+        assert!((d.eye() - DVec3::new(1.0, 2.0, 2.0)).length() < 1e-12, "moves forward with depth");
+        assert!((d.distance() - 5.0).abs() < 1e-12);
     }
 
     #[test]

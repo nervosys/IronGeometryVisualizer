@@ -114,6 +114,47 @@ impl UpAxis {
     }
 }
 
+/// Interaction style (F3D `-k`, `--interaction-style`, the K key and `cycle_interactor_style`).
+///
+/// `Default` orbits about the focal point with the up direction kept fixed. `Trackball` rotates freely (the up
+/// direction turns with the camera). `TwoD` disables rotation: left and middle drags pan, and the default fit
+/// fraction is 1.0 instead of 0.9.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InteractionStyle {
+    #[default]
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "trackball")]
+    Trackball,
+    #[serde(rename = "2d")]
+    TwoD,
+}
+
+impl InteractionStyle {
+    pub const ALL: [InteractionStyle; 3] = [Self::Default, Self::Trackball, Self::TwoD];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.name() == s.trim().to_ascii_lowercase())
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Trackball => "trackball",
+            Self::TwoD => "2d",
+        }
+    }
+
+    /// The next style in F3D's cycle: default, trackball, 2d.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Trackball,
+            Self::Trackball => Self::TwoD,
+            Self::TwoD => Self::Default,
+        }
+    }
+}
+
 /// Everything that affects how a frame looks, apart from the scene and camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -148,6 +189,15 @@ pub struct RenderOptions {
     pub ambient_occlusion: bool,
     /// F3D `--light-intensity` (`render.light.intensity`, default 1): scales the light kit and the HDRI ambient light.
     pub light_intensity: f32,
+    /// F3D `--camera-zoom-factor`: the fraction of the viewport the fitted bounds fill when the camera is reset
+    /// (F3D's autozoom is 0.9; 1.0 in 2D). `None` uses that default. Must be positive.
+    pub camera_zoom_factor: Option<f64>,
+    /// F3D `--camera-index`: scene camera to use. Only stored: the converter's `Document` carries no cameras yet.
+    pub camera_index: Option<u32>,
+    /// F3D `--invert-zoom`: invert the direction of the right-button zoom drag.
+    pub invert_zoom: bool,
+    /// F3D `-k`, `--interaction-style`.
+    pub interaction_style: InteractionStyle,
     /// Key-light shadows (igv extension; F3D has no equivalent option).
     pub shadows: bool,
     /// F3D `--tone-mapping`.
@@ -222,6 +272,10 @@ impl Default for RenderOptions {
             up: UpAxis::PosY,
             ambient_occlusion: false,
             light_intensity: 1.0,
+            camera_zoom_factor: None,
+            camera_index: None,
+            invert_zoom: false,
+            interaction_style: InteractionStyle::Default,
             shadows: false,
             tone_mapping: ToneMapping::Khronos,
             exposure: 0.0,
@@ -271,6 +325,15 @@ pub fn step_light_intensity(intensity: f64, increase: bool) -> f64 {
 }
 
 impl RenderOptions {
+    /// Fraction of the viewport the fitted bounds fill: `camera_zoom_factor`, else 1.0 in 2D and 0.9 otherwise.
+    pub fn fit_fraction(&self) -> f64 {
+        match self.camera_zoom_factor {
+            Some(f) if f.is_finite() && f > 0.0 => f,
+            _ if self.interaction_style == InteractionStyle::TwoD => 1.0,
+            _ => crate::camera::F3D_FIT_FRACTION,
+        }
+    }
+
     /// Apply a JSON object of option overrides (unknown keys are an error). Used by `set_option` and config files.
     pub fn apply_json(&mut self, patch: &serde_json::Value) -> Result<(), String> {
         let mut current = serde_json::to_value(&*self).map_err(|e| e.to_string())?;
@@ -310,6 +373,30 @@ mod tests {
         let mut o = RenderOptions::default();
         o.apply_json(&serde_json::json!({"light_intensity": 2.0})).unwrap();
         assert_eq!(o.light_intensity, 2.0);
+    }
+
+    #[test]
+    fn interaction_style_and_fit_fraction() {
+        let mut o = RenderOptions::default();
+        assert_eq!(o.interaction_style, InteractionStyle::Default);
+        assert_eq!(o.fit_fraction(), 0.9);
+        o.apply_json(&serde_json::json!({"interaction_style": "2d"})).unwrap();
+        assert_eq!(o.interaction_style, InteractionStyle::TwoD);
+        assert_eq!(o.fit_fraction(), 1.0, "2D defaults to no padding");
+        o.apply_json(&serde_json::json!({"camera_zoom_factor": 0.5})).unwrap();
+        assert_eq!(o.fit_fraction(), 0.5);
+        o.apply_json(&serde_json::json!({"camera_zoom_factor": -1.0})).unwrap();
+        assert_eq!(o.fit_fraction(), 1.0, "a non-positive factor is ignored");
+        assert!(o.apply_json(&serde_json::json!({"interaction_style": "orbit"})).is_err());
+        let names: Vec<_> = (0..4)
+            .scan(InteractionStyle::Default, |s, _| {
+                *s = s.next();
+                Some(s.name())
+            })
+            .collect();
+        assert_eq!(names, ["trackball", "2d", "default", "trackball"]);
+        assert_eq!(InteractionStyle::parse("TRACKBALL"), Some(InteractionStyle::Trackball));
+        assert_eq!(InteractionStyle::parse("x"), None);
     }
 
     #[test]

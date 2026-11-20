@@ -11,8 +11,8 @@ pub mod template;
 
 use glam::DVec3;
 use igv_scene::{
-    Camera, FrameMeta, Loader, Projection, RenderBackend, RenderOptions, RenderOutput, Scene, ViewKind,
-    step_light_intensity,
+    Camera, FrameMeta, InteractionStyle, Loader, Projection, RenderBackend, RenderOptions, RenderOutput, Scene,
+    ViewKind, step_light_intensity,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -158,18 +158,41 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({}), &[]),
         },
         CommandSpec {
+            name: "cycle_interactor_style",
+            summary: "Cycle the interaction style default, trackball, 2d (F3D K key). Returns the new style.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "center_camera",
+            summary: "Centre the camera on the surface point under a screen position (F3D middle click) or on a world point. With depth the camera also moves forward or backward (F3D Shift + middle click). A miss changes nothing.",
+            params: obj(
+                json!({
+                    "u": {"type": "number", "minimum": 0, "maximum": 1},
+                    "v": {"type": "number", "minimum": 0, "maximum": 1},
+                    "point": vec3,
+                    "depth": {"type": "boolean", "default": false}
+                }),
+                &[],
+            ),
+        },
+        CommandSpec {
+            name: "azimuth",
+            summary: "Rotate the camera about the up axis through the target (degrees; F3D azimuth_camera). Disabled in the 2d interaction style.",
+            params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
+        },
+        CommandSpec {
             name: "elevation",
-            summary: "Tilt the camera about the target (degrees; F3D elevation_camera). +90 looks down from above.",
+            summary: "Tilt the camera about the target (degrees; F3D elevation_camera). +90 looks down from above. Disabled in the 2d interaction style.",
             params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
         },
         CommandSpec {
             name: "roll",
-            summary: "Roll the camera about its view axis (degrees; F3D roll_camera).",
+            summary: "Roll the camera about its view axis (degrees; F3D roll_camera). Disabled in the 2d interaction style.",
             params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
         },
         CommandSpec {
             name: "camera_view",
-            summary: "Named view relative to the up axis (F3D set_camera and keys 1 front, 3 right, 7 top, 9 isometric): front, back, left, right, top, bottom, isometric, fitted to the scene.",
+            summary: "Named view relative to the up axis (F3D set_camera and keys 1 front, 3 right, 7 top, 9 isometric): front, back, left, right, top, bottom, isometric, fitted to the scene. Disabled in the 2d interaction style.",
             params: obj(
                 json!({"view": {"type": "string", "enum": ["front", "back", "left", "right", "top", "bottom", "isometric"]}}),
                 &["view"],
@@ -191,9 +214,13 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "orbit",
-            summary: "Rotate the camera about the target (degrees).",
+            summary: "Rotate the camera about the target (degrees). trackball rotates freely with no pole limit and turns the up vector; it defaults to true when the interaction style is trackball.",
             params: obj(
-                json!({"yaw": {"type": "number", "default": 0}, "pitch": {"type": "number", "default": 0}}),
+                json!({
+                    "yaw": {"type": "number", "default": 0},
+                    "pitch": {"type": "number", "default": 0},
+                    "trackball": {"type": "boolean"}
+                }),
                 &[],
             ),
         },
@@ -490,7 +517,44 @@ impl Session {
                 self.options.opacity = Some(next as f32);
                 Ok(json!({"opacity": self.options.opacity}))
             }
+            "cycle_interactor_style" => {
+                self.options.interaction_style = self.options.interaction_style.next();
+                Ok(json!({"interaction_style": self.options.interaction_style}))
+            }
+            "center_camera" => {
+                let depth = p.get("depth").and_then(Value::as_bool).unwrap_or(false);
+                let (point, hit) = if let Some(pt) = vec3_param(p, "point")? {
+                    (DVec3::from(pt), Value::Null)
+                } else {
+                    let u = p
+                        .get("u")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| CommandError::params("u and v, or point, is required"))?;
+                    let v = p
+                        .get("v")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| CommandError::params("u and v, or point, is required"))?;
+                    if !(u.is_finite() && v.is_finite()) {
+                        return Err(CommandError::params("u and v must be numbers"));
+                    }
+                    let (o, d) = self.camera.ray(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0), self.aspect());
+                    match pick(&self.scene, o, d) {
+                        Some(h) => (DVec3::from(h.position), serde_json::to_value(&h).unwrap_or(Value::Null)),
+                        None => return Ok(json!({"hit": false})),
+                    }
+                };
+                self.camera.center_on(point, depth);
+                Ok(json!({"hit": true, "point": point.to_array(), "pick": hit, "camera": self.camera}))
+            }
+            "azimuth" => {
+                self.require_rotation(name)?;
+                let a = p.get("angle").and_then(Value::as_f64).filter(|v| v.is_finite());
+                let a = a.ok_or_else(|| CommandError::params("angle is required"))?;
+                self.camera.orbit(a, 0.0);
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
             "roll" | "elevation" => {
+                self.require_rotation(name)?;
                 let a = p.get("angle").and_then(Value::as_f64).filter(|v| v.is_finite());
                 let a = a.ok_or_else(|| CommandError::params("angle is required"))?;
                 if (self.camera.target() - self.camera.eye()).try_normalize().is_none() {
@@ -510,11 +574,12 @@ impl Session {
             }
             "camera_view" => {
                 let name = str_param(p, "view")?;
+                self.require_rotation("camera_view")?;
                 let view =
                     ViewKind::parse(name).ok_or_else(|| CommandError::params(format!("unknown view '{name}'")))?;
                 let up = DVec3::from(self.options.up.vector());
                 let aspect = self.aspect();
-                self.camera.set_view(view, up, &self.scene.bounds(), aspect);
+                self.camera.set_view_frac(view, up, &self.scene.bounds(), aspect, self.options.fit_fraction());
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "run_script" => self.run_script(str_param(p, "text")?),
@@ -563,7 +628,15 @@ impl Session {
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "orbit" => {
-                self.camera.orbit(num(p, "yaw", 0.0), num(p, "pitch", 0.0));
+                let trackball = p
+                    .get("trackball")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.options.interaction_style == InteractionStyle::Trackball);
+                if trackball {
+                    self.camera.orbit_trackball(num(p, "yaw", 0.0), num(p, "pitch", 0.0));
+                } else {
+                    self.camera.orbit(num(p, "yaw", 0.0), num(p, "pitch", 0.0));
+                }
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "pan" => {
@@ -593,7 +666,7 @@ impl Session {
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "fit" => {
-                self.camera.fit_aspect(&self.scene.bounds(), self.aspect());
+                self.camera.fit_aspect_frac(&self.scene.bounds(), self.aspect(), self.options.fit_fraction());
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "reset_camera" => {
@@ -604,8 +677,7 @@ impl Session {
             "pick" => {
                 let u = p.get("u").and_then(Value::as_f64).ok_or_else(|| CommandError::params("u is required"))?;
                 let v = p.get("v").and_then(Value::as_f64).ok_or_else(|| CommandError::params("v is required"))?;
-                let aspect = f64::from(self.options.width) / f64::from(self.options.height.max(1));
-                let (o, d) = self.camera.ray(u, v, aspect);
+                let (o, d) = self.camera.ray(u, v, self.aspect());
                 Ok(match pick(&self.scene, o, d) {
                     Some(hit) => serde_json::to_value(hit).unwrap_or(Value::Null),
                     None => json!({"hit": false}),
@@ -756,11 +828,24 @@ impl Session {
 
     pub fn reset_camera(&mut self) {
         let proj = self.camera.projection;
-        self.camera = Camera::default_for_aspect(&self.scene.bounds(), self.options.up.vector(), self.aspect());
+        let fraction = self.options.fit_fraction();
+        self.camera =
+            Camera::default_for_aspect_frac(&self.scene.bounds(), self.options.up.vector(), self.aspect(), fraction);
         if let Projection::Orthographic { .. } = proj {
             self.camera.projection = Projection::Orthographic { height: 1.0 };
-            self.camera.fit_aspect(&self.scene.bounds(), self.aspect());
+            self.camera.fit_aspect_frac(&self.scene.bounds(), self.aspect(), fraction);
         }
+    }
+
+    /// F3D disables the rotating camera commands in the 2d interaction style.
+    fn require_rotation(&self, command: &str) -> Result<(), CommandError> {
+        if self.options.interaction_style == InteractionStyle::TwoD {
+            return Err(CommandError::new(
+                "invalid_state",
+                format!("{command} is disabled in the 2d interaction style (cycle_interactor_style to leave it)"),
+            ));
+        }
+        Ok(())
     }
 
     /// Viewport aspect ratio (width / height) used to fit the camera.
@@ -1181,6 +1266,110 @@ mod tests {
         let c = s.camera;
         s.execute("zoom", json!({"factor": 2.0})).unwrap();
         assert!(s.camera.distance() < c.distance(), "no anchor: plain zoom about the target");
+    }
+
+    #[test]
+    fn center_camera_moves_focal_point_to_surface() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        let spec = specs().into_iter().find(|c| c.name == "center_camera").unwrap();
+        assert!(spec.params["properties"]["depth"].is_object());
+        let fwd = (s.camera.target() - s.camera.eye()).normalize();
+        let before = s.camera;
+        // Centre pixel: the hit is already in the middle, so the view-plane shift is ~0.
+        let r = s.execute("center_camera", json!({"u": 0.5, "v": 0.5})).unwrap();
+        assert_eq!(r["hit"], true);
+        let hit = DVec3::from(
+            r["pick"]["position"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>()[..]
+                .try_into()
+                .map(|a: [f64; 3]| a)
+                .unwrap(),
+        );
+        assert!((s.camera.target() - before.target()).dot(fwd).abs() < 1e-9, "no depth change without depth");
+        // The picked point is on the view axis afterwards.
+        let (o, d) = s.camera.ray(0.5, 0.5, 1280.0 / 720.0);
+        assert!(((hit - o) - d * (hit - o).dot(d)).length() < 1e-6);
+        // Off-centre pixel with depth: the focal point becomes the hit.
+        let r = s.execute("center_camera", json!({"u": 0.55, "v": 0.45, "depth": true})).unwrap();
+        if r["hit"] == true {
+            let p = r["point"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
+            assert!((s.camera.target() - DVec3::new(p[0], p[1], p[2])).length() < 1e-9);
+        }
+        // A miss and bad params.
+        let c = s.camera;
+        let r = s.execute("center_camera", json!({"u": 0.0, "v": 0.0})).unwrap();
+        assert_eq!(r["hit"], false);
+        assert_eq!(s.camera, c, "a miss changes nothing");
+        assert_eq!(s.execute("center_camera", json!({"u": 0.5})).unwrap_err().code, "invalid_params");
+        let r = s.execute("center_camera", json!({"point": [1.0, 2.0, 3.0], "depth": true})).unwrap();
+        assert_eq!(s.camera.target, [1.0, 2.0, 3.0]);
+        assert_eq!(r["point"], json!([1.0, 2.0, 3.0]));
+    }
+
+    #[test]
+    fn interaction_styles_and_zoom_factor() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        assert_eq!(s.options.interaction_style, InteractionStyle::Default);
+        // The option is reachable by key, F3D-style names and set_options.
+        s.execute("set", json!({"option": "interaction_style", "value": "TrackBall"})).unwrap();
+        assert_eq!(s.options.interaction_style, InteractionStyle::Trackball);
+        s.execute("set", json!({"option": "interactor.invert_zoom", "value": "true"})).unwrap();
+        assert!(s.options.invert_zoom);
+        s.execute("set", json!({"option": "scene.camera.index", "value": "2"})).unwrap();
+        assert_eq!(s.options.camera_index, Some(2));
+        // Trackball orbit goes over the pole, the default style stops short of it.
+        s.execute("reset_camera", json!({})).unwrap();
+        s.execute("orbit", json!({"pitch": 180})).unwrap();
+        assert!(s.camera.up().y < -0.9, "trackball: upside down");
+        s.execute("reset_camera", json!({})).unwrap();
+        s.execute("orbit", json!({"pitch": 180, "trackball": false})).unwrap();
+        assert!(s.camera.up().y > 0.9, "explicit trackball false keeps up fixed");
+        // Cycling: trackball -> 2d -> default.
+        let r = s.execute("cycle_interactor_style", json!({})).unwrap();
+        assert_eq!(r["interaction_style"], "2d");
+        // 2D disables rotation commands, not panning or zoom.
+        for (name, params) in [
+            ("roll", json!({"angle": 5})),
+            ("elevation", json!({"angle": 5})),
+            ("azimuth", json!({"angle": 5})),
+            ("camera_view", json!({"view": "top"})),
+        ] {
+            assert_eq!(s.execute(name, params).unwrap_err().code, "invalid_state", "{name}");
+        }
+        s.execute("pan", json!({"dx": 0.1})).unwrap();
+        s.execute("zoom", json!({"factor": 1.5})).unwrap();
+        s.run_script("azimuth_camera 10").unwrap_err();
+        let r = s.execute("cycle_interactor_style", json!({})).unwrap();
+        assert_eq!(r["interaction_style"], "default");
+        s.run_script("azimuth_camera 10\ncycle_interactor_style\n").unwrap();
+        assert_eq!(s.options.interaction_style, InteractionStyle::Trackball);
+        let e = s.execute("set_options", json!({"options": {"interaction_style": "bogus"}})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+    }
+
+    #[test]
+    fn camera_zoom_factor_sets_fit_fraction() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        let d0 = s.camera.distance();
+        s.execute("set", json!({"option": "camera_zoom_factor", "value": "0.45"})).unwrap();
+        s.execute("reset_camera", json!({})).unwrap();
+        let d1 = s.camera.distance();
+        assert!(d1 > 1.8 * d0 && d1 < 2.2 * d0, "{d0} {d1}");
+        s.execute("fit", json!({})).unwrap();
+        assert!((s.camera.distance() - d1).abs() < 1e-6 * d1);
+        s.execute("camera_view", json!({"view": "front"})).unwrap();
+        let front_small = s.camera.distance();
+        s.execute("reset", json!({"option": "camera_zoom_factor"})).unwrap();
+        s.execute("camera_view", json!({"view": "front"})).unwrap();
+        assert!(front_small > 1.5 * s.camera.distance(), "camera_view honours the fill fraction");
+        s.execute("reset_camera", json!({})).unwrap();
+        assert!((s.camera.distance() - d0).abs() < 1e-9 * d0);
+        // 2D defaults to no padding: closer than 0.9.
+        s.execute("set_options", json!({"options": {"interaction_style": "2d"}})).unwrap();
+        s.execute("reset_camera", json!({})).unwrap();
+        assert!(s.camera.distance() < d0);
     }
 
     #[test]
