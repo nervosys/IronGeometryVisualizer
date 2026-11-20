@@ -66,8 +66,8 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 
 | F3D option | Type/default | igv equivalent | Plan phase | Status |
 |---|---|---|---|---|
-| `--verbose=<debug/info/warning/error/quiet>` | string, `info` (implicit `debug`) | — | 1 | todo |
-| `--loading-progress` | bool, false | — | 1 | todo |
+| `--verbose=<debug/info/warning/error/quiet>` | string, `info` (implicit `debug`) | `--verbose` (`igv-command/src/verbose.rs`; log level, also Shift + V) | 1 | mapped |
+| `--loading-progress` | bool, false | `--loading-progress` (`loader_progress`, window only) | 1 | mapped |
 | `--animation-progress` | bool, false | — | 5 | todo |
 | `--multi-file-mode=<single/all/dir>` | string, `single` | `open` with `append` (covers `all` only) | 1 | todo |
 | `--multi-file-regex=<regex>` | string | — | 1 | todo |
@@ -79,11 +79,11 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | `--y-color` | color, `f3d_green` | — | 1 | todo |
 | `--z-color` | color, `f3d_blue` | — | 1 | todo |
 | `-g`, `--grid` | bool, false | `RenderOptions.grid` | 1 | mapped |
-| `--grid-unit=<length>` | double, auto | — | 1 | todo |
-| `--grid-subdivisions=<count>` | int, 10 | — | 1 | todo |
-| `--grid-color=<color>` | color, `0,0,0` | — | 1 | todo |
+| `--grid-unit=<length>` | double, auto | `--grid-unit` (`grid_unit`) | 1 | mapped |
+| `--grid-subdivisions=<count>` | int, 10 | `--grid-subdivisions` (`grid_subdivisions`, min 2) | 1 | mapped |
+| `--grid-color=<color>` | color, `0,0,0` | `--grid-color` (`grid_color`; igv default contrasts with the background) | 1 | mapped |
 | `--grid-reflection=<strength>` | double, 0 | — | 3 | todo |
-| `--grid-absolute` | bool, false | — | 1 | todo |
+| `--grid-absolute` | bool, false | `--grid-absolute` (`grid_absolute`) | 1 | mapped |
 | `--axes-grid` | bool, false | — | 1 | todo |
 | `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
 | `--armature` | bool, false | — | 3 | todo |
@@ -94,13 +94,13 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | `--animation-indices=<idx1,idx2>` | vector of int, `0` | — | 5 | todo |
 | `--animation-speed-factor=<ratio>` | ratio, 1 | — | 5 | todo |
 | `--animation-time=<time>` | double | — | 5 | todo |
-| `--font-file=<font file>` | path | — | 5 | todo |
-| `--font-scale=<ratio>` | ratio, 1.0 | — | 5 | todo |
-| `--font-color=<color>` | color, `0.957,0.957,0.957` | — | 5 | todo |
-| `--dpi-aware` | bool, false (Windows only) | — | 5 | todo |
+| `--font-file=<font file>` | path | `--font-file` (`font_file`, window only) | 5 | mapped |
+| `--font-scale=<ratio>` | ratio, 1.0 | `--font-scale` (`font_scale`, window only) | 5 | mapped |
+| `--font-color=<color>` | color, `0.957,0.957,0.957` | `--font-color` (`font_color`, window only) | 5 | mapped |
+| `--dpi-aware` | bool, false (Windows only) | `--dpi-aware` (`dpi_aware`, window only) | 5 | mapped |
 | `--command-script=<command script>` | script file | `run_script` (F3D text format, mapped commands in section 3) | 2 | mapped |
-| `--backdrop-color=<color>` | color, `f3d_black` | — | 5 | todo |
-| `--backdrop-opacity=<opacity>` | double, 0.9 | — | 5 | todo |
+| `--backdrop-color=<color>` | color, `f3d_black` | `--backdrop-color` (`backdrop_color`, window only) | 5 | mapped |
+| `--backdrop-opacity=<opacity>` | double, 0.9 | `--backdrop-opacity` (`backdrop_opacity`, window only) | 5 | mapped |
 
 ### Material options (`03-OPTIONS.md`: Material options)
 
@@ -139,12 +139,12 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | `--background-color=<color>` | color, `0.2, 0.2, 0.2` (sRGB) | `RenderOptions.background` (linear RGBA) | 1 | mapped |
 | `--resolution=<width,height>` | vector of double, `1000, 600` | `RenderOptions.width`, `RenderOptions.height` (default 1280x720) | 1 | mapped |
 | `--position=<x,y>` | vector of double | — | 1 | todo |
-| `-z`, `--fps` | bool, false | no flag; key Z toggles the FPS overlay (`input.rs`) | 5 | todo |
-| `-n`, `--filename` | bool, false | — | 5 | todo |
-| `-m`, `--metadata` | bool, false | — | 5 | todo |
+| `-z`, `--fps` | bool, false | `--fps` (`fps`; key Z toggles; window only) | 5 | mapped |
+| `-n`, `--filename` | bool, false | `--filename` (`filename`; key N toggles; window only) | 5 | mapped |
+| `-m`, `--metadata` | bool, false | `--metadata` (`metadata`; key M toggles; window only) | 5 | mapped |
 | `--scene-hierarchy` | bool, false | — | 5 | todo |
-| `--notifications` | bool, false | — | 5 | todo |
-| `--hdri-filename` | bool, false | — | 5 | todo |
+| `--notifications` | bool, false | `--notifications` (`notifications`; Ctrl + K toggles; window only) | 5 | mapped |
+| `--hdri-filename` | bool, false | `--hdri-filename` (`hdri_filename`; Shift + N toggles; window only) | 5 | mapped |
 | `--hdri-skybox` | bool, false | `RenderOptions.hdri_skybox` | 3 | mapped |
 | `-u`, `--blur-background` | bool, false | — | 3 | todo |
 | `--blur-coc` | double, 20 | — | 3 | todo |
@@ -257,7 +257,7 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | Shift + X | Toggle axes grid | — | 1 | todo |
 | N | Toggle file name display | key N toggles the info panel (file name, stats, backend, window size; same as I), not the file name alone | 5 | todo |
 | Shift + N | Toggle HDRI file name display | — | 5 | todo |
-| M | Toggle metadata display | — | 5 | todo |
+| M | Toggle metadata display | `metadata` option (`input.rs`) | 5 | mapped |
 | Shift + H | Toggle scene hierarchy display | — | 5 | todo |
 | Z | Toggle FPS counter | key toggles the FPS overlay | 5 | mapped |
 | R | Toggle raytracing | key toggles `raytracing` | 4 | mapped |
@@ -297,7 +297,7 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | Ctrl + Q | Close the window and quit | key quits | 5 | mapped |
 | Esc | Show the console, or hide console/minimal console | key Esc opens the console or closes it (also the minimal one); backtick does the same; Esc no longer quits, Ctrl + Q does | 5 | mapped |
 | : (colon) | Show the minimal console | key `:` opens a one-line console; results appear as toasts; Enter runs the line and closes it (see note 18) | 5 | mapped |
-| Ctrl + K | Toggle notifications | — | 5 | todo |
+| Ctrl + K | Toggle notifications | `notifications` option (`input.rs`) | 5 | mapped |
 | Space | Play/pause the animation | — | 5 | todo |
 | Ctrl + Shift + Space | Play/pause the animation backward | — | 5 | todo |
 | Shift + V | Cycle verbosity levels | — | 1 | todo |
@@ -308,7 +308,7 @@ Of the 74 todo options, 3 are plugin options marked `n/a`.
 | Up arrow | Reload the currently loaded files | `reload` | 1 | mapped |
 | Down arrow | Add parent directories, reload, reset camera | — | 1 | todo |
 | F12 | Take a screenshot | `render` (with `path`) | 1 | mapped |
-| Ctrl + F12 | Minimal screenshot: no grid, no overlays, transparent background | — | 1 | todo |
+| Ctrl + F12 | Minimal screenshot: no grid, no overlays, transparent background | `Action::MinimalScreenshot` (`input.rs`) | 1 | mapped |
 | Drop file, directory or HDRI | Load the dropped item (HDRI detected by `.hdr`/`.exr`) | dropped file goes to `open`; `.hdr`/`.exr` sets `hdri_file` (`app.rs` `drop_file`); directories not handled | 1 | todo |
 | Ctrl + drop file or directory | Load the dropped item | — (no Ctrl handling in `gather`) | 1 | todo |
 | Shift + drop HDRI | Use the HDRI with no extension check | — | 3 | todo |
@@ -350,7 +350,7 @@ layer); both are listed.
 | `toggle_animation_backward` | Start/stop animation backward | — | 5 | todo |
 | `jump_to_frame n backward` | Jump to an animation frame | — | 5 | todo |
 | `jump_to_keyframe n backward` | Jump to a keyframe | — | 5 | todo |
-| `cycle_verbose_level` | Cycle verbose levels | — | 1 | todo |
+| `cycle_verbose_level` | Cycle verbose levels | `cycle_verbose_level` command (also Shift + V) | 1 | mapped |
 | `add_files [file...]` (libf3d layer) | Add files to the scene | `open` (`append` true) | 1 | mapped |
 | `alias name command` | Create a command alias | `alias` (name, command; scripts and the console expand it on the first word, up to 8 levels) | 2 | mapped |
 | `help [command]` | Print command help | `describe` (returns command schemas) | 2 | mapped |
