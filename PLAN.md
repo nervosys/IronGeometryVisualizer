@@ -140,24 +140,25 @@ limit, so the main session never reviewed its work. The config and piping work p
       `options.rs`, and the 9 F3D colour-map PNGs with their `licenses.md`.
 - [x] Check `crates/igv-cli/src/main.rs`. The colour-map agent ran `cargo fmt` on it while the config agent was
       editing it, which may have lost or reformatted the config agent's lines.
-- [ ] Smoke-test a real build:
-  - [ ] `igv - < model`, with `--force-reader` and with content detection;
-  - [ ] `--output=-`;
-  - [ ] the `{model}`, `{date}` and `{n}` placeholders;
-  - [ ] `--config`, `--config=f3d` and `--no-config`;
-  - [ ] the `Pictures\igv` screenshot folder;
-  - [ ] a `--final-shader` example;
-  - [ ] `--colormap-file`.
+- [x] Smoke-test a real build (release `igv`, headless, 2026-11-20; sample models from `reference/f3d/testing/data`):
+  - [x] `igv - < model`: content detection works for glb and ply; a plain OBJ has no signature and needs
+        `--force-reader obj` (the error says so);
+  - [x] `--output=-` writes a valid PNG (signature checked, decodes with PIL);
+  - [x] the `{model}`, `{date}` and `{n}` placeholders (`{n}` increments to the next free file);
+  - [x] `--config=<file or dir>`, `--config=f3d` and `--no-config`; a bare stem is searched in config dirs only, as F3D does;
+  - [x] the `Pictures\igv` screenshot folder: by code inspection (`template.rs`, unit-tested); only the window reaches it;
+  - [x] a `--final-shader` example: the invert shader gives `a + b = 255` on every pixel;
+  - [x] `--colormap-file`, `--colormap-discretization`, `--light-intensity`, and the same four set through a config file.
 - [x] ~~Replace the `unsafe` `GetLocalTime` call~~. Kept: it is a sound six-line FFI call. The safe alternative is a
       time-zone crate, which adds size and conflicts with the open "port, don't import" question.
 - [x] Give the window a time source for the final shader (seconds since enabled; continuous redraw while the source
       mentions `time`).
 - [x] Add `--colormap-discretization`.
-- [ ] Re-measure Teapot.usd's dE now that USDA materials load.
-- [ ] Reconcile `docs/F3D_PARITY.md`, then recount the summary by script:
-  - [ ] Section 1 still lists rows as todo that are done: `--config`, `--no-config`, `--force-reader`,
-        `--screenshot-filename`, `--output` templates and probably `--watch`.
-  - [ ] Fix the four wrong option citations in `options.rs` doc comments (parity doc, note 4).
+- [x] Re-measure Teapot.usd's dE now that USDA materials load: 3.66, up from 2.21. It still renders flat gold-brown, not
+      textured (see parity doc note 13); open follow-up.
+- [x] Reconcile `docs/F3D_PARITY.md`, then recount the summary by script:
+  - [x] Section 1: only `--watch` was stale (now mapped, 52 to 53 mapped); `--force-reader` is stdin-only, so it stays todo.
+  - [x] The four `options.rs` citations were already fixed.
 
 ### M2: version control, CI and hygiene
 

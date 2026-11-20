@@ -22,7 +22,7 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 130 | 52 | 78 |
+| 1. Options (`03-OPTIONS.md`) | 130 | 53 | 77 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 34 | 42 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 24 | 23 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
@@ -31,7 +31,7 @@ Sources (read-only):
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 78 todo options, 3 are plugin options marked `n/a`.
+Of the 77 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -52,7 +52,7 @@ Of the 78 todo options, 3 are plugin options marked `n/a`.
 | `--no-config` | bool, false | `--no-config` (also drops igv's embedded per-format defaults; `config.rs:438`) | 2 | mapped |
 | `--no-render` | bool, false | — | 1 | todo |
 | `--max-size=<size in MiB>` | int, -1 | — | 1 | todo |
-| `--watch` | bool, false | no flag. Window mode always polls loaded files' mtimes every 500 ms and reloads (`app.rs` `poll_files`, `WATCH_PERIOD`); `reload` is the manual form | 1 | todo |
+| `--watch` | bool, false | no flag. Window mode always polls loaded files' mtimes every 500 ms and reloads (`app.rs` `poll_files`, `WATCH_PERIOD`); `reload` is the manual form (igv has no off switch, so F3D's `--watch=false` default is not reproduced) | 1 | mapped |
 | `--frame-rate=<fps>` | double, 30.0 | — | 5 | todo |
 | `--load-plugins=<paths or names>` | string | — (no plugin system; readers live in IronGeometryConverter) | n/a | todo |
 | `--plugins-path=<path>` | string | — | n/a | todo |
@@ -480,7 +480,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 
 ## 6. Image comparison with F3D
 
-`crates/igv-regress` holds the golden images. The `vs_f3d` test is an ignored report test (`--test vs_f3d -- --ignored`). It passes F3D's `10_occt.json` CAD colouring flags for STEP, IGES and BREP (and FCStd). Mean CIE76 dE against F3D, same camera and options:
+`crates/igv-regress` holds the golden images. The `vs_f3d` test is an ignored report test (`--test vs_f3d -- --ignored`). It passes F3D's `10_occt.json` CAD colouring flags for STEP, IGES and BREP (and FCStd). Mean CIE76 dE against F3D, same camera and options (Teapot.usd re-measured on 2026-11-20 with the release CLI and F3D's `f3d-console` using the harness's arguments; the CLI recipe reproduced suzanne.usd's 1.20 exactly):
 
 | Model | Mean dE |
 |---|---:|
@@ -504,7 +504,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | small.usdz | 5.92 |
 | suzanne.usd | 1.20 |
 | purpose.usdc | 1.56 |
-| Teapot.usd | 2.21 |
+| Teapot.usd | 3.66 |
 | cow.vtk / cow.vtp / (ノಠ益ಠ )ノ.vtp | 0.61 |
 | cowlow.vtp | 0.62 |
 | bluntfin_t.vtu | 3.94 |
@@ -540,7 +540,7 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `--multi-file-mode` (covers `all` only), `--camera-zoom-factor` (`zoom` is relative, not absolute).
 11. **Replace vs multiply.** `override_color`, `override_roughness` and `override_metallic` replace material values. F3D multiplies them with texture values. Revisit once textures exist in Phase 3.
 12. **Repeated rows.** Ctrl+Y and Ctrl+Z appear under Bindings and Scene Hotkeys, counted once. C/S/Y appear under Bindings and Cycling Coloring, counted once. K appears under 2D Mode and Bindings, counted once. The F3D `add_files` command appears in both layers and is listed twice.
-13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader carries no materials, so a loose textured `.usda` renders untextured.
+13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader now reads UsdPreviewSurface materials and loose texture files resolve against the stage's directory. Teapot.usd (textured porcelain) still renders with a flat gold-brown colour instead of F3D's cream with flowers (mean dE 3.66, up from 2.21 when it rendered with a default material); not yet traced to the texture coordinates or the converter's reading of `primvars:st`.
 14. **Plugin options.** `--load-plugins`, `--plugins-path` and `--scan-plugins` are `n/a` by design (principle 3 in `PLAN.md`: all readers live in IronGeometryConverter).
 15. **Unlit colours.** Unlit materials (glTF `KHR_materials_unlit`, OBJ `illum 0`) are display-referred, as in VTK 9.6.2 and later. B-rep edges are drawn black.
 16. **Camera views, light intensity and Ctrl gestures (branch `feat/camera-light-parity`).**
