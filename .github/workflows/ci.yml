@@ -88,3 +88,33 @@ jobs:
           name: regress-out
           path: regress-out
           if-no-files-found: ignore
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      # Same layout as the build job: the path dependencies outside this repository must resolve for cargo metadata.
+      - name: Check out igv
+        uses: actions/checkout@v4
+        with:
+          path: ci-root/modeling/geometry/IronGeometryVisualizer
+
+      - name: Check out IronGeometryConverter
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.IRON_GEOMETRY_CONVERTER_REPO }}
+          token: ${{ secrets.IGV_DEPS_TOKEN || github.token }}
+          path: ci-root/modeling/geometry/IronGeometryConverter
+
+      - name: Check out Physicality
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PHYSICALITY_REPO }}
+          token: ${{ secrets.IGV_DEPS_TOKEN || github.token }}
+          path: ci-root/modeling/integrated/PhysicalityUnified
+
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ci-root/modeling/geometry/IronGeometryVisualizer/Cargo.toml
+          arguments: --config ci-root/modeling/geometry/IronGeometryVisualizer/deny.toml
+          command: check

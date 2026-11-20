@@ -1,0 +1,75 @@
+# cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/). Run: cargo deny check
+# The dependency graph includes PATH dependencies outside this repository (IronGeometryConverter and
+# PhysicalityUnified); they are workspace-like members for licensing purposes and are allowed below.
+
+[graph]
+# igv-physicality is a workspace member, so its Physicality path dependencies are part of the graph.
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # paste is unmaintained; pulled in transitively by the wgpu/metal and nalgebra stack, no replacement upstream yet.
+    { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained, compile-time proc-macro only, transitive via wgpu/nalgebra" },
+    # ttf-parser is unmaintained; pulled in through egui/epaint (ab_glyph/owned_ttf_parser).
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser: unmaintained, transitive via egui font rendering; revisit when egui updates" },
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "BSL-1.0",
+]
+confidence-threshold = 0.9
+
+# The Physicality suite (path dependencies, same owner) is AGPL-3.0-or-later. It is only pulled in by the
+# non-default igv-physicality crate; a distributed igv-physicality binary therefore falls under AGPL-3.0.
+# The default workspace build does not include it.
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "physicality-cad"
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "physicality-cam"
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "physicality-core"
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "physicality-diff"
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "physicality-geometry"
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "physicality-sketch"
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-or-later"]
+crate = "physicality-viz-core"
+
+# egui's bundled default fonts (Hack, Ubuntu-Light, NotoEmoji, emoji-icon-font): font licences, not code licences.
+[[licenses.exceptions]]
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+crate = "epaint_default_fonts"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# No git dependencies are expected. Path dependencies (converter, Physicality) are always permitted.
+allow-git = []
