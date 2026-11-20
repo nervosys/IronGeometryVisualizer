@@ -85,7 +85,7 @@ the fallback.
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 46/130, interactions 21/76, commands 20/47, formats 19/52, other features
+Parity (`docs/F3D_PARITY.md`): options 55/130, interactions 39/76, commands 25/47, formats 19/52, other features
 19/35. Some rows are stale; see M1.
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
@@ -216,10 +216,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] hotkeys 1–9 (front, right, top, isometric, and roll and elevation by 90 degrees);
   - [x] roll on Ctrl + left drag;
   - [x] zoom to the mouse position (Ctrl + wheel / Ctrl + right drag);
-  - [ ] centre on the point under a middle click;
-  - [ ] `--camera-zoom-factor`, `--camera-index` and `--invert-zoom`.
+  - [x] centre on the point under a middle click (Shift also moves forward or backward);
+  - [x] `--camera-zoom-factor` and `--invert-zoom`;
+  - [ ] `--camera-index`: the option is stored, but the converter's `Document` has no cameras to select.
 - [x] Light intensity: `--light-intensity`, L and Shift + L (also scales ambient light, unlike F3D).
-- [ ] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
+- [x] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
 - [ ] Overlays: FPS, file name, HDRI file name, metadata, scene hierarchy and notifications, plus the font and
       backdrop options and `--dpi-aware`.
 - [ ] Rebind the keys where igv differs from F3D: O (point sprite type), P (blending mode), T (tone mapping toggle),
