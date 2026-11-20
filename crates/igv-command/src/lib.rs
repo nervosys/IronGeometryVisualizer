@@ -1,0 +1,1084 @@
+//! Typed command layer.
+//!
+//! Every feature of the viewer is a command with a name, a JSON-schema for its parameters, and a JSON result. The
+//! CLI, the agent server (MCP / JSON-RPC), key bindings and the window all go through [`Session::execute`], so
+//! anything a person can do, an agent can do, and the other way round.
+
+mod optmap;
+mod pick;
+mod script;
+pub mod template;
+
+use glam::DVec3;
+use igv_scene::{Camera, FrameMeta, Loader, Projection, RenderBackend, RenderOptions, RenderOutput, Scene};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+pub use pick::{PickHit, pick};
+
+/// Creates a backend on first use.
+pub type BackendFactory = Box<dyn FnOnce() -> Result<Box<dyn RenderBackend>, igv_scene::RenderError> + Send>;
+
+/// A structured error for agents: a stable `code` plus a human message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
+#[error("{code}: {message}")]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CommandError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { code: code.into(), message: message.into() }
+    }
+    fn params(message: impl Into<String>) -> Self {
+        Self::new("invalid_params", message)
+    }
+}
+
+/// Description of a command, for discovery (`describe`, MCP `tools/list`).
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandSpec {
+    pub name: &'static str,
+    pub summary: &'static str,
+    /// JSON Schema of the parameter object.
+    pub params: Value,
+}
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
+}
+
+/// All commands, in a stable order.
+pub fn specs() -> Vec<CommandSpec> {
+    let vec3 = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+    vec![
+        CommandSpec {
+            name: "describe",
+            summary: "Viewer capabilities: version, formats, backends, commands.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "open",
+            summary: "Load a file (any format IronGeometryConverter reads). Replaces the scene unless append is true.",
+            params: obj(
+                json!({"path": {"type": "string"}, "append": {"type": "boolean", "default": false}}),
+                &["path"],
+            ),
+        },
+        CommandSpec {
+            name: "reload",
+            summary: "Reload every open file (F3D --watch behaviour).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec { name: "clear", summary: "Remove everything from the scene.", params: obj(json!({}), &[]) },
+        CommandSpec {
+            name: "stats",
+            summary: "Counts, bounds and units of the current scene, plus `metadata` (string map: format, import_cad_loss, cad_support_level, brep_skipped_faces...) and `provenance` (list of import notes); values capped at 2000 chars. `open` returns the same fields.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "list_scene",
+            summary: "Instances with their geometry, material, visibility and source id.",
+            params: obj(json!({"limit": {"type": "integer", "minimum": 1, "default": 200}}), &[]),
+        },
+        CommandSpec {
+            name: "set_visibility",
+            summary: "Show or hide instances by index.",
+            params: obj(
+                json!({"instances": {"type": "array", "items": {"type": "integer"}}, "visible": {"type": "boolean"}}),
+                &["instances", "visible"],
+            ),
+        },
+        CommandSpec {
+            name: "get_options",
+            summary: "Current render options (F3D-compatible names).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "set_options",
+            summary: "Patch render options, e.g. {\"edges\": true, \"up\": \"+z\"}. Unknown keys are rejected.",
+            params: obj(json!({"options": {"type": "object"}}), &["options"]),
+        },
+        CommandSpec {
+            name: "toggle",
+            summary: "Flip a boolean render option (e.g. edges, grid, axes, raytracing) and return its new value.",
+            params: obj(json!({"option": {"type": "string"}}), &["option"]),
+        },
+        CommandSpec {
+            name: "set",
+            summary: "Set one option by F3D name (render.grid.enable) or igv key; value is text or JSON, parsed by the option's type.",
+            params: obj(json!({"option": {"type": "string"}, "value": {}}), &["option", "value"]),
+        },
+        CommandSpec {
+            name: "reset",
+            summary: "Reset one option (F3D name or igv key) to its default.",
+            params: obj(json!({"option": {"type": "string"}}), &["option"]),
+        },
+        CommandSpec {
+            name: "print",
+            summary: "Value of one option (F3D name or igv key); `text` is a printable line.",
+            params: obj(json!({"option": {"type": "string"}}), &["option"]),
+        },
+        CommandSpec {
+            name: "print_config_info",
+            summary: "Which configuration is in effect (igv has no config file: built-in defaults plus changes).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "cycle_anti_aliasing",
+            summary: "Cycle anti-aliasing none, fxaa, ssaa.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "increase_opacity",
+            summary: "Opacity +0.05 (unset counts as 1), clamped to [0, 1].",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "decrease_opacity",
+            summary: "Opacity -0.05 (unset counts as 1), clamped to [0, 1].",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "roll",
+            summary: "Roll the camera about its view axis (degrees; F3D roll_camera).",
+            params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
+        },
+        CommandSpec {
+            name: "camera_view",
+            summary: "Named view: front, back, left, right, top, bottom, isometric (F3D set_camera), fitted to the scene.",
+            params: obj(json!({"view": {"type": "string"}}), &["view"]),
+        },
+        CommandSpec {
+            name: "run_script",
+            summary: "Run F3D command-script text (one command per line, # comments, quoting). Errors carry the line number.",
+            params: obj(json!({"text": {"type": "string"}}), &["text"]),
+        },
+        CommandSpec { name: "get_camera", summary: "Current camera.", params: obj(json!({}), &[]) },
+        CommandSpec {
+            name: "set_camera",
+            summary: "Set any of eye, target, up, fov_y_deg, orthographic.",
+            params: obj(
+                json!({"eye": vec3, "target": vec3, "up": vec3, "fov_y_deg": {"type": "number"}, "orthographic": {"type": "boolean"}}),
+                &[],
+            ),
+        },
+        CommandSpec {
+            name: "orbit",
+            summary: "Rotate the camera about the target (degrees).",
+            params: obj(
+                json!({"yaw": {"type": "number", "default": 0}, "pitch": {"type": "number", "default": 0}}),
+                &[],
+            ),
+        },
+        CommandSpec {
+            name: "pan",
+            summary: "Move the view by fractions of the view height.",
+            params: obj(json!({"dx": {"type": "number", "default": 0}, "dy": {"type": "number", "default": 0}}), &[]),
+        },
+        CommandSpec {
+            name: "zoom",
+            summary: "Zoom by a factor (>1 zooms in).",
+            params: obj(json!({"factor": {"type": "number"}}), &["factor"]),
+        },
+        CommandSpec { name: "fit", summary: "Fit the view to the visible scene.", params: obj(json!({}), &[]) },
+        CommandSpec {
+            name: "reset_camera",
+            summary: "Default view for the model and up axis.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "render",
+            summary: "Render a frame. Writes a PNG when path is given; returns frame metadata and image hash.",
+            params: obj(
+                json!({
+                    "path": {"type": "string"},
+                    "width": {"type": "integer", "minimum": 1},
+                    "height": {"type": "integer", "minimum": 1},
+                    "backend": {"type": "string", "description": "wgpu or rtx; default follows the raytracing option"}
+                }),
+                &[],
+            ),
+        },
+        CommandSpec {
+            name: "pick",
+            summary: "Cast a ray through a pixel (u, v in [0,1], v down) and report the nearest hit.",
+            params: obj(json!({"u": {"type": "number"}, "v": {"type": "number"}}), &["u", "v"]),
+        },
+        CommandSpec {
+            name: "measure",
+            summary: "Distance between two world points, or the bounds of an instance.",
+            params: obj(json!({"a": vec3, "b": vec3, "instance": {"type": "integer"}}), &[]),
+        },
+        CommandSpec { name: "history", summary: "Commands executed so far (replayable).", params: obj(json!({}), &[]) },
+        CommandSpec {
+            name: "replay",
+            summary: "Execute a list of {name, params} commands in order.",
+            params: obj(json!({"commands": {"type": "array", "items": {"type": "object"}}}), &["commands"]),
+        },
+    ]
+}
+
+/// Viewer state plus the command interpreter.
+pub struct Session {
+    pub scene: Scene,
+    pub camera: Camera,
+    pub options: RenderOptions,
+    pub files: Vec<PathBuf>,
+    pub last_frame: Option<RenderOutput>,
+    loader: Arc<dyn Loader>,
+    backends: BTreeMap<String, Box<dyn RenderBackend>>,
+    /// Backends created on first use (GPU and RTX start-up is paid only when a frame is needed).
+    factories: BTreeMap<String, BackendFactory>,
+    /// Backends that failed to initialise, with the reason, so agents can see why RTX is missing.
+    unavailable: BTreeMap<String, String>,
+    history: Vec<Value>,
+    /// (revision, content hash) of the last hashed scene.
+    hash_cache: Option<(u64, u64)>,
+}
+
+impl Session {
+    pub fn new(loader: Arc<dyn Loader>) -> Self {
+        Self {
+            scene: Scene::new("empty"),
+            camera: Camera::default(),
+            options: RenderOptions::default(),
+            files: Vec::new(),
+            last_frame: None,
+            loader,
+            backends: BTreeMap::new(),
+            factories: BTreeMap::new(),
+            unavailable: BTreeMap::new(),
+            history: Vec::new(),
+            hash_cache: None,
+        }
+    }
+
+    /// Register a backend under `name` (e.g. `wgpu`, `rtx`).
+    pub fn add_backend(&mut self, name: &str, backend: Box<dyn RenderBackend>) {
+        self.backends.insert(name.to_string(), backend);
+    }
+
+    /// Register a backend that is created on first use. A failing factory marks the backend unavailable.
+    pub fn add_backend_factory(&mut self, name: &str, factory: BackendFactory) {
+        self.factories.insert(name.to_string(), factory);
+    }
+
+    /// Instantiate a lazily registered backend now (no-op if already created or unknown).
+    pub fn ensure_backend(&mut self, name: &str) {
+        if self.backends.contains_key(name) {
+            return;
+        }
+        if let Some(f) = self.factories.remove(name) {
+            match f() {
+                Ok(b) => {
+                    self.backends.insert(name.to_string(), b);
+                }
+                Err(e) => {
+                    self.unavailable.insert(name.to_string(), e.to_string());
+                }
+            }
+        }
+    }
+
+    /// Record that a backend could not be created, and why.
+    pub fn mark_unavailable(&mut self, name: &str, reason: impl Into<String>) {
+        self.unavailable.insert(name.to_string(), reason.into());
+    }
+
+    /// Created and lazily available backends.
+    pub fn backend_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.backends.keys().chain(self.factories.keys()).cloned().collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Mutable access to a created backend (e.g. for the window to share it).
+    pub fn backend_mut(&mut self, name: &str) -> Option<&mut Box<dyn RenderBackend>> {
+        self.ensure_backend(name);
+        self.backends.get_mut(name)
+    }
+
+    /// Execute a command by name. All front-ends call this.
+    pub fn execute(&mut self, name: &str, params: Value) -> Result<Value, CommandError> {
+        let params = if params.is_null() { json!({}) } else { params };
+        if !params.is_object() {
+            return Err(CommandError::params("params must be a JSON object"));
+        }
+        let result = self.dispatch(name, &params);
+        if result.is_ok()
+            && !matches!(
+                name,
+                "history"
+                    | "describe"
+                    | "replay"
+                    | "run_script"
+                    | "print"
+                    | "print_config_info"
+                    | "stats"
+                    | "get_options"
+                    | "get_camera"
+                    | "list_scene"
+            )
+        {
+            self.history.push(json!({"name": name, "params": params}));
+        }
+        result
+    }
+
+    fn dispatch(&mut self, name: &str, p: &Value) -> Result<Value, CommandError> {
+        match name {
+            "describe" => Ok(self.describe()),
+            "open" => {
+                let path = str_param(p, "path")?;
+                let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
+                self.open(Path::new(path), append)
+            }
+            "reload" => {
+                // Load into a scratch state first; on failure the current scene and file list stay intact.
+                let files = self.files.clone();
+                let mut fresh = Scene::new("empty");
+                for (i, f) in files.iter().enumerate() {
+                    let loaded = self.loader.load(f).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+                    if i == 0 {
+                        fresh = loaded;
+                    } else {
+                        fresh.merge(loaded);
+                    }
+                }
+                self.scene = fresh;
+                Ok(self.scene.stats())
+            }
+            "clear" => {
+                self.scene = Scene::new("empty");
+                self.files.clear();
+                Ok(json!({"cleared": true}))
+            }
+            "stats" => Ok(self.scene.stats()),
+            "list_scene" => {
+                let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+                let items: Vec<Value> = self
+                    .scene
+                    .instances
+                    .iter()
+                    .enumerate()
+                    .take(limit)
+                    .map(|(i, inst)| {
+                        json!({"index": i, "name": inst.name, "geometry": inst.geometry, "material": inst.material,
+                               "visible": inst.visible, "source_id": inst.source_id})
+                    })
+                    .collect();
+                Ok(json!({"total": self.scene.instances.len(), "instances": items}))
+            }
+            "set_visibility" => {
+                let visible = p
+                    .get("visible")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| CommandError::params("visible is required"))?;
+                let list = p
+                    .get("instances")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| CommandError::params("instances is required"))?;
+                for v in list {
+                    let i =
+                        v.as_u64().ok_or_else(|| CommandError::params("instance indices must be integers"))? as usize;
+                    let inst = self
+                        .scene
+                        .instances
+                        .get_mut(i)
+                        .ok_or_else(|| CommandError::new("not_found", format!("no instance {i}")))?;
+                    inst.visible = visible;
+                }
+                self.scene.touch();
+                Ok(json!({"updated": list.len()}))
+            }
+            "get_options" => Ok(serde_json::to_value(&self.options).unwrap_or(Value::Null)),
+            "set_options" => {
+                let patch = p.get("options").ok_or_else(|| CommandError::params("options is required"))?;
+                self.patch_options(patch)
+            }
+            "set" => {
+                let name = str_param(p, "option")?;
+                let raw = p.get("value").ok_or_else(|| CommandError::params("value is required"))?;
+                let cur = self.options_json();
+                let (key, conv) = optmap::resolve(name, &cur)?;
+                let v = match raw {
+                    Value::String(t) => optmap::convert(&key, conv, t, &cur[&key])?,
+                    other => other.clone(),
+                };
+                self.patch_options(&json!({key.clone(): v}))?;
+                Ok(json!({"option": name, "key": key, "value": self.options_json()[&key]}))
+            }
+            "reset" => {
+                let name = str_param(p, "option")?;
+                let (key, _) = optmap::resolve(name, &self.options_json())?;
+                let default = serde_json::to_value(RenderOptions::default()).unwrap_or(Value::Null)[&key].clone();
+                self.patch_options(&json!({key.clone(): default}))?;
+                Ok(json!({"option": name, "key": key, "value": self.options_json()[&key]}))
+            }
+            "print" => {
+                let name = str_param(p, "option")?;
+                let cur = self.options_json();
+                let (key, _) = optmap::resolve(name, &cur)?;
+                Ok(json!({"option": name, "key": key, "value": cur[&key], "text": format!("{name}: {}", cur[&key])}))
+            }
+            "print_config_info" => {
+                let now = self.options_json();
+                let defaults = serde_json::to_value(RenderOptions::default()).unwrap_or(Value::Null);
+                let changed: Vec<String> = now
+                    .as_object()
+                    .map(|m| m.iter().filter(|(k, v)| defaults.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect())
+                    .unwrap_or_default();
+                let list = if changed.is_empty() { "none".to_string() } else { changed.join(", ") };
+                let text = format!(
+                    "config file: none (igv has no configuration file; built-in defaults are in effect); options changed from defaults: {list}"
+                );
+                Ok(json!({"config_file": null, "source": "built-in defaults", "changed": changed, "text": text}))
+            }
+            "cycle_anti_aliasing" => {
+                use igv_scene::AntiAliasing as Aa;
+                self.options.anti_aliasing = match self.options.anti_aliasing {
+                    Aa::None => Aa::Fxaa,
+                    Aa::Fxaa => Aa::Ssaa,
+                    Aa::Ssaa => Aa::None,
+                };
+                Ok(json!({"anti_aliasing": self.options_json()["anti_aliasing"]}))
+            }
+            "increase_opacity" | "decrease_opacity" => {
+                let cur = f64::from(self.options.opacity.unwrap_or(1.0));
+                let mut next = cur + if name == "increase_opacity" { 0.05 } else { -0.05 };
+                if (0.0..=1.0).contains(&cur) {
+                    next = next.clamp(0.0, 1.0);
+                }
+                self.options.opacity = Some(next as f32);
+                Ok(json!({"opacity": self.options.opacity}))
+            }
+            "roll" => {
+                let a = p.get("angle").and_then(Value::as_f64).filter(|v| v.is_finite());
+                let a = a.ok_or_else(|| CommandError::params("angle is required"))?;
+                let axis = (self.camera.target() - self.camera.eye()).try_normalize();
+                let axis = axis.ok_or_else(|| CommandError::params("eye and target coincide"))?;
+                self.camera.up = (glam::DQuat::from_axis_angle(axis, a.to_radians()) * self.camera.up()).to_array();
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "camera_view" => {
+                let view = str_param(p, "view")?;
+                let up = DVec3::from(self.options.up.vector()).normalize();
+                // The side facing the viewer in the default view (see Camera::default_for_aspect).
+                let front = if up.abs().dot(DVec3::Z) > 0.9 { -DVec3::Y * up.z.signum() } else { DVec3::Z };
+                let right = up.cross(front).normalize();
+                let toward = match view {
+                    "front" => front,
+                    "back" => -front,
+                    "right" => right,
+                    "left" => -right,
+                    "top" => up,
+                    "bottom" => -up,
+                    "isometric" => front + right + up,
+                    other => return Err(CommandError::params(format!("unknown view '{other}'"))),
+                };
+                let cam = Camera::looking_aspect(&self.scene.bounds(), -toward, up, self.aspect());
+                self.camera.eye = cam.eye;
+                self.camera.target = cam.target;
+                self.camera.up = cam.up;
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "run_script" => self.run_script(str_param(p, "text")?),
+            "toggle" => {
+                let name = str_param(p, "option")?;
+                let current = self.options_json();
+                let (key, _) = optmap::resolve(name, &current)?;
+                let b = current[&key]
+                    .as_bool()
+                    .ok_or_else(|| CommandError::params(format!("option '{name}' is not a boolean")))?;
+                self.options.apply_json(&json!({key.clone(): !b})).map_err(CommandError::params)?;
+                Ok(json!({"option": name, "value": !b}))
+            }
+            "get_camera" => Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null)),
+            "set_camera" => {
+                if let Some(v) = vec3_param(p, "eye")? {
+                    self.camera.eye = v;
+                }
+                if let Some(v) = vec3_param(p, "target")? {
+                    self.camera.target = v;
+                }
+                if let Some(v) = vec3_param(p, "up")? {
+                    self.camera.up = v;
+                }
+                let ortho = p.get("orthographic").and_then(Value::as_bool);
+                let fov = p.get("fov_y_deg").and_then(Value::as_f64);
+                match (ortho, self.camera.projection) {
+                    (Some(true), Projection::Perspective { fov_y_deg }) => {
+                        let h = 2.0 * self.camera.distance() * (fov_y_deg.to_radians() * 0.5).tan();
+                        self.camera.projection = Projection::Orthographic { height: h };
+                    }
+                    (Some(false), Projection::Orthographic { .. }) => {
+                        self.camera.projection = Projection::Perspective { fov_y_deg: fov.unwrap_or(30.0) };
+                    }
+                    _ => {}
+                }
+                if let (Some(f), Projection::Perspective { fov_y_deg }) = (fov, &mut self.camera.projection) {
+                    if !(1.0..=179.0).contains(&f) {
+                        return Err(CommandError::params("fov_y_deg must be in [1, 179]"));
+                    }
+                    *fov_y_deg = f;
+                }
+                if (self.camera.eye() - self.camera.target()).length() <= 0.0 {
+                    return Err(CommandError::params("eye and target must differ"));
+                }
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "orbit" => {
+                self.camera.orbit(num(p, "yaw", 0.0), num(p, "pitch", 0.0));
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "pan" => {
+                self.camera.pan(num(p, "dx", 0.0), num(p, "dy", 0.0));
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "zoom" => {
+                let f = p
+                    .get("factor")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| CommandError::params("factor is required"))?;
+                if !(f.is_finite() && f > 0.0) {
+                    return Err(CommandError::params("factor must be positive"));
+                }
+                self.camera.zoom(f);
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "fit" => {
+                self.camera.fit_aspect(&self.scene.bounds(), self.aspect());
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "reset_camera" => {
+                self.reset_camera();
+                Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
+            }
+            "render" => self.render_cmd(p),
+            "pick" => {
+                let u = p.get("u").and_then(Value::as_f64).ok_or_else(|| CommandError::params("u is required"))?;
+                let v = p.get("v").and_then(Value::as_f64).ok_or_else(|| CommandError::params("v is required"))?;
+                let aspect = f64::from(self.options.width) / f64::from(self.options.height.max(1));
+                let (o, d) = self.camera.ray(u, v, aspect);
+                Ok(match pick(&self.scene, o, d) {
+                    Some(hit) => serde_json::to_value(hit).unwrap_or(Value::Null),
+                    None => json!({"hit": false}),
+                })
+            }
+            "measure" => {
+                if let Some(i) = p.get("instance").and_then(Value::as_u64) {
+                    let inst = self
+                        .scene
+                        .instances
+                        .get(i as usize)
+                        .ok_or_else(|| CommandError::new("not_found", format!("no instance {i}")))?;
+                    let local = match inst.geometry {
+                        igv_scene::Geometry::Mesh(m) => self.scene.meshes[m].bounds(),
+                        igv_scene::Geometry::Points(m) => self.scene.points[m].bounds(),
+                        igv_scene::Geometry::Splats(m) => self.scene.splats[m].bounds(),
+                    };
+                    let b = local.transformed(&inst.matrix());
+                    let size = DVec3::from(b.max) - DVec3::from(b.min);
+                    return Ok(json!({"min": b.min, "max": b.max, "size": size.to_array(), "units": self.scene.units}));
+                }
+                let a = vec3_param(p, "a")?.ok_or_else(|| CommandError::params("give a and b, or instance"))?;
+                let b = vec3_param(p, "b")?.ok_or_else(|| CommandError::params("give a and b, or instance"))?;
+                Ok(json!({"distance": (DVec3::from(a) - DVec3::from(b)).length(), "units": self.scene.units}))
+            }
+            "history" => Ok(json!({"commands": self.history})),
+            "replay" => {
+                let cmds = p
+                    .get("commands")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .ok_or_else(|| CommandError::params("commands is required"))?;
+                let mut results = Vec::new();
+                for c in cmds {
+                    let n = c
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| CommandError::params("each command needs a name"))?
+                        .to_string();
+                    let params = c.get("params").cloned().unwrap_or(json!({}));
+                    results.push(self.execute(&n, params)?);
+                }
+                Ok(json!({"results": results}))
+            }
+            other => Err(CommandError::new("unknown_command", format!("unknown command '{other}'"))),
+        }
+    }
+
+    fn options_json(&self) -> Value {
+        serde_json::to_value(&self.options).unwrap_or(Value::Null)
+    }
+
+    /// Apply an options patch; a changed up axis resets the camera. Returns the new options.
+    fn patch_options(&mut self, patch: &Value) -> Result<Value, CommandError> {
+        let old_up = self.options.up;
+        self.options.apply_json(patch).map_err(CommandError::params)?;
+        if self.options.up != old_up {
+            self.reset_camera();
+        }
+        Ok(self.options_json())
+    }
+
+    /// Run an F3D command script (see the `script` module). The whole script is parsed and every command name
+    /// checked before anything runs, so syntax errors and unknown commands fail up front with their line number;
+    /// runtime errors stop the script and carry the line number too. `exit` stops the script early.
+    pub fn run_script(&mut self, text: &str) -> Result<Value, CommandError> {
+        let mut plan = Vec::new();
+        for (line, name, args) in script::parse(text)? {
+            match script::translate(&name, &args) {
+                Ok(step) => plan.push((line, step)),
+                Err(None) => {
+                    return Err(CommandError::new("unknown_command", format!("line {line}: unknown command '{name}'")));
+                }
+                Err(Some(m)) => return Err(CommandError::params(format!("line {line}: {m}"))),
+            }
+        }
+        let (mut results, mut output, mut exit) = (Vec::new(), Vec::new(), false);
+        for (line, step) in plan {
+            match step {
+                script::Step::Exit => {
+                    exit = true;
+                    break;
+                }
+                script::Step::Run(cmds) => {
+                    for (n, params) in cmds {
+                        let r = self
+                            .execute(&n, params)
+                            .map_err(|e| CommandError::new(e.code, format!("line {line}: {}", e.message)))?;
+                        if let Some(t) = r.get("text").and_then(Value::as_str) {
+                            output.push(t.to_string());
+                        } else if matches!(n.as_str(), "stats" | "get_options") {
+                            output.push(r.to_string());
+                        }
+                        results.push(json!({"line": line, "command": n, "result": r}));
+                    }
+                }
+            }
+        }
+        Ok(json!({"executed": results.len(), "results": results, "output": output, "exit": exit}))
+    }
+
+    fn describe(&self) -> Value {
+        json!({
+            "name": "IronGeometryVisualizer",
+            "version": env!("CARGO_PKG_VERSION"),
+            "formats": self.loader.formats(),
+            "backends": self.backend_names(),
+            "unavailable_backends": self.unavailable,
+            "commands": specs(),
+        })
+    }
+
+    /// Load a file. On success the camera is reset unless appending.
+    pub fn open(&mut self, path: &Path, append: bool) -> Result<Value, CommandError> {
+        let t = Instant::now();
+        let loaded = self.loader.load(path).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+        if append {
+            self.scene.merge(loaded);
+        } else {
+            self.scene = loaded;
+            self.files.clear();
+        }
+        self.files.push(path.to_path_buf());
+        if !append {
+            self.reset_camera();
+        }
+        let mut stats = self.scene.stats();
+        stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
+        Ok(stats)
+    }
+
+    /// Content hash of the current scene, cached per revision.
+    pub fn scene_hash(&mut self) -> u64 {
+        match self.hash_cache {
+            Some((rev, h)) if rev == self.scene.revision => h,
+            _ => {
+                let h = self.scene.content_hash();
+                self.hash_cache = Some((self.scene.revision, h));
+                h
+            }
+        }
+    }
+
+    pub fn reset_camera(&mut self) {
+        let proj = self.camera.projection;
+        self.camera = Camera::default_for_aspect(&self.scene.bounds(), self.options.up.vector(), self.aspect());
+        if let Projection::Orthographic { .. } = proj {
+            self.camera.projection = Projection::Orthographic { height: 1.0 };
+            self.camera.fit_aspect(&self.scene.bounds(), self.aspect());
+        }
+    }
+
+    /// Viewport aspect ratio (width / height) used to fit the camera.
+    fn aspect(&self) -> f64 {
+        f64::from(self.options.width.max(1)) / f64::from(self.options.height.max(1))
+    }
+
+    /// Choose the backend for this frame: explicit, else `rtx` when ray tracing is on and available, else `wgpu`.
+    fn pick_backend(&mut self, requested: Option<&str>) -> Result<String, CommandError> {
+        if let Some(r) = requested {
+            self.ensure_backend(r);
+            if self.backends.contains_key(r) {
+                return Ok(r.to_string());
+            }
+            let why = self.unavailable.get(r).cloned().unwrap_or_else(|| "not built into this binary".into());
+            return Err(CommandError::new("backend_unavailable", format!("backend '{r}' is unavailable: {why}")));
+        }
+        if self.options.raytracing {
+            self.ensure_backend("rtx");
+            if self.backends.contains_key("rtx") {
+                return Ok("rtx".into());
+            }
+            let why = self.unavailable.get("rtx").cloned().unwrap_or_else(|| "not built into this binary".into());
+            return Err(CommandError::new(
+                "backend_unavailable",
+                format!("raytracing requested but rtx is unavailable: {why}"),
+            ));
+        }
+        let raster: Vec<String> = self.factories.keys().filter(|k| k.as_str() != "rtx").cloned().collect();
+        for name in raster {
+            self.ensure_backend(&name);
+        }
+        self.backends.keys().find(|k| k.as_str() != "rtx").or_else(|| self.backends.keys().next()).cloned().ok_or_else(
+            || {
+                let why: Vec<String> = self.unavailable.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                CommandError::new("backend_unavailable", format!("no render backend is available ({})", why.join("; ")))
+            },
+        )
+    }
+
+    /// Render with the chosen backend and keep the frame in `last_frame`.
+    pub fn render_frame(&mut self, backend: Option<&str>) -> Result<&RenderOutput, CommandError> {
+        let name = self.pick_backend(backend)?;
+        let b = self.backends.get_mut(&name).expect("checked");
+        let out = b
+            .render(&self.scene, &self.camera, &self.options)
+            .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+        self.last_frame = Some(out);
+        Ok(self.last_frame.as_ref().expect("just set"))
+    }
+
+    fn render_cmd(&mut self, p: &Value) -> Result<Value, CommandError> {
+        let saved = (self.options.width, self.options.height);
+        if let Some(w) = p.get("width").and_then(Value::as_u64) {
+            self.options.width = (w as u32).clamp(1, 16384);
+        }
+        if let Some(h) = p.get("height").and_then(Value::as_u64) {
+            self.options.height = (h as u32).clamp(1, 16384);
+        }
+        let backend = p.get("backend").and_then(Value::as_str).map(str::to_string);
+        let result = self
+            .render_frame(backend.as_deref())
+            .map(|o| (o.meta.clone(), o.image.hash(), o.image.width, o.image.height));
+        self.options.width = saved.0;
+        self.options.height = saved.1;
+        let (meta, hash, w, h) = result?;
+        let mut out = frame_json(&meta, hash, w, h);
+        out["scene_hash"] = json!(format!("{:016x}", self.scene_hash()));
+        out["camera"] = serde_json::to_value(self.camera).unwrap_or(Value::Null);
+        if let Some(path) = p.get("path").and_then(Value::as_str) {
+            let img = &self.last_frame.as_ref().expect("rendered").image;
+            write_png(Path::new(path), img)?;
+            out["path"] = json!(path);
+        }
+        Ok(out)
+    }
+}
+
+fn frame_json(meta: &FrameMeta, hash: u64, w: u32, h: u32) -> Value {
+    json!({"width": w, "height": h, "image_hash": format!("{hash:016x}"), "meta": meta})
+}
+
+/// Encode an image as PNG at `path`.
+pub fn write_png(path: &Path, img: &igv_scene::Image) -> Result<(), CommandError> {
+    let io = |e: &dyn std::fmt::Display| CommandError::new("io_error", format!("cannot write {}: {e}", path.display()));
+    let file = std::fs::File::create(path).map_err(|e| io(&e))?;
+    png_fast(std::io::BufWriter::new(file), img).map_err(|e| io(&e))
+}
+
+/// PNG with fast compression: screenshots are large and written often; size matters less than latency.
+fn png_fast<W: std::io::Write>(w: W, img: &igv_scene::Image) -> image::ImageResult<()> {
+    use image::ImageEncoder;
+    image::codecs::png::PngEncoder::new_with_quality(
+        w,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    )
+    .write_image(&img.rgba8, img.width, img.height, image::ExtendedColorType::Rgba8)
+}
+
+/// Encode an image as PNG bytes in memory.
+pub fn encode_png(img: &igv_scene::Image) -> Result<Vec<u8>, CommandError> {
+    let mut buf = Vec::new();
+    png_fast(&mut buf, img).map_err(|e| CommandError::new("encode_error", e.to_string()))?;
+    Ok(buf)
+}
+
+fn str_param<'a>(p: &'a Value, k: &str) -> Result<&'a str, CommandError> {
+    p.get(k)
+        .and_then(Value::as_str)
+        .ok_or_else(|| CommandError::params(format!("{k} is required and must be a string")))
+}
+
+fn num(p: &Value, k: &str, default: f64) -> f64 {
+    p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(default)
+}
+
+fn vec3_param(p: &Value, k: &str) -> Result<Option<[f64; 3]>, CommandError> {
+    let Some(v) = p.get(k) else { return Ok(None) };
+    let a =
+        v.as_array().filter(|a| a.len() == 3).ok_or_else(|| CommandError::params(format!("{k} must be [x, y, z]")))?;
+    let mut out = [0.0; 3];
+    for (i, x) in a.iter().enumerate() {
+        out[i] = x
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| CommandError::params(format!("{k} must be finite numbers")))?;
+    }
+    Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use igv_scene::{FormatInfo, Image, LoadError, MeshData, RenderError};
+
+    struct CubeLoader;
+    impl Loader for CubeLoader {
+        fn load(&self, path: &Path) -> Result<Scene, LoadError> {
+            if path.to_str() == Some("missing") {
+                return Err(LoadError::NotFound("missing".into()));
+            }
+            let mut s = Scene::new("tri");
+            s.add_mesh(
+                MeshData {
+                    name: "tri".into(),
+                    positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+                    indices: vec![0, 1, 2],
+                    ..Default::default()
+                },
+                None,
+            );
+            Ok(s)
+        }
+        fn formats(&self) -> Vec<FormatInfo> {
+            vec![]
+        }
+    }
+
+    struct Flat;
+    impl RenderBackend for Flat {
+        fn name(&self) -> &str {
+            "flat"
+        }
+        fn render(&mut self, _s: &Scene, _c: &Camera, o: &RenderOptions) -> Result<RenderOutput, RenderError> {
+            Ok(RenderOutput {
+                image: Image::new(o.width, o.height),
+                meta: FrameMeta { backend: "flat".into(), samples: 1, ..Default::default() },
+            })
+        }
+    }
+
+    fn session() -> Session {
+        let mut s = Session::new(Arc::new(CubeLoader));
+        s.add_backend("wgpu", Box::new(Flat));
+        s.mark_unavailable("rtx", "no RTX GPU in test");
+        s
+    }
+
+    #[test]
+    fn open_render_pick() {
+        let mut s = session();
+        let stats = s.execute("open", json!({"path": "x.stl"})).unwrap();
+        assert_eq!(stats["triangles"], 1);
+        assert!(stats["metadata"].is_object() && stats["provenance"].is_array());
+        s.scene.metadata.insert("import_cad_loss".into(), "x".repeat(5000));
+        let st = s.execute("stats", json!({})).unwrap();
+        assert_eq!(st["metadata"]["import_cad_loss"].as_str().unwrap().len(), 2003);
+        let r = s.execute("render", json!({"width": 8, "height": 4})).unwrap();
+        assert_eq!(r["width"], 8);
+        assert_eq!(s.options.width, 1280, "render size override is temporary");
+        s.execute("set_camera", json!({"eye": [0, 0, 5], "target": [0, 0, 0], "up": [0, 1, 0]})).unwrap();
+        let hit = s.execute("pick", json!({"u": 0.5, "v": 0.5})).unwrap();
+        assert_eq!(hit["hit"], true);
+        assert!((hit["distance"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn errors_are_structured() {
+        let mut s = session();
+        assert_eq!(s.execute("nope", json!({})).unwrap_err().code, "unknown_command");
+        assert_eq!(s.execute("open", json!({"path": "missing"})).unwrap_err().code, "not_found");
+        s.options.raytracing = true;
+        let e = s.execute("render", json!({})).unwrap_err();
+        assert_eq!(e.code, "backend_unavailable");
+        assert!(e.message.contains("no RTX GPU"));
+        assert_eq!(s.execute("set_options", json!({"options": {"bogus": 1}})).unwrap_err().code, "invalid_params");
+    }
+
+    #[test]
+    fn failed_reload_keeps_state() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        s.files.push(PathBuf::from("missing"));
+        let before = s.scene.revision;
+        assert_eq!(s.execute("reload", json!({})).unwrap_err().code, "not_found");
+        assert_eq!(s.files.len(), 2);
+        assert_eq!(s.scene.revision, before);
+    }
+
+    #[test]
+    fn toggle_flips_booleans_only() {
+        let mut s = session();
+        assert_eq!(s.execute("toggle", json!({"option": "edges"})).unwrap()["value"], true);
+        assert!(s.options.edges);
+        assert_eq!(s.execute("toggle", json!({"option": "width"})).unwrap_err().code, "invalid_params");
+        assert_eq!(s.execute("toggle", json!({"option": "nope"})).unwrap_err().code, "invalid_params");
+    }
+
+    #[test]
+    fn lazy_backends() {
+        let mut s = Session::new(Arc::new(CubeLoader));
+        s.add_backend_factory("wgpu", Box::new(|| Ok(Box::new(Flat) as Box<dyn RenderBackend>)));
+        s.add_backend_factory("rtx", Box::new(|| Err(igv_scene::RenderError::Unavailable("no RT cores".into()))));
+        assert_eq!(s.backend_names(), vec!["rtx".to_string(), "wgpu".to_string()]);
+        s.execute("render", json!({"width": 2, "height": 2})).unwrap();
+        let e = s.execute("render", json!({"backend": "rtx"})).unwrap_err();
+        assert!(e.message.contains("no RT cores"), "{}", e.message);
+    }
+
+    #[test]
+    fn history_replays() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        s.execute("orbit", json!({"yaw": 30})).unwrap();
+        let cam = s.camera;
+        let h = s.execute("history", json!({})).unwrap();
+        let mut s2 = session();
+        s2.execute("replay", h).unwrap();
+        assert_eq!(s2.camera, cam);
+    }
+
+    #[test]
+    fn tokenizer_quotes_comments_escapes() {
+        use crate::script::tokenize;
+        let t = |s: &str| tokenize(s).unwrap();
+        assert_eq!(t("set a.b +Z"), ["set", "a.b", "+Z"]);
+        assert_eq!(t("  set   x   \"a b\"  "), ["set", "x", "a b"]);
+        assert_eq!(t("set x 'a \"b\" c'"), ["set", "x", "a \"b\" c"]);
+        assert_eq!(t("set x `a b`"), ["set", "x", "a b"]);
+        assert_eq!(t("print_scene_info # trailing"), ["print_scene_info"]);
+        assert_eq!(t("# only a comment"), Vec::<String>::new());
+        assert_eq!(t("set x a\\ b\\#c"), ["set", "x", "a b#c"]);
+        assert_eq!(t("set x \"a # b\""), ["set", "x", "a # b"]);
+        assert_eq!(t("set x C:\\\\dir\\\\f.png"), ["set", "x", "C:\\dir\\f.png"]);
+        assert_eq!(t("set x \"\""), ["set", "x", ""]);
+        assert!(tokenize("set x \"abc").is_err());
+        assert!(tokenize("set x abc\\").is_err());
+    }
+
+    #[test]
+    fn script_runs_and_reports_line_numbers() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        let script = "# comment\n\nset render.grid.enable true\ntoggle render.show_edges # c\nroll_camera 15\nset_camera top\n\
+                      azimuth_camera 10\nreset render.grid.enable\nprint scene.up_direction\nset render.background.color 1,1,1\nexit\ntoggle ui.axis\n";
+        let r = s.run_script(script).unwrap();
+        assert_eq!(r["exit"], true);
+        assert!(!s.options.grid, "reset restored the default");
+        assert!(s.options.edges);
+        assert!(!s.options.axes, "commands after exit do not run");
+        assert_eq!(r["output"][0], "scene.up_direction: \"+y\"");
+        assert!((s.options.background[0] - 1.0).abs() < 1e-6);
+        assert_eq!(r["results"][0]["line"], 3);
+    }
+
+    #[test]
+    fn script_errors_are_structured_with_line_numbers() {
+        let mut s = session();
+        let e = s.run_script("toggle ui.axis\n\nfrobnicate 1\n").unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.as_str()), ("unknown_command", "line 3: unknown command 'frobnicate'"));
+        assert!(!s.options.axes, "nothing runs when a later line is unknown");
+        let e = s.run_script("print a.b\nset x \"oops\n").unwrap_err();
+        assert_eq!(e.code, "script_syntax");
+        assert!(e.message.starts_with("line 2:"), "{}", e.message);
+        let e = s.run_script("roll_camera\n").unwrap_err();
+        assert!(e.message.starts_with("line 1:"), "{}", e.message);
+        let e = s.run_script("# x\nprint no.such.option\n").unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.starts_with("line 2:")), ("invalid_params", true));
+        let e = s.run_script("open missing_file_is_not_a_command_here\n").unwrap_err();
+        assert_eq!(e.code, "unknown_command");
+    }
+
+    #[test]
+    fn reset_and_print_options() {
+        let mut s = session();
+        s.execute("set", json!({"option": "render.line_width", "value": "3.5"})).unwrap();
+        assert_eq!(s.options.line_width, 3.5);
+        let p = s.execute("print", json!({"option": "render.line_width"})).unwrap();
+        assert_eq!(p["value"], 3.5);
+        assert_eq!(p["key"], "line_width");
+        let r = s.execute("reset", json!({"option": "render.line_width"})).unwrap();
+        assert_eq!(r["value"], 1.0);
+        // native key, optional option, enum-ish
+        s.execute("set", json!({"option": "opacity", "value": "0.5"})).unwrap();
+        assert_eq!(s.options.opacity, Some(0.5));
+        s.execute("reset", json!({"option": "opacity"})).unwrap();
+        assert_eq!(s.options.opacity, None);
+        s.execute("set", json!({"option": "scene.up_direction", "value": "+Z"})).unwrap();
+        assert_eq!(s.options.up, igv_scene::UpAxis::PosZ);
+        s.execute("reset", json!({"option": "up"})).unwrap();
+        assert_eq!(s.options.up, igv_scene::UpAxis::PosY);
+        s.execute("set", json!({"option": "render.effect.tone_mapping", "value": "false"})).unwrap();
+        assert_eq!(s.options.tone_mapping, igv_scene::ToneMapping::None);
+        assert_eq!(s.execute("reset", json!({"option": "bogus"})).unwrap_err().code, "invalid_params");
+        assert_eq!(s.execute("print", json!({"option": "bogus"})).unwrap_err().code, "invalid_params");
+        assert_eq!(s.execute("set", json!({"option": "grid", "value": "maybe"})).unwrap_err().code, "invalid_params");
+        let c = s.execute("print_config_info", json!({})).unwrap();
+        assert!(c["config_file"].is_null());
+        assert!(c["changed"].as_array().unwrap().iter().any(|k| k == "tone_mapping"));
+    }
+
+    #[test]
+    fn camera_helpers() {
+        let mut s = session();
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        s.execute("camera_view", json!({"view": "top"})).unwrap();
+        assert!(s.camera.eye()[1] > 0.0 && s.camera.eye()[0].abs() < 1e-6);
+        s.execute("camera_view", json!({"view": "front"})).unwrap();
+        assert!(s.camera.eye()[2] > 0.0);
+        assert_eq!(s.execute("camera_view", json!({"view": "up"})).unwrap_err().code, "invalid_params");
+        let up0 = s.camera.up();
+        s.execute("roll", json!({"angle": 90})).unwrap();
+        assert!(s.camera.up().dot(up0).abs() < 1e-9);
+        s.execute("cycle_anti_aliasing", json!({})).unwrap();
+        assert_eq!(s.options.anti_aliasing, igv_scene::AntiAliasing::Ssaa);
+        s.execute("decrease_opacity", json!({})).unwrap();
+        assert!((s.options.opacity.unwrap() - 0.95).abs() < 1e-6);
+    }
+
+    #[test]
+    fn specs_are_unique_and_dispatchable() {
+        let mut names: Vec<_> = specs().iter().map(|s| s.name).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n);
+        let mut s = session();
+        for spec in specs() {
+            if let Err(e) = s.execute(spec.name, json!({})) {
+                assert_ne!(e.code, "unknown_command", "{} not dispatched", spec.name);
+            }
+        }
+    }
+}

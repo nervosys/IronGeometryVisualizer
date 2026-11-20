@@ -1,0 +1,564 @@
+//! `igv`: a fast, lightweight, agent-first 3D file viewer.
+//!
+//! Option names follow F3D where one exists, so `igv model.glb --output out.png -e --up=+z` works like F3D.
+//! Everything goes through the typed command layer (`igv-command`), the same one agents use via `igv --mcp`.
+
+use clap::Parser;
+use igv_command::{CommandError, Session};
+use igv_scene::RenderBackend;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+mod config;
+mod output;
+mod pipe;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "igv",
+    version,
+    about = "IronGeometryVisualizer: fast, agent-first 3D file viewer (F3D-compatible options)"
+)]
+struct Cli {
+    /// Files to open. Formats: anything IronGeometryConverter reads (see --list-formats).
+    files: Vec<PathBuf>,
+
+    // ---- application ----
+    /// Render offscreen to this PNG and exit (F3D --output). `-` writes the PNG to stdout; `{model}`, `{n}`, `{date}`
+    /// ... are filename template variables.
+    #[arg(long, short = 'o')]
+    output: Option<PathBuf>,
+    /// Image size WIDTH,HEIGHT or WIDTHxHEIGHT (F3D --resolution; default 1280,720).
+    #[arg(long)]
+    resolution: Option<String>,
+    /// Configuration file or directory, or a name searched in the config directories; `f3d` reads F3D's own
+    /// (F3D --config).
+    #[arg(long)]
+    config: Option<String>,
+    /// Ignore all configuration files, the built-in per-format defaults included (F3D --no-config).
+    #[arg(long = "no-config")]
+    no_config: bool,
+    /// Format of a model read from stdin (`-`): a format name or extension (F3D --force-reader).
+    #[arg(long = "force-reader")]
+    force_reader: Option<String>,
+    /// Filename template for interactive screenshots (F3D --screenshot-filename; default `{app}/{model}_{n}.png`
+    /// under the pictures directory).
+    #[arg(long = "screenshot-filename")]
+    screenshot_filename: Option<String>,
+    /// Run an MCP / JSON-RPC server on stdin/stdout for agents.
+    #[arg(long)]
+    mcp: bool,
+    /// Print capabilities (formats, backends, commands) as JSON and exit.
+    #[arg(long)]
+    describe: bool,
+    /// List readable formats and exit (F3D --list-readers).
+    #[arg(long = "list-formats", alias = "list-readers")]
+    list_formats: bool,
+    /// Execute a JSON file of commands ([{"name": .., "params": {..}}, ..]) after loading.
+    #[arg(long)]
+    script: Option<PathBuf>,
+    /// Execute an F3D command script (one command per line, `#` comments) after loading (F3D --command-script).
+    #[arg(long = "command-script")]
+    command_script: Option<PathBuf>,
+    /// Set a libf3d option, `name=value`; repeatable (F3D -D/--define). Also accepts igv option keys.
+    #[arg(short = 'D', long = "define")]
+    define: Vec<String>,
+    /// Reset a libf3d option to its default; repeatable (F3D -R/--reset).
+    #[arg(short = 'R', long = "reset")]
+    reset: Vec<String>,
+    /// Print command results as JSON on stdout.
+    #[arg(long)]
+    json: bool,
+    /// Force a backend: wgpu or rtx.
+    #[arg(long)]
+    backend: Option<String>,
+    /// Extra options as a JSON object, e.g. '{"exposure": 1.0}' (any RenderOptions field).
+    #[arg(long = "options-json")]
+    options_json: Option<String>,
+
+    // ---- general / window ----
+    /// Up direction: +x, -x, +y, -y, +z, -z (F3D --up).
+    #[arg(long)]
+    up: Option<String>,
+    /// Background colour R,G,B in [0,1] (F3D --background-color).
+    #[arg(long = "background-color")]
+    background_color: Option<String>,
+    /// Show the grid (F3D --grid).
+    #[arg(long, short = 'g')]
+    grid: bool,
+    /// Show axes (F3D --axis).
+    #[arg(long = "axis", short = 'x')]
+    axis: bool,
+    /// Show cell edges (F3D --edges).
+    #[arg(long, short = 'e')]
+    edges: bool,
+    /// Point size in pixels (F3D --point-size).
+    #[arg(long = "point-size")]
+    point_size: Option<f32>,
+    /// Point sprite type: none, sphere, gaussian, circle, stddev, bound or cross (F3D --point-sprites; bare flag =
+    /// sphere). F3D's `-o` short form is taken by --output here.
+    #[arg(long = "point-sprites", num_args = 0..=1, default_missing_value = "sphere", require_equals = true)]
+    point_sprites: Option<String>,
+    /// Point sprite size (F3D --point-sprites-size, default 10; x0.001 of the scene diagonal unless absolute).
+    #[arg(long = "point-sprites-size")]
+    point_sprites_size: Option<f32>,
+    /// Point sprite size is in world units (F3D --point-sprites-absolute-size).
+    #[arg(long = "point-sprites-absolute-size")]
+    point_sprites_absolute_size: bool,
+    /// Line width in pixels (F3D --line-width).
+    #[arg(long = "line-width")]
+    line_width: Option<f32>,
+
+    // ---- material ----
+    /// Solid colour R,G,B overriding materials (F3D --color).
+    #[arg(long)]
+    color: Option<String>,
+    /// Metallic override (F3D --metallic).
+    #[arg(long)]
+    metallic: Option<f32>,
+    /// Roughness override (F3D --roughness).
+    #[arg(long)]
+    roughness: Option<f32>,
+    /// Opacity (F3D --opacity).
+    #[arg(long)]
+    opacity: Option<f32>,
+
+    // ---- lighting / post ----
+    /// HDRI environment (equirectangular .hdr/.exr) (F3D --hdri-file).
+    #[arg(long = "hdri-file")]
+    hdri_file: Option<String>,
+    /// Draw the HDRI as background (F3D --hdri-skybox).
+    #[arg(long = "hdri-skybox")]
+    hdri_skybox: bool,
+    /// Ambient occlusion (F3D --ambient-occlusion).
+    #[arg(long = "ambient-occlusion", short = 'q')]
+    ambient_occlusion: bool,
+    /// Shadows from the key light (igv extension; F3D has no equivalent).
+    #[arg(long)]
+    shadows: bool,
+    /// Tone mapping (F3D -t/--tone-mapping). Bare flag = aces; or give none, aces, khronos.
+    #[arg(long = "tone-mapping", short = 't', num_args = 0..=1, default_missing_value = "aces")]
+    tone_mapping: Option<String>,
+    /// Anti-aliasing (F3D -a/--anti-aliasing). Bare flag = fxaa; or none, fxaa, ssaa.
+    #[arg(long = "anti-aliasing", short = 'a', num_args = 0..=1, default_missing_value = "fxaa")]
+    anti_aliasing: Option<String>,
+
+    // ---- scientific ----
+    /// Colour by a data array (F3D -s/--scalar-coloring); the first array unless --coloring-array is given.
+    #[arg(long = "scalar-coloring", short = 's')]
+    scalar_coloring: bool,
+    /// Array to colour by (F3D --coloring-array). Implies --scalar-coloring.
+    #[arg(long = "coloring-array")]
+    coloring_array: Option<String>,
+    /// Component index (F3D -y/--coloring-component); -1 = magnitude.
+    #[arg(long = "coloring-component", short = 'y', allow_negative_numbers = true)]
+    coloring_component: Option<i32>,
+    /// Scalar range MIN,MAX (F3D --coloring-range).
+    #[arg(long = "coloring-range")]
+    coloring_range: Option<String>,
+    /// Colour map: a name (f3d [default], cividis, cubehelix, gist_earth, hot, inferno, magma, plasma, seismic,
+    /// viridis, turbo, coolwarm) or custom stops `val,color,val,color,...` / `val,r,g,b,...` (F3D --colormap).
+    #[arg(long)]
+    colormap: Option<String>,
+    /// Colour map image: a path, file name or stem searched in the current dir, the user config dir
+    /// (%APPDATA%\f3d\colormaps or ~/.config/f3d/colormaps) and F3D's install dir (F3D --colormap-file).
+    #[arg(long = "colormap-file")]
+    colormap_file: Option<String>,
+    /// GLSL defining `vec4 pixel(vec2 uv)` (uniforms `source`, `resolution`, `time`), run last in the post
+    /// pipeline of the wgpu backend (F3D --final-shader). Use @file to read the code from a file.
+    #[arg(long = "final-shader")]
+    final_shader: Option<String>,
+    /// Show the scalar bar (F3D -b/--coloring-scalar-bar).
+    #[arg(long = "coloring-scalar-bar", short = 'b')]
+    bar: bool,
+
+    // ---- camera ----
+    /// Camera position X,Y,Z (F3D --camera-position).
+    #[arg(long = "camera-position")]
+    camera_position: Option<String>,
+    /// Camera view direction X,Y,Z, looking at the model centre (F3D --camera-direction).
+    #[arg(long = "camera-direction", allow_hyphen_values = true)]
+    camera_direction: Option<String>,
+    /// Camera focal point X,Y,Z (F3D --camera-focal-point).
+    #[arg(long = "camera-focal-point")]
+    camera_focal_point: Option<String>,
+    /// Camera view up X,Y,Z (F3D --camera-view-up).
+    #[arg(long = "camera-view-up")]
+    camera_view_up: Option<String>,
+    /// Vertical view angle in degrees (F3D --camera-view-angle).
+    #[arg(long = "camera-view-angle")]
+    camera_view_angle: Option<f64>,
+    /// Orthographic projection (F3D --camera-orthographic).
+    #[arg(long = "camera-orthographic")]
+    camera_orthographic: bool,
+    /// Azimuth (yaw) applied after other camera options, degrees (F3D --camera-azimuth-angle).
+    #[arg(long = "camera-azimuth-angle")]
+    camera_azimuth_angle: Option<f64>,
+    /// Elevation (pitch) applied after other camera options, degrees (F3D --camera-elevation-angle).
+    #[arg(long = "camera-elevation-angle")]
+    camera_elevation_angle: Option<f64>,
+
+    // ---- ray tracing ----
+    /// Use the RTX path tracer (F3D --raytracing).
+    #[arg(long, short = 'r')]
+    raytracing: bool,
+    /// Samples per pixel (F3D --raytracing-samples).
+    #[arg(long = "raytracing-samples")]
+    raytracing_samples: Option<u32>,
+    /// Denoise (F3D --raytracing-denoise).
+    #[arg(long = "raytracing-denoise", short = 'd')]
+    raytracing_denoise: bool,
+
+    // ---- testing ----
+    /// Deterministic rendering (fixed seeds, no temporal effects).
+    #[arg(long)]
+    deterministic: bool,
+}
+
+fn parse_list(s: &str, n: usize, what: &str) -> Result<Vec<f64>, CommandError> {
+    let v: Result<Vec<f64>, _> = s.split([',', 'x', ' ']).filter(|t| !t.is_empty()).map(str::parse::<f64>).collect();
+    match v {
+        Ok(v) if v.len() == n && v.iter().all(|x| x.is_finite()) => Ok(v),
+        _ => Err(CommandError::new("invalid_params", format!("{what} expects {n} comma-separated numbers, got '{s}'"))),
+    }
+}
+
+/// F3D colour arguments are sRGB; RenderOptions colours are linear.
+fn srgb_to_linear(c: f64) -> f64 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Translate F3D-style flags into one `set_options` patch.
+fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
+    let mut o = serde_json::Map::new();
+    let res = parse_list(cli.resolution.as_deref().unwrap_or("1280,720"), 2, "--resolution")?;
+    o.insert("width".into(), json!(res[0] as u32));
+    o.insert("height".into(), json!(res[1] as u32));
+    if let Some(up) = &cli.up {
+        let parsed = igv_scene::UpAxis::parse(up)
+            .ok_or_else(|| CommandError::new("invalid_params", format!("--up: unknown axis '{up}'")))?;
+        o.insert("up".into(), serde_json::to_value(parsed).expect("serialisable"));
+    }
+    if let Some(c) = &cli.background_color {
+        let v = parse_list(c, 3, "--background-color")?;
+        o.insert("background".into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2]), 1.0]));
+    }
+    for (flag, key) in [
+        (cli.grid, "grid"),
+        (cli.axis, "axes"),
+        (cli.edges, "edges"),
+        (cli.hdri_skybox, "hdri_skybox"),
+        (cli.ambient_occlusion, "ambient_occlusion"),
+        (cli.shadows, "shadows"),
+        (cli.point_sprites_absolute_size, "point_sprites_absolute_size"),
+        (cli.bar, "scalar_bar"),
+        (cli.raytracing, "raytracing"),
+        (cli.raytracing_denoise, "raytracing_denoise"),
+        (cli.deterministic, "deterministic"),
+    ] {
+        if flag {
+            o.insert(key.into(), json!(true));
+        }
+    }
+    if let Some(v) = cli.point_size {
+        o.insert("point_size".into(), json!(v));
+    }
+    if let Some(t) = &cli.point_sprites {
+        let parsed = igv_scene::PointSprites::parse(t).ok_or_else(|| {
+            CommandError::new(
+                "invalid_params",
+                format!("--point-sprites: unknown type '{t}' (none, sphere, gaussian, circle, stddev, bound, cross)"),
+            )
+        })?;
+        o.insert("point_sprites".into(), json!(parsed.name()));
+    }
+    if let Some(v) = cli.point_sprites_size {
+        o.insert("point_sprites_size".into(), json!(v));
+    }
+    if let Some(v) = cli.line_width {
+        o.insert("line_width".into(), json!(v));
+    }
+    if let Some(c) = &cli.color {
+        let v = parse_list(c, 3, "--color")?;
+        o.insert("override_color".into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2])]));
+    }
+    if let Some(v) = cli.metallic {
+        o.insert("override_metallic".into(), json!(v));
+    }
+    if let Some(v) = cli.roughness {
+        o.insert("override_roughness".into(), json!(v));
+    }
+    if let Some(v) = cli.opacity {
+        o.insert("opacity".into(), json!(v));
+    }
+    if let Some(v) = &cli.hdri_file {
+        o.insert("hdri_file".into(), json!(v));
+    }
+    if let Some(v) = &cli.tone_mapping {
+        o.insert("tone_mapping".into(), json!(v.to_ascii_lowercase()));
+    }
+    if let Some(v) = &cli.anti_aliasing {
+        o.insert("anti_aliasing".into(), json!(v.to_ascii_lowercase()));
+    }
+    if let Some(a) = &cli.coloring_array {
+        o.insert("scalar_coloring".into(), json!(a));
+    } else if cli.scalar_coloring {
+        o.insert("scalar_coloring".into(), json!(""));
+    }
+    if let Some(v) = cli.coloring_component {
+        if v >= 0 {
+            o.insert("scalar_component".into(), json!(v));
+        }
+    }
+    if let Some(r) = &cli.coloring_range {
+        o.insert("scalar_range".into(), json!(parse_list(r, 2, "--coloring-range")?));
+    }
+    if let Some(v) = &cli.colormap {
+        o.insert("colormap".into(), json!(v));
+    }
+    if let Some(v) = &cli.colormap_file {
+        // Takes precedence over --colormap, as in F3D.
+        o.insert("colormap".into(), json!(format!("file:{v}")));
+    }
+    if let Some(v) = &cli.final_shader {
+        let code = match v.strip_prefix('@') {
+            Some(path) => std::fs::read_to_string(path)
+                .map_err(|e| CommandError::new("invalid_params", format!("--final-shader {path}: {e}")))?,
+            None => v.clone(),
+        };
+        o.insert("final_shader".into(), json!(code));
+    }
+    if let Some(v) = cli.raytracing_samples {
+        o.insert("raytracing_samples".into(), json!(v.max(1)));
+    }
+    if let Some(extra) = &cli.options_json {
+        let v: Value = serde_json::from_str(extra)
+            .map_err(|e| CommandError::new("invalid_params", format!("--options-json: {e}")))?;
+        let m = v.as_object().ok_or_else(|| CommandError::new("invalid_params", "--options-json must be an object"))?;
+        o.extend(m.clone());
+    }
+    Ok(Value::Object(o))
+}
+
+fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
+    let mut c = serde_json::Map::new();
+    if let Some(s) = &cli.camera_position {
+        c.insert("eye".into(), json!(parse_list(s, 3, "--camera-position")?));
+    }
+    if let Some(s) = &cli.camera_focal_point {
+        c.insert("target".into(), json!(parse_list(s, 3, "--camera-focal-point")?));
+    }
+    if let Some(s) = &cli.camera_view_up {
+        c.insert("up".into(), json!(parse_list(s, 3, "--camera-view-up")?));
+    }
+    if let Some(a) = cli.camera_view_angle {
+        c.insert("fov_y_deg".into(), json!(a));
+    }
+    if cli.camera_orthographic {
+        c.insert("orthographic".into(), json!(true));
+    }
+    Ok((!c.is_empty()).then_some(Value::Object(c)))
+}
+
+fn build_session(cli: &Cli) -> Session {
+    let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
+    let headless = cli.output.is_some() || cli.mcp || cfg!(not(feature = "window"));
+    if headless {
+        // GPU start-up runs on a thread while files load; the backend is joined on first use.
+        let wgpu_thread = std::thread::spawn(igv_render_wgpu::WgpuRenderer::new_headless);
+        session.add_backend_factory(
+            "wgpu",
+            Box::new(move || match wgpu_thread.join() {
+                Ok(r) => r.map(|b| Box::new(b) as Box<dyn RenderBackend>),
+                Err(_) => Err(igv_scene::RenderError::Gpu("wgpu initialisation panicked".into())),
+            }),
+        );
+    }
+    // In window mode igv-app registers a "wgpu" backend that shares the window's device.
+    #[cfg(feature = "rtx")]
+    session.add_backend_factory(
+        "rtx",
+        Box::new(|| igv_render_rtx::RtxRenderer::new().map(|b| Box::new(b) as Box<dyn RenderBackend>)),
+    );
+    #[cfg(not(feature = "rtx"))]
+    session.mark_unavailable("rtx", "this binary was built without the rtx feature");
+    session
+}
+
+/// Stage timings on stderr when IGV_TIMING is set.
+fn mark(stage: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let t0 = START.get_or_init(std::time::Instant::now);
+    if std::env::var_os("IGV_TIMING").is_some() {
+        eprintln!("igv timing: {stage} at {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
+    }
+}
+
+fn emit(cli: &Cli, name: &str, v: &Value) {
+    if cli.json {
+        println!("{}", json!({"command": name, "result": v}));
+    }
+}
+
+fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
+    mark("start");
+    let mut session = build_session(cli);
+
+    if cli.describe || cli.list_formats {
+        let d = session.execute("describe", json!({}))?;
+        let out = if cli.list_formats { d["formats"].clone() } else { d };
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        return Ok(());
+    }
+
+    // Configuration files first, so every command-line option overrides them.
+    config::run_sets(&mut session, &cfg.pre);
+    let patch = options_patch(cli)?;
+    let r = session.execute("set_options", json!({"options": patch}))?;
+    log::debug!("options: {r}");
+    // -R then -D, through the same option path as the `reset` / `set` commands.
+    for name in &cli.reset {
+        session.execute("reset", json!({"option": name}))?;
+    }
+    for def in &cli.define {
+        let (name, value) = def.split_once('=').ok_or_else(|| {
+            CommandError::new("invalid_params", format!("-D/--define expects name=value, got '{def}'"))
+        })?;
+        session.execute("set", json!({"option": name.trim(), "value": value}))?;
+    }
+    // Imperative (`!`) config options win over the command line.
+    config::run_sets(&mut session, &cfg.post);
+
+    for (i, f) in cli.files.iter().enumerate() {
+        let path = f.to_string_lossy().to_string();
+        let r = session.execute("open", json!({"path": path, "append": i > 0}))?;
+        emit(cli, "open", &r);
+    }
+    mark("files loaded");
+    // A source that declares its up axis (e.g. Z-up CAD) sets the default unless --up was given.
+    if cli.up.is_none() {
+        if let Some(up) = session.scene.metadata.get("up").and_then(|u| igv_scene::UpAxis::parse(u)) {
+            session.execute("set_options", json!({"options": {"up": up}}))?;
+        }
+    }
+    // Gaussian-splat scenes: F3D's splat preset (black background, -Y up for 3DGS captures), unless overridden.
+    if !session.scene.splats.is_empty() {
+        let mut preset = serde_json::Map::new();
+        if cli.up.is_none() {
+            preset.insert("up".into(), json!("-y"));
+        }
+        if cli.background_color.is_none() {
+            preset.insert("background".into(), json!([0.0, 0.0, 0.0, 1.0]));
+        }
+        if !preset.is_empty() {
+            session.execute("set_options", json!({"options": preset}))?;
+        }
+    }
+    if let Some(d) = &cli.camera_direction {
+        let v = parse_list(d, 3, "--camera-direction")?;
+        let cam = igv_scene::Camera::looking_aspect(
+            &session.scene.bounds(),
+            glam::DVec3::new(v[0], v[1], v[2]),
+            glam::DVec3::from(session.options.up.vector()),
+            f64::from(session.options.width.max(1)) / f64::from(session.options.height.max(1)),
+        );
+        session.execute("set_camera", json!({"eye": cam.eye, "target": cam.target, "up": cam.up}))?;
+    }
+    if let Some(c) = camera_patch(cli)? {
+        session.execute("set_camera", c)?;
+    }
+    if cli.camera_azimuth_angle.is_some() || cli.camera_elevation_angle.is_some() {
+        session.execute(
+            "orbit",
+            json!({"yaw": cli.camera_azimuth_angle.unwrap_or(0.0), "pitch": cli.camera_elevation_angle.unwrap_or(0.0)}),
+        )?;
+    }
+    if let Some(script) = &cli.script {
+        let text = std::fs::read_to_string(script)
+            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", script.display())))?;
+        let cmds: Value = serde_json::from_str(&text)
+            .map_err(|e| CommandError::new("invalid_params", format!("{}: {e}", script.display())))?;
+        let r = session.execute("replay", json!({"commands": cmds}))?;
+        emit(cli, "replay", &r);
+    }
+
+    // Window mode (no -o / --mcp): the wgpu backend only exists once the window is up, so the script is deferred.
+    let window_mode = cfg!(feature = "window") && !cli.mcp && cli.output.is_none();
+    if let Some(script) = cli.command_script.as_ref().filter(|_| !window_mode) {
+        let text = std::fs::read_to_string(script)
+            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", script.display())))?;
+        let r = session
+            .run_script(&text)
+            .map_err(|e| CommandError::new(e.code, format!("{}: {}", script.display(), e.message)))?;
+        emit(cli, "command_script", &r);
+        if !cli.json {
+            // stdout carries the MCP protocol in --mcp mode, so printed values go to stderr there.
+            for line in r["output"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if cli.mcp {
+                    eprintln!("{line}");
+                } else {
+                    println!("{line}");
+                }
+            }
+        }
+        if r["exit"] == true {
+            return Ok(());
+        }
+    }
+
+    if cli.mcp {
+        return igv_agent::serve_stdio(&mut session).map_err(|e| CommandError::new("io_error", e.to_string()));
+    }
+
+    if cli.output.is_some() {
+        return output::write_output(&mut session, cli);
+    }
+
+    #[cfg(feature = "window")]
+    {
+        let mut deferred = None;
+        if let Some(script) = &cli.command_script {
+            let text = std::fs::read_to_string(script)
+                .map_err(|e| CommandError::new("io_error", format!("{}: {e}", script.display())))?;
+            deferred = Some(igv_app::DeferredScript { name: script.display().to_string(), text });
+        }
+        igv_app::configure(igv_app::AppConfig {
+            screenshot_template: cli.screenshot_filename.clone(),
+            bindings: cfg.bindings.clone(),
+        });
+        igv_app::run(session, deferred).map_err(|e| CommandError::new("window_error", e))
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        Err(CommandError::new("no_window", "built without the window feature; use --output or --mcp"))
+    }
+}
+
+fn main() -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        .target(env_logger::Target::Stderr)
+        .init();
+    let mut cli = Cli::parse();
+    // Stdin model (`-`) and configuration files; the guard removes the spooled stdin file at exit.
+    let (cfg, _stdin_guard) = match pipe::prepare(&mut cli) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("igv: error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(&cli, &cfg) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if cli.json {
+                println!("{}", json!({"error": e}));
+            } else {
+                eprintln!("igv: error: {e}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

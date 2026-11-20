@@ -1,0 +1,659 @@
+//! `igv-load`: turns any file IronGeometryConverter can read into an [`igv_scene::Scene`].
+//!
+//! Geometry is stored relative to a per-mesh `f64` origin (the bounding-box centre) so large CAD/geo
+//! coordinates keep their precision. Coordinate axes are never rotated; the document's up axis is
+//! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
+
+mod material;
+mod mesh;
+mod splats;
+mod stl;
+mod weld;
+
+use glam::DMat4;
+use igv_scene::{FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, Scene};
+use iron_core::Vec3;
+use iron_core::{IronError, LengthUnit};
+use iron_formats::gltf::{EmbeddedImage, GltfImporter};
+use iron_formats::usdc::UsdBinaryImporter;
+use iron_formats::{Format, ImportContext, Registry};
+use iron_geom::brep::Curve;
+use iron_geom::{Brep, Document, GeometryRef, TessellationOptions};
+use std::collections::HashMap;
+use std::path::Path;
+
+const SURFACE_SAMPLES: usize = 24;
+const CURVE_SAMPLES: usize = 64;
+const KNOWN_EXTENSIONS: &[&str] = &[
+    "stl", "obj", "ply", "off", "gltf", "glb", "xyz", "pts", "asc", "pcd", "dxf", "step", "stp", "p21", "usda", "usd",
+    "usdc", "usdz", "igx", "splat", "spz", "3mf", "dae", "3ds", "fbx", "vtk", "vtp", "vtu", "igs", "iges", "sat",
+    "sab", "smt", "smb", "brep", "brp", "fcstd", "pvz", "3dm",
+];
+
+/// Loader backed by IronGeometryConverter's full format registry.
+pub struct ConverterLoader {
+    registry: Registry,
+}
+
+impl Default for ConverterLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConverterLoader {
+    pub fn new() -> Self {
+        Self { registry: Registry::with_builtins() }
+    }
+
+    fn load_inner(&self, path: &Path) -> Result<Scene, LoadError> {
+        let meta = std::fs::metadata(path).map_err(|e| map_io(&e, path))?;
+        if meta.is_dir() {
+            return Err(LoadError::Io(format!("{} is a directory", path.display())));
+        }
+        if let Some(scene) = load_binary_stl(path) {
+            return Ok(scene);
+        }
+        let detection = iron_formats::detect_path(path).map_err(|e| map_error(e, path))?;
+        if let Some(e) = native_cad_unavailable(detection.format) {
+            return Err(e);
+        }
+        let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+        let context = ImportContext::for_path(path);
+        // glTF/GLB images stored inside the file come back beside the document, still encoded.
+        let (doc, images) = match detection.format {
+            Format::Gltf | Format::Glb => GltfImporter { binary: detection.format == Format::Glb }
+                .read_with_images(&bytes, &context)
+                .map_err(|e| map_error(e, path))?,
+            // USDZ package members come back as `embedded:<i>` images, as glTF's do.
+            Format::UsdBinary => {
+                let (doc, images) =
+                    UsdBinaryImporter.read_with_images(&bytes, &context).map_err(|e| map_error(e, path))?;
+                (doc, images.into_iter().map(Some).collect())
+            }
+            format => (self.registry.read_as(format, &bytes, &context).map_err(|e| map_error(e, path))?, Vec::new()),
+        };
+        drop(bytes);
+        let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut scene = convert_document_with_images(doc, &base, path, &images);
+        if detection.format == Format::Dxf {
+            apply_dxf_default_material(&mut scene);
+        }
+        // These readers keep texture V as authored (bottom-up, as OBJ does; USD `st` too); textures are sampled top-down, as glTF's are.
+        if matches!(
+            detection.format,
+            Format::Obj | Format::Collada | Format::ThreeDs | Format::Fbx | Format::Usda | Format::UsdBinary
+        ) {
+            flip_uv_v(&mut scene);
+        }
+        // F3D draws USD double-sided whatever the stage's `doubleSided` says; a culled one-sided prim would vanish.
+        if matches!(detection.format, Format::Usda | Format::UsdBinary) {
+            for m in &mut scene.materials {
+                m.double_sided = true;
+            }
+        }
+        scene.provenance.insert(
+            0,
+            format!(
+                "loaded {} as {} (confidence {:?}: {})",
+                path.display(),
+                detection.format.name(),
+                detection.confidence,
+                detection.reason
+            ),
+        );
+        scene.metadata.insert("format".into(), detection.format.name().into());
+        scene.touch();
+        Ok(scene)
+    }
+}
+
+impl Loader for ConverterLoader {
+    fn load(&self, path: &Path) -> Result<Scene, LoadError> {
+        // The converter should return errors, but a viewer must survive a bug on hostile input.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.load_inner(path))) {
+            Ok(r) => r,
+            Err(p) => {
+                let msg = p
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".into());
+                Err(LoadError::Parse(format!("converter panicked while reading {}: {msg}", path.display())))
+            }
+        }
+    }
+
+    fn formats(&self) -> Vec<FormatInfo> {
+        let mut out = Vec::new();
+        for f in self.registry.readable() {
+            let mut extensions: Vec<String> = KNOWN_EXTENSIONS
+                .iter()
+                .filter(|e| Format::candidates_for_extension(e).contains(&f))
+                .map(|e| (*e).to_string())
+                .collect();
+            if extensions.is_empty() {
+                extensions.push(f.extension().to_string());
+            }
+            out.push(FormatInfo { name: f.name().to_string(), extensions, carries: f.carries().name().to_string() });
+        }
+        out
+    }
+}
+
+/// Stage timings on stderr when `IGV_TIMING` is set (relative to the first call in the process).
+pub(crate) fn tmark(stage: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let t0 = START.get_or_init(std::time::Instant::now);
+    if *ON.get_or_init(|| std::env::var_os("IGV_TIMING").is_some()) {
+        let (ws, peak) = working_set_mb();
+        eprintln!(
+            "igv timing: load {stage} at +{:.1} ms (ws {ws:.0} MB, peak {peak:.0} MB)",
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}
+
+/// Current and peak working set in MB (Windows only; used by the `IGV_TIMING` stage prints).
+#[cfg(windows)]
+pub(crate) fn working_set_mb() -> (f64, f64) {
+    #[repr(C)]
+    struct Pmc {
+        cb: u32,
+        page_faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        rest: [usize; 6],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Pmc, cb: u32) -> i32;
+        fn GetCurrentProcess() -> isize;
+    }
+    let mut c = Pmc { cb: std::mem::size_of::<Pmc>() as u32, page_faults: 0, peak_ws: 0, ws: 0, rest: [0; 6] };
+    // SAFETY: plain FFI with a correctly sized, initialised struct.
+    unsafe {
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) != 0 {
+            return (c.ws as f64 / 1048576.0, c.peak_ws as f64 / 1048576.0);
+        }
+    }
+    (0.0, 0.0)
+}
+#[cfg(not(windows))]
+pub(crate) fn working_set_mb() -> (f64, f64) {
+    (0.0, 0.0)
+}
+
+/// Binary STL without the converter's `f64` round trip (see [`stl`]). `None` means "use the converter".
+///
+/// The scene is assembled by running the normal document conversion on a one-triangle stand-in with the same
+/// frame, name and provenance the converter would produce, then swapping in the real mesh, so metadata and
+/// instances stay identical to the converter path.
+fn load_binary_stl(path: &Path) -> Option<Scene> {
+    use iron_core::{CoordinateFrame, Vec3};
+    use iron_geom::Mesh;
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("imported");
+    tmark("stl: begin");
+    let loaded = match stl::load_binary(path, name) {
+        Ok(Some(l)) => l,
+        Ok(None) => return None,
+        Err(e) => {
+            log::debug!("igv-load: STL fast path failed ({e}); using the converter");
+            return None;
+        }
+    };
+    let mut doc = Document::new(CoordinateFrame::UNITLESS_Z_UP);
+    let stub = Mesh::from_triangles(
+        vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        vec![0, 1, 2],
+    )
+    .with_name(name.to_string());
+    doc.add_mesh_node(stub, None).ok()?;
+    doc.metadata.insert("source_format".into(), "stl (no units, no names, no vertex sharing)".into());
+    doc.record(
+        "import_stl",
+        format!(
+            "{} loose triangles; stated normals ignored in favour of winding; welded to {} vertices, crease-angle normals ({} deg)",
+            loaded.triangles,
+            loaded.unique_vertices,
+            weld::CREASE_DEGREES
+        ),
+    );
+    let mut scene = convert_document(doc, path.parent().unwrap_or(Path::new("")), path);
+    if scene.meshes.len() != 1 {
+        return None;
+    }
+    scene.meshes[0] = loaded.mesh;
+    scene.provenance.insert(
+        0,
+        format!(
+            "loaded {} as {} (confidence Certain: file length matches the triangle count in its binary STL header)",
+            path.display(),
+            Format::StlBinary.name()
+        ),
+    );
+    scene.metadata.insert("format".into(), Format::StlBinary.name().into());
+    scene.touch();
+    tmark("stl: scene built");
+    Some(scene)
+}
+
+/// F3D reads DXF through assimp, whose DXF loader gives every face a flat grey material, not VTK's default white.
+/// Meshes without a material of their own get that grey (a linear albedo fitted against F3D 4.0 renders, see `vs_f3d`).
+fn apply_dxf_default_material(scene: &mut Scene) {
+    if !scene.materials.is_empty() {
+        return;
+    }
+    let g = 0.35_f32;
+    let m = igv_scene::PbrMaterial { name: "dxf default".into(), base_color: [g, g, g, 1.0], ..Default::default() };
+    scene.materials.push(m);
+    for i in &mut scene.instances {
+        i.material.get_or_insert(0);
+    }
+}
+
+/// Mirror every mesh's texture V (`v -> 1 - v`) for formats whose V axis points up.
+fn flip_uv_v(scene: &mut Scene) {
+    for m in &mut scene.meshes {
+        if let Some(uvs) = m.uvs.as_mut() {
+            for uv in uvs {
+                uv[1] = 1.0 - uv[1];
+            }
+        }
+    }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn map_io(e: &std::io::Error, path: &Path) -> LoadError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        LoadError::NotFound(path.display().to_string())
+    } else {
+        LoadError::Io(format!("{}: {e}", path.display()))
+    }
+}
+
+/// Native-CAD formats need the `native-cad` feature; without it the converter has no reader for them.
+fn native_cad_unavailable(format: Format) -> Option<LoadError> {
+    // IGES is read by the converter's built-in `iron_cad::iges` port in every build.
+    if format.is_native_cad() && format != Format::Iges && !cfg!(feature = "native-cad") {
+        Some(LoadError::UnsupportedFormat(format!(
+            "{} files need the `native-cad` feature; this igv build was compiled without it (rebuild with default features)",
+            format.name()
+        )))
+    } else {
+        None
+    }
+}
+
+fn map_error(e: IronError, path: &Path) -> LoadError {
+    match &e {
+        IronError::Io { source, .. } => map_io(source, path),
+        IronError::Unsupported { .. } | IronError::UnknownFormat { .. } => LoadError::UnsupportedFormat(e.to_string()),
+        _ => LoadError::Parse(e.to_string()),
+    }
+}
+
+fn unit_abbrev(u: LengthUnit) -> Option<&'static str> {
+    Some(match u {
+        LengthUnit::Kilometre => "km",
+        LengthUnit::Metre => "m",
+        LengthUnit::Centimetre => "cm",
+        LengthUnit::Millimetre => "mm",
+        LengthUnit::Micrometre => "um",
+        LengthUnit::Nanometre => "nm",
+        LengthUnit::Inch => "in",
+        LengthUnit::Foot => "ft",
+        LengthUnit::Yard => "yd",
+        LengthUnit::Mile => "mi",
+        LengthUnit::Mil => "mil",
+        LengthUnit::Unitless => return None,
+    })
+}
+
+fn axis_str(a: iron_core::Axis) -> &'static str {
+    use iron_core::Axis::*;
+    match a {
+        XPos => "+x",
+        XNeg => "-x",
+        YPos => "+y",
+        YNeg => "-y",
+        ZPos => "+z",
+        ZNeg => "-z",
+    }
+}
+
+/// Sample B-rep edge `e` between its own vertices, matching the tessellator's conventions: a circular
+/// edge runs counter-clockwise about the circle axis from start to end, and a full circle is an edge whose
+/// two vertices coincide.
+fn edge_polyline(b: &Brep<f64>, e: usize, angle: f64, chord: f64) -> Vec<Vec3<f64>> {
+    let edge = &b.edges[e];
+    let (Some(&vs), Some(&ve)) = (b.vertices.get(edge.start as usize), b.vertices.get(edge.end as usize)) else {
+        return Vec::new();
+    };
+    let p = |v: Vec3<f64>| [v.c[0], v.c[1], v.c[2]];
+    let (vs3, ve3) = (p(vs), p(ve));
+    let dist =
+        |a: [f64; 3], c: [f64; 3]| ((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2) + (a[2] - c[2]).powi(2)).sqrt();
+    match edge.curve.and_then(|c| b.curves.get(c as usize)) {
+        Some(Curve::Circle { centre, axis, radius, range }) if *radius > 0.0 => {
+            let (c, k) = (p(*centre), p(*axis));
+            let kl = (k[0] * k[0] + k[1] * k[1] + k[2] * k[2]).sqrt().max(1e-300);
+            let k = [k[0] / kl, k[1] / kl, k[2] / kl];
+            let r = *radius;
+            let d0 = [vs3[0] - c[0], vs3[1] - c[1], vs3[2] - c[2]];
+            let d1 = [ve3[0] - c[0], ve3[1] - c[1], ve3[2] - c[2]];
+            let cross = |a: [f64; 3], b: [f64; 3]| {
+                [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+            };
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            // In-plane basis anchored on the start vertex.
+            let e1 = {
+                let q = [d0[0] - k[0] * dot(d0, k), d0[1] - k[1] * dot(d0, k), d0[2] - k[2] * dot(d0, k)];
+                let l = dot(q, q).sqrt();
+                if l < 1e-300 {
+                    return vec![vs, ve];
+                }
+                [q[0] / l, q[1] / l, q[2] / l]
+            };
+            let e2 = cross(k, e1);
+            let tau = std::f64::consts::TAU;
+            let span = range.1 - range.0;
+            // The converter's own range wins whenever it is a real arc; a full 0..TAU range on an edge whose
+            // vertices differ is the old STEP reader placeholder, so the arc is rebuilt from the vertices.
+            let real_range = span.abs() < tau - 1e-6 && span.abs() > 1e-9;
+            let full = !real_range && (edge.start == edge.end || dist(vs3, ve3) < 1e-9 * r.max(1e-12));
+            let sweep = if real_range {
+                span
+            } else if full {
+                tau
+            } else {
+                dot(d1, e2).atan2(dot(d1, e1)).rem_euclid(tau)
+            };
+            let step = {
+                let by_chord = if chord < r { 2.0 * (1.0 - chord / r).acos() } else { angle };
+                angle.min(by_chord).max(1e-3)
+            };
+            let n = ((sweep.abs() / step).ceil() as usize).max(if full { 8 } else { 1 });
+            (0..=n)
+                .map(|i| {
+                    if i == 0 {
+                        vs
+                    } else if i == n && !full {
+                        ve
+                    } else {
+                        let th = sweep * i as f64 / n as f64;
+                        let (s, co) = th.sin_cos();
+                        Vec3::new(
+                            c[0] + r * (e1[0] * co + e2[0] * s),
+                            c[1] + r * (e1[1] * co + e2[1] * s),
+                            c[2] + r * (e1[2] * co + e2[2] * s),
+                        )
+                    }
+                })
+                .collect()
+        }
+        Some(Curve::Nurbs(n)) => {
+            let poly = Curve::Nurbs(n.clone()).tessellate(CURVE_SAMPLES);
+            let near = |q: [f64; 3]| {
+                poly.iter().enumerate().min_by(|a, c| dist(p(*a.1), q).total_cmp(&dist(p(*c.1), q))).map_or(0, |x| x.0)
+            };
+            let (i, j) = (near(vs3), near(ve3));
+            let mut pts = vec![vs];
+            if i < j {
+                pts.extend(poly[i + 1..j].iter().copied());
+            } else if i > j {
+                pts.extend(poly[j + 1..i].iter().rev().copied());
+            }
+            pts.push(ve);
+            pts
+        }
+        _ => vec![vs, ve],
+    }
+}
+
+/// Geometry an object maps to, each with the material of its faces (`None`: the node's).
+type Targets = Vec<(Geometry, Option<usize>)>;
+
+fn convert_document(doc: Document<f64>, base: &Path, path: &Path) -> Scene {
+    convert_document_with_images(doc, base, path, &[])
+}
+
+fn convert_document_with_images(
+    doc: Document<f64>,
+    base: &Path,
+    path: &Path,
+    images: &[Option<EmbeddedImage>],
+) -> Scene {
+    let mut scene = Scene::new(path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene"));
+    let mut notes: Vec<String> = Vec::new();
+
+    // ---- frame / metadata / provenance ----
+    scene.units = unit_abbrev(doc.frame.unit).map(str::to_string);
+    for (k, v) in &doc.metadata {
+        scene.metadata.insert(k.clone(), v.clone());
+    }
+    scene.metadata.insert("up".into(), axis_str(doc.frame.up).into());
+    scene.metadata.insert("right".into(), axis_str(doc.frame.right).into());
+    scene.metadata.insert("forward".into(), axis_str(doc.frame.forward).into());
+    scene.metadata.insert("handedness".into(), format!("{:?}", doc.frame.handedness()).to_ascii_lowercase());
+    for p in &doc.provenance {
+        scene.provenance.push(format!("{}: {}", p.operation, p.detail));
+    }
+
+    // ---- materials & textures ----
+    let is_obj = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("obj"));
+    let mut reqs = material::TexRequests::default();
+    let mut mat_index: HashMap<u64, usize> = HashMap::new();
+    let mut materials = Vec::with_capacity(doc.materials.len());
+    for (i, m) in doc.materials.iter().enumerate() {
+        mat_index.insert(m.id.0, i);
+        let mut pm = material::convert_material(m, &mut reqs);
+        if is_obj {
+            if pm.unlit {
+                // `illum 0` (constant colour): F3D turns lighting off and writes `Kd` as is.
+                pm.unlit = true;
+                // Unlike glTF's unlit factor, F3D feeds an unlit OBJ `Kd` straight into tone mapping and the final
+                // sRGB encode (`Kd 0 0.6 0` renders as 203, not 153). The shader sRGB-decodes unlit colours, so
+                // pre-encode `Kd` to cancel that.
+                for c in &mut pm.base_color[..3] {
+                    *c = linear_to_srgb(c.clamp(0.0, 1.0));
+                }
+            } else {
+                // F3D reads OBJ/MTL `Kd` as an sRGB colour (it applies pow 2.2 when converting the actor to PBR) and
+                // ignores `Ns` (renders match best with the generic importer's roughness 0.3); the converter passes `Kd` through unconverted.
+                for c in &mut pm.base_color[..3] {
+                    *c = c.max(0.0).powf(2.2);
+                }
+                pm.roughness = 0.3;
+            }
+        }
+        materials.push(pm);
+    }
+    let (textures, tex_map) = reqs.decode(base, images, &mut notes);
+    for m in &mut materials {
+        material::remap(m, &tex_map);
+    }
+    scene.materials = materials;
+    scene.textures = textures;
+
+    // ---- geometry ----
+    // Each target carries the material of the faces it holds when that differs from the node's (`None`: the node's).
+    let mut geom: HashMap<GeometryRef, Targets> = HashMap::new();
+    let n_materials = scene.materials.len();
+    // Add a converted mesh, split into one sub-mesh per face material.
+    let add_mesh = |scene: &mut Scene, md: MeshData, out: &mut Targets| {
+        for (part, m) in mesh::split_by_material(md, n_materials) {
+            scene.meshes.push(part);
+            out.push((Geometry::Mesh(scene.meshes.len() - 1), m));
+        }
+    };
+    let Document { meshes, clouds, curves, surfaces, breps, scene: graph, .. } = doc;
+
+    for m in meshes {
+        let key = GeometryRef::Mesh(m.id);
+        let label = m.name.clone();
+        match mesh::convert_mesh(m, &mut notes) {
+            Some(md) => add_mesh(&mut scene, md, geom.entry(key).or_default()),
+            None => notes.push(format!("mesh '{label}' has no triangles; skipped")),
+        }
+    }
+    for c in clouds {
+        let key = GeometryRef::PointCloud(c.id);
+        if splats::is_gaussian_splat_cloud(&c) {
+            if let Some(sd) = splats::convert_splats(&c, &mut notes) {
+                scene.splats.push(sd);
+                geom.entry(key).or_default().push((Geometry::Splats(scene.splats.len() - 1), None));
+            }
+            continue;
+        }
+        if let Some(pd) = mesh::convert_cloud(c, &mut notes) {
+            scene.points.push(pd);
+            geom.entry(key).or_default().push((Geometry::Points(scene.points.len() - 1), None));
+        }
+    }
+    for (i, c) in curves.iter().enumerate() {
+        let pl = c.tessellate(CURVE_SAMPLES);
+        if let Some(md) = mesh::lines_mesh(&format!("curve{i}"), &[pl]) {
+            scene.meshes.push(md);
+            // Curves carry no id of their own; they are keyed by position in the arena.
+            geom.entry(GeometryRef::Curve(iron_core::EntityId(i as u64 + 1)))
+                .or_default()
+                .push((Geometry::Mesh(scene.meshes.len() - 1), None));
+        }
+    }
+    for (i, s) in surfaces.iter().enumerate() {
+        let tess = s.tessellate(SURFACE_SAMPLES, SURFACE_SAMPLES);
+        if let Some(md) = mesh::convert_mesh(tess.with_name(format!("surface{i}")), &mut notes) {
+            add_mesh(&mut scene, md, geom.entry(GeometryRef::Surface(iron_core::EntityId(i as u64 + 1))).or_default());
+        }
+    }
+    for b in breps {
+        let key = GeometryRef::Brep(b.id);
+        let (tess, report) = b.tessellate_with_report(&TessellationOptions::default());
+        if let Some(md) = mesh::convert_mesh(tess.with_name(b.name.clone()), &mut notes) {
+            add_mesh(&mut scene, md, geom.entry(key).or_default());
+        }
+        if !report.skipped.is_empty() {
+            let detail: Vec<String> = report.skipped.iter().map(|(f, why)| format!("face {f}: {why}")).collect();
+            let msg = format!(
+                "brep '{}': tessellator skipped {} of {} face(s) ({})",
+                b.name,
+                report.skipped.len(),
+                report.faces,
+                detail.join("; ")
+            );
+            scene.metadata.entry("brep_skipped_faces".into()).or_default().push_str(&format!(
+                "{msg}
+"
+            ));
+            notes.push(msg);
+        }
+        let wires: Vec<_> = (0..b.edges.len()).map(|e| edge_polyline(&b, e, report.angle, report.chord)).collect();
+        if let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) {
+            // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve.
+            md.line_color = Some([0.0; 3]);
+            scene.meshes.push(md);
+            geom.entry(key).or_default().push((Geometry::Mesh(scene.meshes.len() - 1), None));
+        }
+        if b.faces.is_empty() && b.edges.is_empty() {
+            notes.push(format!("brep '{}' has no faces or edges; skipped", b.name));
+        }
+    }
+
+    // ---- instances ----
+    let mut world: Vec<Option<DMat4>> = vec![None; graph.nodes.len()];
+    let mut visible: Vec<bool> = vec![true; graph.nodes.len()];
+    let referenced = graph.nodes.iter().any(|n| !n.geometry.is_empty());
+    if referenced {
+        for (idx, _depth) in graph.walk() {
+            let node = &graph.nodes[idx];
+            let local = DMat4::from_cols_array(&node.transform.to_mat4().to_column_major());
+            let (parent_w, parent_v) = match node.parent {
+                Some(p) if p < world.len() => (world[p].unwrap_or(DMat4::IDENTITY), visible[p]),
+                _ => (DMat4::IDENTITY, true),
+            };
+            let w = parent_w * local;
+            world[idx] = Some(w);
+            visible[idx] = parent_v && node.visible;
+            let material = node.material.and_then(|id| mat_index.get(&id.0).copied());
+            for g in &node.geometry {
+                let Some(targets) = geom.get(g) else { continue };
+                for &(target, face_material) in targets {
+                    scene.instances.push(Instance {
+                        name: node.name.clone(),
+                        geometry: target,
+                        material: face_material.or(material),
+                        transform: w.to_cols_array(),
+                        visible: visible[idx],
+                        source_id: if node.id.0 != 0 { node.id.0 } else { g.id().0 },
+                    });
+                }
+            }
+        }
+    } else {
+        // No placements: show everything once at identity.
+        let mut all: Vec<(&GeometryRef, &Targets)> = geom.iter().collect();
+        all.sort_by_key(|(k, _)| **k);
+        for (k, targets) in all {
+            for &(target, face_material) in targets {
+                let name = match target {
+                    Geometry::Mesh(i) => scene.meshes[i].name.clone(),
+                    Geometry::Points(i) => scene.points[i].name.clone(),
+                    Geometry::Splats(i) => scene.splats[i].name.clone(),
+                };
+                scene.instances.push(Instance {
+                    name,
+                    geometry: target,
+                    material: face_material,
+                    transform: DMat4::IDENTITY.to_cols_array(),
+                    visible: true,
+                    source_id: k.id().0,
+                });
+            }
+        }
+    }
+
+    for n in notes {
+        log::debug!("igv-load: {n}");
+        scene.provenance.push(format!("note: {n}"));
+    }
+    scene
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod f3d_parity_tests {
+    use super::*;
+
+    #[test]
+    fn srgb_encode_round_trips() {
+        for v in [0.0_f32, 0.002, 0.2, 0.6, 1.0] {
+            let enc = linear_to_srgb(v);
+            let dec = if enc <= 0.04045 { enc / 12.92 } else { ((enc + 0.055) / 1.055).powf(2.4) };
+            assert!((dec - v).abs() < 1e-4, "{v} -> {enc} -> {dec}");
+        }
+    }
+
+    #[test]
+    fn dxf_default_material_fills_unmaterialled_instances() {
+        let mut scene = Scene::new("t");
+        scene.instances.push(Instance {
+            name: "a".into(),
+            geometry: Geometry::Mesh(0),
+            material: None,
+            transform: DMat4::IDENTITY.to_cols_array(),
+            visible: true,
+            source_id: 1,
+        });
+        apply_dxf_default_material(&mut scene);
+        assert_eq!(scene.materials.len(), 1);
+        assert_eq!(scene.instances[0].material, Some(0));
+        assert!(scene.materials[0].base_color[0] < 0.5);
+    }
+}

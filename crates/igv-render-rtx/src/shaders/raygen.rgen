@@ -1,0 +1,251 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "common.glsl"
+#include "bsdf.glsl"
+#include "lights.glsl"
+
+// Unidirectional path tracer with next-event estimation (env, emissive triangles, punctual lights) and MIS.
+// One dispatch adds exactly one sample per pixel to the accumulation image.
+
+layout(push_constant) uniform PC { uint sampleIndex; } pc;
+layout(location = 0) rayPayloadEXT HitPayload hit;
+layout(location = 1) rayPayloadEXT ShadowPayload shp;
+
+bool occluded(vec3 o, vec3 d, float tmax) {
+    shp.occluded = 1u;
+    shp.seed = rngU();
+    traceRayEXT(tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, 0xFF, 2, 0, 1, o, 0.0, d, tmax, 1);
+    return shp.occluded != 0u;
+}
+
+void main() {
+    uvec2 px = gl_LaunchIDEXT.xy;
+    uint W = P.cfg.x, H = P.cfg.y;
+    rngInit(px, pc.sampleIndex, P.cfg2.xy);
+
+    vec2 jit = vec2(rnd(), rnd());
+    vec2 uv = (vec2(px) + jit) / vec2(float(W), float(H));
+    float x = 2.0 * uv.x - 1.0;
+    float y = 1.0 - 2.0 * uv.y;
+    float aspect = P.camRight.w;
+    vec3 ro, rd;
+    if (P.camUp.w > 0.5) {
+        float h = P.camFwd.w;
+        ro = P.camRight.xyz * (x * h * aspect) + P.camUp.xyz * (y * h);
+        rd = P.camFwd.xyz;
+    } else {
+        float t = P.camFwd.w;
+        ro = vec3(0.0);
+        rd = normalize(P.camFwd.xyz + P.camRight.xyz * (x * t * aspect) + P.camUp.xyz * (y * t));
+    }
+
+    vec3 Ldir = vec3(0.0), Lind = vec3(0.0), T = vec3(1.0);
+    float prevPdf = 1.0;
+    bool prevSpec = true;     // previous vertex was a camera ray or a delta event: no MIS on the next emitter hit
+    bool transOnly = true;    // path so far went straight through transmissive surfaces only
+    int depth = 0;
+    float alphaOut = 1.0;
+    bool aovDone = false;
+    vec3 aovAlb = vec3(1.0), aovN = vec3(0.0);
+    float aovZ = 0.0;
+    int maxB = int(P.cfg.z);
+    float pEnv = P.sel.x, pEmis = P.sel.y;
+    bool envOn = envLightOn();
+    bool skybox = (P.cfg.w & 1u) != 0u;
+
+    for (int it = 0; it < maxB + 32; it++) {
+        hit.t = -1.0;
+        hit.seed = rngU();
+        traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, ro, 0.0, rd, INF, 0);
+
+        if (hit.t < 0.0) {
+            if (it == 0 || transOnly) {
+                vec3 c = skybox ? envRadiance(rd) : P.background.rgb;
+                alphaOut = skybox ? 1.0 : P.background.a;
+                if (depth == 0) Ldir += T * c; else Lind += T * c;
+            } else if (envOn) {
+                float w = prevSpec ? 1.0 : powerHeuristic(prevPdf, pEnv * envPdf(rd));
+                vec3 c = envRadiance(rd) * w;
+                if (depth == 0) Ldir += T * c; else Lind += T * c;
+            }
+            break;
+        }
+
+        vec3 V = -rd;
+        vec3 gn = hit.gn, sn = hit.sn;
+        bool front = dot(gn, rd) < 0.0;
+        if (!front) { gn = -gn; sn = -sn; }
+        float eps = 2e-5 * P.sel.z + 1e-6 * length(hit.pos);
+        vec3 posFront = hit.pos + gn * eps;
+        vec3 posBack = hit.pos - gn * eps;
+        float pT = hit.matB.x * (1.0 - hit.metallic);
+
+        if (!aovDone) {
+            aovDone = true;
+            aovAlb = (maxc(hit.emission) > 0.0 || pT > 0.5) ? vec3(1.0) : clamp(hit.albedo, 0.0, 1.0);
+            aovN = sn;
+            aovZ = hit.t;
+        }
+
+        if ((hit.flags & 1u) != 0u) {
+            // KHR_materials_unlit: emits its plain colour and absorbs everything (no scattering).
+            if (depth == 0) Ldir += T * hit.emission; else Lind += T * hit.emission;
+            break;
+        }
+
+        if (maxc(hit.emission) > 0.0) {
+            float w = 1.0;
+            if (!prevSpec && hit.lightIdx >= 0) {
+                w = powerHeuristic(prevPdf, pEmis * emissivePdf(hit.lightIdx, ro, hit.pos, hit.gn));
+            }
+            vec3 c = hit.emission * w;
+            if (depth == 0) Ldir += T * c; else Lind += T * c;
+        }
+
+        // Smooth dielectric transmission (thin/smooth: roughness is ignored for refraction).
+        if (pT > 0.0 && rnd() < pT) {
+            float ior = clamp(hit.matB.y, 1.0, 3.0);
+            float eta = front ? 1.0 / ior : ior;
+            float cosi = clamp(dot(V, sn), 0.0, 1.0);
+            float F = fresnelDielectric(cosi, eta);
+            bool refl = rnd() < F;
+            vec3 nrd = vec3(0.0);
+            if (!refl) {
+                nrd = refract(rd, sn, eta);
+                if (dot(nrd, nrd) < 1e-12) refl = true;
+            }
+            if (refl) {
+                nrd = reflect(rd, sn);
+                ro = posFront;
+                transOnly = false;
+            } else {
+                T *= sqrt(clamp(hit.albedo, 0.0, 1.0));
+                ro = posBack;
+            }
+            rd = normalize(nrd);
+            prevSpec = true;
+            continue;
+        }
+
+        // Opaque BSDF.
+        vec3 N = sn;
+        vec3 Tt, Bb;
+        buildBasis(N, Tt, Bb);
+        vec3 Vl = vec3(dot(V, Tt), dot(V, Bb), dot(V, N));
+        Vl = normalize(vec3(Vl.xy, max(Vl.z, 1e-3)));
+        Lobes lb = makeLobes(hit.albedo, hit.metallic, hit.roughness, hit.matB.y, hit.matB.z, hit.matB.w, Vl.z);
+
+        vec3 Lc = vec3(0.0);
+        // Punctual lights (all of them, no MIS).
+        int nl = int(P.cfg2.w);
+        for (int i = 0; i < nl; i++) {
+            PLight pl = P.lights[i];
+            int ty = int(pl.posType.w);
+            vec3 toL;
+            float dist = INF;
+            vec3 Li = pl.colorInt.rgb;
+            if (ty == 0) {
+                toL = pl.posType.xyz;
+            } else {
+                vec3 d = pl.posType.xyz - hit.pos;
+                float d2 = max(dot(d, d), 1e-8);
+                dist = sqrt(d2);
+                toL = d / dist;
+                Li /= d2;
+                if (ty == 2) {
+                    float c = dot(-toL, pl.dirCone.xyz);
+                    Li *= smoothstep(pl.colorInt.w, pl.dirCone.w, c);
+                }
+            }
+            float cosl = dot(sn, toL);
+            if (cosl <= 0.0 || maxc(Li) <= 0.0 || dot(gn, toL) <= 0.0) continue;
+            if (occluded(posFront, toL, ty == 0 ? INF : dist - 2.0 * eps)) continue;
+            vec3 Ll = vec3(dot(toL, Tt), dot(toL, Bb), dot(toL, N));
+            float pdfB;
+            vec3 f = evalLobes(lb, Vl, Ll, pdfB);
+            Lc += f * Li * cosl;
+        }
+        // Default key light (soft, small cone).
+        if (P.keyColor.w > 0.5) {
+            vec3 kd = P.keyDir.xyz;
+            vec3 kt, kb;
+            buildBasis(kd, kt, kb);
+            float cosT = 1.0 - rnd() * (1.0 - P.keyDir.w);
+            float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+            float phi = 2.0 * PI * rnd();
+            vec3 toL = normalize(kt * (sinT * cos(phi)) + kb * (sinT * sin(phi)) + kd * cosT);
+            float cosl = dot(sn, toL);
+            if (cosl > 0.0 && dot(gn, toL) > 0.0 && !occluded(posFront, toL, INF)) {
+                vec3 Ll = vec3(dot(toL, Tt), dot(toL, Bb), dot(toL, N));
+                float pdfB;
+                vec3 f = evalLobes(lb, Vl, Ll, pdfB);
+                Lc += f * P.keyColor.rgb * cosl;
+            }
+        }
+        // One sample from the environment or the emissive triangles, MIS-weighted against the BSDF.
+        if (pEnv + pEmis > 0.0) {
+            float u = rnd();
+            if (u < pEnv) {
+                vec3 ld, lrad;
+                float lpdf;
+                if (sampleEnv(rnd(), rnd(), rnd(), rnd(), ld, lrad, lpdf) && lpdf > 0.0) {
+                    float cosl = dot(sn, ld);
+                    if (cosl > 0.0 && dot(gn, ld) > 0.0 && maxc(lrad) > 0.0 && !occluded(posFront, ld, INF)) {
+                        vec3 Ll = vec3(dot(ld, Tt), dot(ld, Bb), dot(ld, N));
+                        float pdfB;
+                        vec3 f = evalLobes(lb, Vl, Ll, pdfB);
+                        float w = powerHeuristic(lpdf * pEnv, pdfB);
+                        Lc += f * lrad * (cosl * w / (lpdf * pEnv));
+                    }
+                }
+            } else if (pEmis > 0.0) {
+                vec3 ld, Le;
+                float dist, lpdf;
+                if (sampleEmissive(hit.pos, rnd(), rnd(), rnd(), ld, dist, Le, lpdf)) {
+                    lpdf *= pEmis;
+                    float cosl = dot(sn, ld);
+                    if (cosl > 0.0 && dot(gn, ld) > 0.0 && lpdf > 0.0 && !occluded(posFront, ld, dist * (1.0 - 1e-3) - eps)) {
+                        vec3 Ll = vec3(dot(ld, Tt), dot(ld, Bb), dot(ld, N));
+                        float pdfB;
+                        vec3 f = evalLobes(lb, Vl, Ll, pdfB);
+                        float w = powerHeuristic(lpdf, pdfB);
+                        Lc += f * Le * (cosl * w / lpdf);
+                    }
+                }
+            }
+        }
+        if (depth == 0) Ldir += T * Lc; else Lind += T * Lc;
+
+        if (depth >= maxB) break;
+
+        vec3 Ll;
+        if (!sampleLobes(lb, Vl, rnd(), rnd(), rnd(), Ll)) break;
+        float pdf;
+        vec3 f = evalLobes(lb, Vl, Ll, pdf);
+        if (pdf <= 1e-12) break;
+        vec3 Lw = Tt * Ll.x + Bb * Ll.y + N * Ll.z;
+        if (dot(Lw, gn) <= 0.0) break;
+        T *= f * (Ll.z / pdf);
+        prevPdf = pdf;
+        prevSpec = false;
+        transOnly = false;
+        ro = posFront;
+        rd = Lw;
+        depth++;
+        if (depth >= 3) {
+            float q = clamp(maxc(T), 0.05, 0.95);
+            if (rnd() > q) break;
+            T /= q;
+        }
+    }
+
+    float li = lum(Lind);
+    if (li > P.sel.w) Lind *= P.sel.w / li;
+    vec3 Ltot = Ldir + Lind;
+    if (any(isnan(Ltot)) || any(isinf(Ltot))) Ltot = vec3(0.0);
+
+    ivec2 ip = ivec2(px);
+    imageStore(imgAccum, ip, imageLoad(imgAccum, ip) + vec4(Ltot, alphaOut));
+    imageStore(imgAlbedo, ip, imageLoad(imgAlbedo, ip) + vec4(aovAlb, aovZ));
+    imageStore(imgNormal, ip, imageLoad(imgNormal, ip) + vec4(aovN, 1.0));
+}

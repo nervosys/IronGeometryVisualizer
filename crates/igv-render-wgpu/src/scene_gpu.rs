@@ -1,0 +1,686 @@
+//! GPU residency of a scene: meshes, point sets, materials and textures, cached per scene revision.
+
+use crate::gpu_types::*;
+use crate::mipmap::{MipGen, mip_count};
+use crate::pipelines::{Defaults, Layouts};
+use igv_scene::{AlphaMode, MeshData, PbrMaterial, PointData, RenderError, ScalarLocation, Scene};
+use std::mem::size_of;
+use wgpu::util::DeviceExt;
+
+/// Everything uploads need from the renderer.
+pub struct UploadCtx<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub layouts: &'a Layouts,
+    pub defaults: &'a Defaults,
+    pub mipgen: &'a mut MipGen,
+    pub max_buffer: u64,
+    pub max_storage_binding: u64,
+    pub max_texture: u32,
+}
+
+pub struct Expanded {
+    pub vbuf: wgpu::Buffer,
+    pub count: u32,
+}
+
+pub struct MeshScalar {
+    pub _buf: wgpu::Buffer,
+    pub bg: wgpu::BindGroup,
+    pub expanded: Option<Expanded>,
+}
+
+pub struct MeshGpu {
+    pub vbuf: wgpu::Buffer,
+    pub ibuf: wgpu::Buffer,
+    pub vcount: u32,
+    pub icount: u32,
+    pub has_normals: bool,
+    /// Segment index pairs for `MeshData::lines` (Uint32x2 per segment).
+    pub lines: Option<(wgpu::Buffer, u32)>,
+    pub edges: Option<(wgpu::Buffer, u32)>,
+    pub pos: Option<wgpu::Buffer>,
+    pub base_bg: Option<wgpu::BindGroup>,
+    pub scalar: Option<MeshScalar>,
+}
+
+pub struct PointChunk {
+    pub buf: wgpu::Buffer,
+    pub count: u32,
+    pub base_bg: wgpu::BindGroup,
+    pub scalar: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+}
+
+pub struct PointsGpu {
+    pub chunks: Vec<PointChunk>,
+}
+
+pub struct MaterialGpu {
+    pub bg: wgpu::BindGroup,
+    pub translucent: bool,
+    pub double_sided: bool,
+    pub _buf: wgpu::Buffer,
+}
+
+#[derive(Default)]
+pub struct SceneGpu {
+    pub fingerprint: u64,
+    pub meshes: Vec<Option<MeshGpu>>,
+    pub points: Vec<Option<PointsGpu>>,
+    /// One per scene material, then the default material last.
+    pub materials: Vec<MaterialGpu>,
+    pub _textures: Vec<wgpu::Texture>,
+}
+
+pub fn scene_fingerprint(scene: &Scene) -> u64 {
+    let mut h = igv_scene::fnv1a(&scene.revision.to_le_bytes());
+    let mut mix = |v: u64| {
+        h ^= v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h = h.rotate_left(27).wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(scene.meshes.len() as u64);
+    mix(scene.points.len() as u64);
+    mix(scene.materials.len() as u64);
+    mix(scene.textures.len() as u64);
+    // `revision` is the contract's change token, but callers that rebuild a Scene from scratch tend to leave it
+    // at 0, so also fold in cheap content samples (sizes, attribute presence, sparse values, material params).
+    for m in &scene.meshes {
+        mix(m.positions.len() as u64);
+        mix(m.indices.len() as u64);
+        mix(m.positions.as_ptr() as usize as u64);
+        mix(u64::from(m.normals.is_some())
+            | u64::from(m.uvs.is_some()) << 1
+            | u64::from(m.colors.is_some()) << 2
+            | u64::from(m.tangents.is_some()) << 3);
+        mix(m.lines.len() as u64);
+        mix(m.scalars.len() as u64);
+        for o in m.origin {
+            mix(o.to_bits());
+        }
+        let step = (m.positions.len() / 16).max(1);
+        for p in m.positions.iter().step_by(step) {
+            for c in p {
+                mix(u64::from(c.to_bits()));
+            }
+        }
+        let step = (m.indices.len() / 16).max(1);
+        for i in m.indices.iter().step_by(step) {
+            mix(u64::from(*i));
+        }
+    }
+    for p in &scene.points {
+        mix(p.positions.len() as u64);
+        mix(p.positions.as_ptr() as usize as u64);
+    }
+    for m in &scene.materials {
+        for b in format!("{m:?}").bytes() {
+            mix(u64::from(b));
+        }
+    }
+    for t in &scene.textures {
+        mix(u64::from(t.width) << 32 | u64::from(t.height));
+        mix(u64::from(t.srgb));
+        mix(t.rgba8.len() as u64);
+        let step = (t.rgba8.len() / 64).max(1);
+        for b in t.rgba8.iter().step_by(step) {
+            mix(u64::from(*b));
+        }
+    }
+    h
+}
+
+fn buffer_too_big(what: &str, bytes: u64, max: u64) -> RenderError {
+    RenderError::Unsupported(format!(
+        "{what} needs a {} MiB buffer but this device allows {} MiB (max_buffer_size)",
+        bytes >> 20,
+        max >> 20
+    ))
+}
+
+pub fn geom_bind_group(ctx: &UploadCtx, scalars: &wgpu::Buffer, pos: Option<&wgpu::Buffer>) -> wgpu::BindGroup {
+    ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("geometry bg"),
+        layout: &ctx.layouts.geom,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: scalars.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: pos.unwrap_or(&ctx.defaults.dummy_storage).as_entire_binding(),
+            },
+        ],
+    })
+}
+
+fn build_vertex(m: &MeshData, i: usize) -> Vertex {
+    let n = m.normals.as_ref().map_or([0.0, 0.0, 1.0], |n| n[i]);
+    let uv = m.uvs.as_ref().map_or([0.0; 2], |u| u[i]);
+    let t = m.tangents.as_ref().map_or([0i16; 4], |t| {
+        let t = t[i];
+        [snorm16(t[0]), snorm16(t[1]), snorm16(t[2]), if t[3] < 0.0 { -32767 } else { 32767 }]
+    });
+    let c = m.colors.as_ref().map_or([f32_to_f16(1.0); 4], |c| {
+        let c = c[i];
+        [f32_to_f16(c[0]), f32_to_f16(c[1]), f32_to_f16(c[2]), f32_to_f16(c[3])]
+    });
+    Vertex { pos: m.positions[i], normal: n, uv, tangent: t, color: c }
+}
+
+/// Bytes written per `write_buffer_with` call. Staging memory is bounded to about two chunks.
+const UPLOAD_CHUNK: usize = 48 * (1 << 19); // 24 MiB, a multiple of the 48-byte vertex
+
+/// Fill `buf` (`total` bytes, created with `COPY_DST`) in bounded chunks written straight into queue staging memory,
+/// so a big mesh never needs a second whole-buffer copy on the host (`mapped_at_creation` on a non-mappable buffer
+/// allocates and zeroes a staging buffer of the full size). `fill(byte_offset, out)` must be thread-safe: it is
+/// called on pieces in parallel. Submissions are throttled so at most two chunks are staged at once.
+fn write_chunked(ctx: &UploadCtx, buf: &wgpu::Buffer, total: usize, fill: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+    use rayon::prelude::*;
+    let mut in_flight: Option<wgpu::SubmissionIndex> = None;
+    let mut offset = 0usize;
+    while offset < total {
+        let len = UPLOAD_CHUNK.min(total - offset);
+        let size = wgpu::BufferSize::new(len as u64).expect("non-empty chunk");
+        let mut view =
+            ctx.queue.write_buffer_with(buf, offset as u64, size).expect("buffer is large enough for the chunk");
+        // 64 KiB pieces keep all cores busy without splitting records (pieces are multiples of 4 and 48 bytes).
+        const PIECE: usize = 48 * 4096;
+        let base = offset;
+        if len >= 4 * PIECE {
+            view.par_chunks_mut(PIECE).enumerate().for_each(|(i, out)| fill(base + i * PIECE, out));
+        } else {
+            fill(base, &mut view);
+        }
+        drop(view);
+        offset += len;
+        if offset < total {
+            let idx = ctx.queue.submit(std::iter::empty());
+            if let Some(prev) = in_flight.replace(idx) {
+                ctx.device.poll(wgpu::Maintain::WaitForSubmissionIndex(prev));
+            }
+        }
+    }
+}
+
+fn ok_attr<T>(opt: &Option<Vec<T>>, n: usize) -> bool {
+    opt.as_ref().is_none_or(|v| v.len() >= n)
+}
+
+fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderError> {
+    let n = m.positions.len();
+    if n == 0 || (m.indices.len() < 3 && m.lines.len() < 2) {
+        return Ok(None);
+    }
+    let vbytes = (n * size_of::<Vertex>()) as u64;
+    if vbytes > ctx.max_buffer {
+        return Err(buffer_too_big(&format!("mesh '{}' vertex data", m.name), vbytes, ctx.max_buffer));
+    }
+    // Sanitise optional attributes: wrong-length arrays are ignored instead of read out of bounds.
+    let mesh_view;
+    let m = if ok_attr(&m.normals, n) && ok_attr(&m.uvs, n) && ok_attr(&m.colors, n) && ok_attr(&m.tangents, n) {
+        m
+    } else {
+        log::warn!("mesh '{}' has attribute arrays shorter than its vertex count; ignoring them", m.name);
+        mesh_view = MeshData {
+            name: m.name.clone(),
+            origin: m.origin,
+            positions: m.positions.clone(),
+            normals: m.normals.clone().filter(|v| v.len() >= n),
+            uvs: m.uvs.clone().filter(|v| v.len() >= n),
+            colors: m.colors.clone().filter(|v| v.len() >= n),
+            tangents: m.tangents.clone().filter(|v| v.len() >= n),
+            indices: Vec::new(),
+            lines: Vec::new(),
+            line_color: None,
+            scalars: Vec::new(),
+        };
+        &mesh_view
+    };
+    let has_normals = m.normals.is_some();
+    let vbuf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("mesh vertices"),
+        size: vbytes,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    write_chunked(ctx, &vbuf, vbytes as usize, &|off, out| {
+        let verts: &mut [Vertex] = bytemuck::cast_slice_mut(out);
+        let first = off / size_of::<Vertex>();
+        for (i, v) in verts.iter_mut().enumerate() {
+            *v = build_vertex(m, first + i);
+        }
+    });
+    Ok(Some(MeshGpu {
+        vbuf,
+        ibuf: ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("placeholder"),
+            size: 4,
+            usage: wgpu::BufferUsages::INDEX,
+            mapped_at_creation: false,
+        }),
+        vcount: n as u32,
+        icount: 0,
+        has_normals,
+        lines: None,
+        edges: None,
+        pos: None,
+        base_bg: None,
+        scalar: None,
+    }))
+}
+
+/// Index data, dropping triangles/segments that reference missing vertices.
+fn sanitized_indices(idx: &[u32], n: u32, group: usize) -> Option<Vec<u32>> {
+    if idx.iter().all(|&i| i < n) && idx.len() % group == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(idx.len());
+    for c in idx.chunks_exact(group) {
+        if c.iter().all(|&i| i < n) {
+            out.extend_from_slice(c);
+        }
+    }
+    Some(out)
+}
+
+pub fn upload_texture(ctx: &mut UploadCtx, t: &igv_scene::Texture) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+    let (w, h) = (t.width, t.height);
+    if w == 0
+        || h == 0
+        || w > ctx.max_texture
+        || h > ctx.max_texture
+        || t.rgba8.len() != (w as usize) * (h as usize) * 4
+    {
+        log::warn!("texture '{}' is invalid ({}x{}, {} bytes); using a default", t.name, w, h, t.rgba8.len());
+        return None;
+    }
+    let format = if t.srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+    let mips = mip_count(w, h);
+    let tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(&t.name),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    ctx.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &t.rgba8,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    if mips > 1 {
+        let mut enc =
+            ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("texture mips") });
+        ctx.mipgen.generate(ctx.device, &mut enc, &tex, format, mips);
+        ctx.queue.submit([enc.finish()]);
+    }
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    Some((tex, view))
+}
+
+fn material_uniform(m: &PbrMaterial, tex_ok: &dyn Fn(Option<usize>) -> bool) -> MaterialUniform {
+    let alpha_mode = match m.alpha_mode {
+        AlphaMode::Opaque => 0,
+        AlphaMode::Mask => 1,
+        AlphaMode::Blend => 2,
+    };
+    MaterialUniform {
+        base_color: m.base_color,
+        emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
+        params: [m.metallic, m.roughness, m.alpha_cutoff, m.normal_scale],
+        extra: [m.clearcoat, m.clearcoat_roughness, 1.0, m.ior],
+        flags: [
+            alpha_mode,
+            u32::from(tex_ok(m.base_color_texture)),
+            u32::from(tex_ok(m.metallic_roughness_texture)),
+            u32::from(tex_ok(m.normal_texture)),
+        ],
+        flags2: [
+            u32::from(tex_ok(m.occlusion_texture)),
+            u32::from(tex_ok(m.emissive_texture)),
+            u32::from(m.double_sided),
+            u32::from(m.unlit),
+        ],
+        uv_xf: {
+            let mut out = [[0.0; 4]; 10];
+            for (i, mat) in m.uv_transforms.matrices().iter().enumerate() {
+                out[2 * i] = [mat[0][0], mat[0][1], mat[0][2], 0.0];
+                out[2 * i + 1] = [mat[1][0], mat[1][1], mat[1][2], 0.0];
+            }
+            out
+        },
+    }
+}
+
+impl SceneGpu {
+    pub fn upload(ctx: &mut UploadCtx, scene: &Scene) -> Result<Self, RenderError> {
+        let mut out = SceneGpu { fingerprint: scene_fingerprint(scene), ..Default::default() };
+
+        // Textures.
+        let mut tex_views: Vec<Option<wgpu::TextureView>> = Vec::with_capacity(scene.textures.len());
+        for t in &scene.textures {
+            match upload_texture(ctx, t) {
+                Some((tex, view)) => {
+                    out._textures.push(tex);
+                    tex_views.push(Some(view));
+                }
+                None => tex_views.push(None),
+            }
+        }
+        // Materials (+ the default material at the end).
+        let default_mat = PbrMaterial::default();
+        for m in scene.materials.iter().chain(std::iter::once(&default_mat)) {
+            let tv = |i: Option<usize>| i.and_then(|i| tex_views.get(i)).and_then(|v| v.as_ref());
+            let ok = |i: Option<usize>| tv(i).is_some();
+            let u = material_uniform(m, &ok);
+            let buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("material"),
+                contents: bytemuck::bytes_of(&u),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let d = ctx.defaults;
+            let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("material bg"),
+                layout: &ctx.layouts.material,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(tv(m.base_color_texture).unwrap_or(&d.white)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(
+                            tv(m.metallic_roughness_texture).unwrap_or(&d.white),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(tv(m.normal_texture).unwrap_or(&d.flat_normal)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(tv(m.occlusion_texture).unwrap_or(&d.white)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(tv(m.emissive_texture).unwrap_or(&d.white)),
+                    },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&d.tex_sampler) },
+                ],
+            });
+            out.materials.push(MaterialGpu {
+                bg,
+                translucent: m.alpha_mode == AlphaMode::Blend,
+                double_sided: m.double_sided,
+                _buf: buf,
+            });
+        }
+
+        // Meshes.
+        for m in &scene.meshes {
+            let mut gpu = upload_mesh(ctx, m)?;
+            if let Some(g) = gpu.as_mut() {
+                let n = g.vcount;
+                let tri_bytes = (m.indices.len() * 4) as u64;
+                if tri_bytes > ctx.max_buffer {
+                    return Err(buffer_too_big(&format!("mesh '{}' index data", m.name), tri_bytes, ctx.max_buffer));
+                }
+                let clean = sanitized_indices(&m.indices, n, 3);
+                let idx: &[u32] = clean.as_deref().unwrap_or(&m.indices[..m.indices.len() / 3 * 3]);
+                if !idx.is_empty() {
+                    let ibytes: &[u8] = bytemuck::cast_slice(idx);
+                    g.ibuf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("mesh indices"),
+                        size: ibytes.len() as u64,
+                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    write_chunked(ctx, &g.ibuf, ibytes.len(), &|off, out| {
+                        out.copy_from_slice(&ibytes[off..off + out.len()])
+                    });
+                    g.icount = idx.len() as u32;
+                }
+                let lclean = sanitized_indices(&m.lines, n, 2);
+                let lidx: &[u32] = lclean.as_deref().unwrap_or(&m.lines[..m.lines.len() / 2 * 2]);
+                if !lidx.is_empty() {
+                    g.lines = Some((
+                        ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("line segments"),
+                            contents: bytemuck::cast_slice(lidx),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        }),
+                        (lidx.len() / 2) as u32,
+                    ));
+                }
+            }
+            out.meshes.push(gpu);
+        }
+
+        // Point sets.
+        for p in &scene.points {
+            out.points.push(upload_points(ctx, p)?);
+        }
+        Ok(out)
+    }
+}
+
+fn upload_points(ctx: &UploadCtx, p: &PointData) -> Result<Option<PointsGpu>, RenderError> {
+    let n = p.positions.len();
+    if n == 0 {
+        return Ok(None);
+    }
+    let chunk_points = (ctx.max_buffer / 16).min(ctx.max_storage_binding / 4).clamp(1024, 1 << 22) as usize;
+    let colors_ok = p.colors.as_ref().is_some_and(|c| c.len() >= n);
+    let mut chunks = Vec::new();
+    for (ci, start) in (0..n).step_by(chunk_points).enumerate() {
+        let end = (start + chunk_points).min(n);
+        let count = end - start;
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("points"),
+            size: (count * size_of::<PointVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: true,
+        });
+        {
+            let mut view = buf.slice(..).get_mapped_range_mut();
+            let verts: &mut [PointVertex] = bytemuck::cast_slice_mut(&mut view);
+            for (k, v) in verts.iter_mut().enumerate() {
+                let i = start + k;
+                let c = if colors_ok { p.colors.as_ref().map_or([1.0; 4], |c| c[i]) } else { [1.0; 4] };
+                let enc = |x: f32| (linear_to_srgb(x) * 255.0 + 0.5) as u8;
+                *v = PointVertex {
+                    pos: p.positions[i],
+                    color: [enc(c[0]), enc(c[1]), enc(c[2]), (c[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8],
+                };
+            }
+        }
+        buf.unmap();
+        let _ = ci;
+        let base_bg = geom_bind_group(ctx, &ctx.defaults.dummy_storage, None);
+        chunks.push(PointChunk { buf, count: count as u32, base_bg, scalar: None });
+    }
+    Ok(Some(PointsGpu { chunks }))
+}
+
+/// Raw positions for vertex-pulling line quads.
+pub fn ensure_pos_buffer(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData) -> bool {
+    if g.pos.is_some() {
+        return true;
+    }
+    let bytes = (m.positions.len() * 12) as u64;
+    if bytes > ctx.max_storage_binding || bytes > ctx.max_buffer {
+        log::warn!("mesh '{}' is too large for line rendering on this device; skipping lines/edges", m.name);
+        return false;
+    }
+    g.pos = Some(ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("mesh positions"),
+        contents: bytemuck::cast_slice(&m.positions),
+        usage: wgpu::BufferUsages::STORAGE,
+    }));
+    g.base_bg = None;
+    true
+}
+
+/// Triangle edge segments for the wireframe overlay (3 per triangle).
+pub fn ensure_edges(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData) -> bool {
+    if g.edges.is_some() {
+        return true;
+    }
+    let tris = (g.icount / 3) as usize;
+    let bytes = (tris * 3 * 8) as u64;
+    if tris == 0 || bytes > ctx.max_buffer {
+        return false;
+    }
+    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("edge segments"),
+        size: bytes,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: true,
+    });
+    {
+        let mut view = buf.slice(..).get_mapped_range_mut();
+        let out: &mut [[u32; 2]] = bytemuck::cast_slice_mut(&mut view);
+        let clean = sanitized_indices(&m.indices, g.vcount, 3);
+        let idx: &[u32] = clean.as_deref().unwrap_or(&m.indices[..m.indices.len() / 3 * 3]);
+        for (t, tri) in idx.chunks_exact(3).enumerate() {
+            out[t * 3] = [tri[0], tri[1]];
+            out[t * 3 + 1] = [tri[1], tri[2]];
+            out[t * 3 + 2] = [tri[2], tri[0]];
+        }
+    }
+    buf.unmap();
+    g.edges = Some((buf, (tris * 3) as u32));
+    true
+}
+
+/// Base (non-scalar) geometry bind group for a mesh.
+pub fn ensure_mesh_bg(ctx: &UploadCtx, g: &mut MeshGpu) {
+    if g.base_bg.is_none() {
+        g.base_bg = Some(geom_bind_group(ctx, &ctx.defaults.dummy_storage, g.pos.as_ref()));
+    }
+}
+
+/// Per-vertex scalar values for one component (or magnitude); invalid values become a large negative sentinel.
+pub fn scalar_values(arr: &igv_scene::ScalarArray, comp: Option<u32>) -> Vec<f32> {
+    let n = arr.components.max(1) as usize;
+    arr.values
+        .chunks_exact(n)
+        .map(|t| {
+            let v = match comp {
+                Some(c) => t[(c as usize).min(n - 1)],
+                None if n == 1 => t[0],
+                None => t.iter().map(|x| x * x).sum::<f32>().sqrt(),
+            };
+            if v.is_finite() { v } else { -3.4e38 }
+        })
+        .collect()
+}
+
+pub fn find_array<'a>(arrays: &'a [igv_scene::ScalarArray], name: &str) -> Option<&'a igv_scene::ScalarArray> {
+    if name.is_empty() {
+        // F3D's default colouring uses the first point-data array, and only falls back to cell data.
+        arrays.iter().find(|a| a.location == igv_scene::ScalarLocation::Point).or_else(|| arrays.first())
+    } else {
+        arrays.iter().find(|a| a.name == name)
+    }
+}
+
+/// Upload scalar data for a mesh; returns false if the mesh has no usable array.
+pub fn upload_mesh_scalars(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData, name: &str, comp: Option<u32>) -> bool {
+    g.scalar = None;
+    let Some(arr) = find_array(&m.scalars, name) else { return false };
+    let vals = scalar_values(arr, comp);
+    match arr.location {
+        ScalarLocation::Point => {
+            if vals.len() < m.positions.len() || (vals.len() * 4) as u64 > ctx.max_storage_binding {
+                return false;
+            }
+            let buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("vertex scalars"),
+                contents: bytemuck::cast_slice(&vals),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            ensure_pos_buffer(ctx, g, m);
+            let bg = geom_bind_group(ctx, &buf, g.pos.as_ref());
+            g.scalar = Some(MeshScalar { _buf: buf, bg, expanded: None });
+            true
+        }
+        ScalarLocation::Cell => {
+            let tris = g.icount as usize / 3;
+            if vals.len() < tris || tris == 0 {
+                return false;
+            }
+            let vbytes = (tris * 3 * size_of::<Vertex>()) as u64;
+            if vbytes > ctx.max_buffer || (tris * 3 * 4) as u64 > ctx.max_storage_binding {
+                log::warn!("mesh '{}' is too large for per-cell scalar colouring on this device", m.name);
+                return false;
+            }
+            let clean = sanitized_indices(&m.indices, g.vcount, 3);
+            if clean.is_some() {
+                // Cell ids would no longer line up with the filtered triangle list.
+                return false;
+            }
+            let vbuf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("expanded vertices"),
+                size: vbytes,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: true,
+            });
+            let mut per_vertex = Vec::with_capacity(tris * 3);
+            {
+                let mut view = vbuf.slice(..).get_mapped_range_mut();
+                let verts: &mut [Vertex] = bytemuck::cast_slice_mut(&mut view);
+                for t in 0..tris {
+                    for k in 0..3 {
+                        let vi = m.indices[t * 3 + k] as usize;
+                        verts[t * 3 + k] = build_vertex(m, vi);
+                        per_vertex.push(vals[t]);
+                    }
+                }
+            }
+            vbuf.unmap();
+            let buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cell scalars"),
+                contents: bytemuck::cast_slice(&per_vertex),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let bg = geom_bind_group(ctx, &buf, g.pos.as_ref());
+            g.scalar = Some(MeshScalar { _buf: buf, bg, expanded: Some(Expanded { vbuf, count: (tris * 3) as u32 }) });
+            true
+        }
+    }
+}
+
+pub fn upload_point_scalars(ctx: &UploadCtx, g: &mut PointsGpu, p: &PointData, name: &str, comp: Option<u32>) -> bool {
+    for c in &mut g.chunks {
+        c.scalar = None;
+    }
+    let Some(arr) = find_array(&p.scalars, name) else { return false };
+    let vals = scalar_values(arr, comp);
+    if vals.len() < p.positions.len() {
+        return false;
+    }
+    let mut start = 0usize;
+    for c in &mut g.chunks {
+        let end = start + c.count as usize;
+        let buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("point scalars"),
+            contents: bytemuck::cast_slice(&vals[start..end]),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let bg = geom_bind_group(ctx, &buf, None);
+        c.scalar = Some((buf, bg));
+        start = end;
+    }
+    true
+}

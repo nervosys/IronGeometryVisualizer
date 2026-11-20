@@ -1,0 +1,37 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "compute_common.glsl"
+
+// Demodulate the average radiance by the first-hit albedo and estimate a per-pixel luminance variance from an
+// edge-aware 5x5 neighbourhood. Output: rgb = illumination, a = variance.
+
+vec3 illum(ivec2 p) {
+    vec3 c = imageLoad(imgAccum, p).rgb * pc.b.x;
+    return c / max(loadAlbedo(p), vec3(ALBEDO_EPS));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int W = int(pc.a.x), H = int(pc.a.y);
+    if (p.x >= W || p.y >= H) return;
+    vec3 c0 = illum(p);
+    vec3 n0 = loadNormal(p);
+    float z0 = loadDepth(p);
+    float s1 = 0.0, s2 = 0.0, sw = 0.0;
+    for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+            ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), ivec2(W - 1, H - 1));
+            vec3 nq = loadNormal(q);
+            float zq = loadDepth(q);
+            float w = (dot(n0, nq) > 0.8 || (n0 == vec3(0.0) && nq == vec3(0.0))) ? 1.0 : 0.0;
+            w *= abs(z0 - zq) < 0.1 * max(z0, 1e-3) ? 1.0 : 0.0;
+            float l = luminance(illum(q));
+            s1 += w * l;
+            s2 += w * l * l;
+            sw += w;
+        }
+    }
+    float m = s1 / max(sw, 1.0);
+    float var = max(s2 / max(sw, 1.0) - m * m, 0.0);
+    imageStore(imgDst, p, vec4(c0, var));
+}

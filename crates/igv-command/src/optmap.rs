@@ -1,0 +1,150 @@
+//! Mapping from F3D / libf3d option names (`render.grid.enable`) to `RenderOptions` keys, and value parsing for the
+//! text front-ends (`set`, command scripts, `-D`).
+
+use crate::CommandError;
+use serde_json::{Value, json};
+
+/// How an F3D value is converted to the `RenderOptions` representation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Conv {
+    /// Parsed according to the type of the current value.
+    Plain,
+    /// sRGB `r,g,b` to linear `[r, g, b]`.
+    Srgb3,
+    /// sRGB `r,g,b[,a]` to linear RGBA (alpha defaults to 1).
+    SrgbBackground,
+    /// Boolean to tone mapping `khronos` / `none`.
+    ToneBool,
+    /// Boolean to anti-aliasing `fxaa` / `none`.
+    AaBool,
+    /// Boolean to scalar colouring (`""` = first array / `null`).
+    SciVisBool,
+    /// Integer, where -1 means magnitude (`null`).
+    Component,
+}
+
+/// (libf3d name, igv key, conversion).
+const TABLE: &[(&str, &str, Conv)] = &[
+    ("scene.up_direction", "up", Conv::Plain),
+    ("model.color.opacity", "opacity", Conv::Plain),
+    ("model.color.rgb", "override_color", Conv::Srgb3),
+    ("model.material.metallic", "override_metallic", Conv::Plain),
+    ("model.material.roughness", "override_roughness", Conv::Plain),
+    ("model.scivis.enable", "scalar_coloring", Conv::SciVisBool),
+    ("model.scivis.array_name", "scalar_coloring", Conv::Plain),
+    ("model.scivis.component", "scalar_component", Conv::Component),
+    ("model.scivis.range", "scalar_range", Conv::Plain),
+    ("model.scivis.colormap", "colormap", Conv::Plain),
+    ("render.line_width", "line_width", Conv::Plain),
+    ("render.point_size", "point_size", Conv::Plain),
+    ("render.show_edges", "edges", Conv::Plain),
+    ("render.grid.enable", "grid", Conv::Plain),
+    ("render.raytracing.enable", "raytracing", Conv::Plain),
+    ("render.raytracing.samples", "raytracing_samples", Conv::Plain),
+    ("render.raytracing.denoise", "raytracing_denoise", Conv::Plain),
+    ("render.hdri.file", "hdri_file", Conv::Plain),
+    ("render.hdri.ambient", "hdri_ambient", Conv::Plain),
+    ("render.background.color", "background", Conv::SrgbBackground),
+    ("render.background.skybox", "hdri_skybox", Conv::Plain),
+    ("render.effect.ambient_occlusion", "ambient_occlusion", Conv::Plain),
+    ("render.effect.final_shader", "final_shader", Conv::Plain),
+    ("render.effect.tone_mapping", "tone_mapping", Conv::ToneBool),
+    ("render.effect.antialiasing.enable", "anti_aliasing", Conv::AaBool),
+    ("render.effect.antialiasing.mode", "anti_aliasing", Conv::Plain),
+    ("ui.axis", "axes", Conv::Plain),
+    ("ui.scalar_bar", "scalar_bar", Conv::Plain),
+];
+
+/// Resolve an F3D name or a native igv key to `(key, conversion)`.
+pub fn resolve(name: &str, options: &Value) -> Result<(String, Conv), CommandError> {
+    if let Some((_, key, conv)) = TABLE.iter().find(|(n, _, _)| *n == name) {
+        return Ok(((*key).to_string(), *conv));
+    }
+    if options.get(name).is_some() {
+        return Ok((name.to_string(), Conv::Plain));
+    }
+    Err(CommandError::new("invalid_params", format!("unknown option '{name}'")))
+}
+
+fn srgb_to_linear(c: f64) -> f64 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn parse_bool(s: &str) -> Result<bool, CommandError> {
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(CommandError::new("invalid_params", format!("'{s}' is not a boolean"))),
+    }
+}
+
+fn parse_num(s: &str) -> Result<f64, CommandError> {
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| CommandError::new("invalid_params", format!("'{s}' is not a number")))
+}
+
+fn parse_numbers(s: &str) -> Result<Vec<f64>, CommandError> {
+    s.split([',', ' ']).filter(|t| !t.is_empty()).map(parse_num).collect()
+}
+
+/// Convert the text `value` (several tokens already joined with commas) to the JSON for `key`.
+pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Value, CommandError> {
+    let bad = |m: String| CommandError::new("invalid_params", m);
+    match conv {
+        Conv::Srgb3 | Conv::SrgbBackground => {
+            let v = parse_numbers(value)?;
+            let ok = if conv == Conv::Srgb3 { v.len() == 3 } else { v.len() == 3 || v.len() == 4 };
+            if !ok {
+                return Err(bad(format!("{key} expects a colour r,g,b, got '{value}'")));
+            }
+            let mut out: Vec<f64> = v.iter().take(3).map(|c| srgb_to_linear(*c)).collect();
+            if conv == Conv::SrgbBackground {
+                out.push(v.get(3).copied().unwrap_or(1.0));
+            }
+            Ok(json!(out))
+        }
+        Conv::ToneBool => Ok(json!(if parse_bool(value)? { "khronos" } else { "none" })),
+        Conv::AaBool => Ok(json!(if parse_bool(value)? { "fxaa" } else { "none" })),
+        Conv::SciVisBool => Ok(if parse_bool(value)? { json!("") } else { Value::Null }),
+        Conv::Component => {
+            let n = parse_num(value)? as i64;
+            Ok(if n < 0 { Value::Null } else { json!(n) })
+        }
+        Conv::Plain => match current {
+            Value::Bool(_) => Ok(json!(parse_bool(value)?)),
+            Value::Number(n) if n.is_f64() => Ok(json!(parse_num(value)?)),
+            Value::Number(_) => {
+                let f = parse_num(value)?;
+                if f.fract() != 0.0 || f < 0.0 {
+                    return Err(bad(format!("{key} expects a non-negative integer, got '{value}'")));
+                }
+                Ok(json!(f as u64))
+            }
+            Value::Array(_) => Ok(json!(parse_numbers(value)?)),
+            Value::String(_) if matches!(key, "up" | "tone_mapping" | "anti_aliasing") => {
+                Ok(json!(value.to_ascii_lowercase()))
+            }
+            Value::String(_) => Ok(json!(value)),
+            // Optional options hold null until set: string-typed ones stay strings, the rest are inferred.
+            _ if matches!(key, "hdri_file" | "scalar_coloring" | "final_shader") => Ok(json!(value)),
+            _ => {
+                if !matches!(value, "0" | "1") {
+                    if let Ok(b) = parse_bool(value) {
+                        return Ok(json!(b));
+                    }
+                }
+                if let Ok(n) = value.parse::<f64>() {
+                    return Ok(if n.fract() == 0.0 && n >= 0.0 { json!(n as u64) } else { json!(n) });
+                }
+                if value.contains(',') {
+                    return Ok(json!(parse_numbers(value)?));
+                }
+                Ok(json!(value))
+            }
+        },
+    }
+}

@@ -1,0 +1,122 @@
+//! Piping (F3D `03-OPTIONS.md`): `igv -` reads a model from stdin, `--output=-` writes the PNG to stdout.
+//!
+//! The converter loads from a path, so a model read from stdin is spooled to a temporary file whose extension
+//! tells the loader the format. The extension comes from `--force-reader` (a format name or extension) or, without
+//! it, from the converter's content sniffing (`iron_formats::detect` on the first bytes). The temporary file is
+//! deleted when the guard is dropped.
+
+use iron_formats::Format;
+use iron_formats::format::SNIFF_BYTES;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// The file name extension to give streamed `bytes`: `hint` (`--force-reader`) wins over content sniffing.
+pub fn extension_for(bytes: &[u8], hint: Option<&str>) -> Result<String, String> {
+    if let Some(h) = hint.map(str::trim).filter(|h| !h.is_empty()) {
+        let h = h.trim_start_matches('.');
+        if let Some(f) = Format::from_name(h) {
+            return Ok(f.extension().to_string());
+        }
+        if !Format::candidates_for_extension(&h.to_ascii_lowercase()).is_empty() {
+            return Ok(h.to_ascii_lowercase());
+        }
+        return Err(format!("--force-reader: unknown reader '{h}' (see --list-formats)"));
+    }
+    let head = &bytes[..bytes.len().min(SNIFF_BYTES)];
+    match iron_formats::detect(head, None) {
+        Ok(d) => Ok(d.format.extension().to_string()),
+        Err(e) => Err(format!("cannot tell the format of the data on stdin ({e}); give --force-reader=<format>")),
+    }
+}
+
+/// A model streamed from stdin, spooled to disk. Dropping it removes the file.
+pub struct StdinModel {
+    pub path: PathBuf,
+}
+
+impl Drop for StdinModel {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Spool `bytes` to a temporary file named for its format.
+pub fn spool(bytes: &[u8], hint: Option<&str>, dir: &Path) -> Result<StdinModel, String> {
+    if bytes.is_empty() {
+        return Err("nothing to read on stdin".into());
+    }
+    let ext = extension_for(bytes, hint)?;
+    let path = dir.join(format!("igv-stdin-{}.{ext}", std::process::id()));
+    std::fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(StdinModel { path })
+}
+
+/// Read all of stdin (blocks until EOF) and spool it.
+pub fn read_stdin_model(hint: Option<&str>) -> Result<StdinModel, String> {
+    let mut bytes = Vec::new();
+    std::io::stdin().lock().read_to_end(&mut bytes).map_err(|e| format!("cannot read stdin: {e}"))?;
+    spool(&bytes, hint, &std::env::temp_dir())
+}
+
+/// Write `png` to stdout.
+pub fn write_stdout(png: &[u8]) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(png).and_then(|()| out.flush()).map_err(|e| format!("cannot write to stdout: {e}"))
+}
+
+/// Replace a `-` input with the spooled stdin model, then load the configuration for the inputs.
+pub fn prepare(cli: &mut crate::Cli) -> Result<(crate::config::Applied, Option<StdinModel>), String> {
+    let mut guard = None;
+    if cli.files.iter().filter(|f| f.as_os_str() == "-").count() > 1 {
+        return Err("`-` (stdin) can only be given once".into());
+    }
+    if let Some(i) = cli.files.iter().position(|f| f.as_os_str() == "-") {
+        let model = read_stdin_model(cli.force_reader.as_deref())?;
+        cli.files[i] = model.path.clone();
+        guard = Some(model);
+    } else if cli.force_reader.is_some() {
+        log::warn!(
+            "--force-reader only applies to a model streamed on stdin (`-`); the file extension decides otherwise"
+        );
+    }
+    let applied = crate::config::load_and_apply(cli)?;
+    Ok((applied, guard))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ASCII_STL: &[u8] = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+
+    #[test]
+    fn hint_names_and_extensions() {
+        assert_eq!(extension_for(b"x", Some("glb")).unwrap(), "glb");
+        assert_eq!(extension_for(b"x", Some(".OBJ")).unwrap(), "obj");
+        assert_eq!(extension_for(b"x", Some("step")).unwrap(), "step");
+        assert!(extension_for(b"x", Some("nonsense")).is_err());
+    }
+
+    #[test]
+    fn sniffing_without_a_hint() {
+        let ext = extension_for(ASCII_STL, None).unwrap();
+        assert_eq!(ext, "stl");
+        let glb = b"glTF\x02\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00JSON\x00\x00\x00\x00";
+        assert_eq!(extension_for(glb, None).unwrap(), "glb");
+        // A hint overrides the content.
+        assert_eq!(extension_for(ASCII_STL, Some("obj")).unwrap(), "obj");
+    }
+
+    #[test]
+    fn spooled_file_is_named_for_the_format_and_removed_on_drop() {
+        let dir = std::env::temp_dir();
+        let path = {
+            let m = spool(ASCII_STL, None, &dir).unwrap();
+            assert!(m.path.extension().is_some_and(|e| e == "stl"));
+            assert_eq!(std::fs::read(&m.path).unwrap(), ASCII_STL);
+            m.path.clone()
+        };
+        assert!(!path.exists());
+        assert!(spool(b"", None, &dir).is_err());
+    }
+}

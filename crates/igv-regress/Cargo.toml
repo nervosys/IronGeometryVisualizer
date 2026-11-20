@@ -1,0 +1,21 @@
+[package]
+name = "igv-regress"
+description = "Image-regression harness: renders fixed scenes headlessly and compares them with committed golden PNGs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+igv-scene.workspace = true
+igv-load.workspace = true
+igv-command.workspace = true
+igv-render-wgpu.workspace = true
+igv-render-rtx.workspace = true
+image.workspace = true
+serde_json.workspace = true

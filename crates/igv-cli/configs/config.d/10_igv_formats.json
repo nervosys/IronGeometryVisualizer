@@ -1,0 +1,32 @@
+[
+  {
+    "match-type": "glob",
+    "match": "*.{step,stp,iges,igs,brep,xbf,fcstd}",
+    "options": {
+      "coloring-mode": "direct",
+      "coloring-field": "cells"
+    }
+  },
+  {
+    "match-type": "glob",
+    "match": "*.ply",
+    "options": {
+      "coloring-mode": "direct"
+    }
+  },
+  {
+    "match-type": "glob",
+    "match": "*.{vtp,vtu,vtr,vti,vts,vtm}",
+    "options": {
+      "coloring-mode": "scivis"
+    }
+  },
+  {
+    "match-type": "glob",
+    "match": "*.{3ds,stl}",
+    "options": {
+      "up": "+Z",
+      "camera-direction": "-1,1,-0.5"
+    }
+  }
+]

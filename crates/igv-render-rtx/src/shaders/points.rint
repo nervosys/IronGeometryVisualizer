@@ -1,0 +1,23 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "common.glsl"
+// Point sets are AABB primitives; each is rendered as a sphere inscribed in its box.
+void main() {
+    uint base = insts[gl_InstanceCustomIndexEXT].pointBase + uint(gl_PrimitiveID);
+    vec3 mn = vec3(aabbs[base * 6u], aabbs[base * 6u + 1u], aabbs[base * 6u + 2u]);
+    vec3 mx = vec3(aabbs[base * 6u + 3u], aabbs[base * 6u + 4u], aabbs[base * 6u + 5u]);
+    vec3 c = 0.5 * (mn + mx);
+    float r = 0.5 * (mx.x - mn.x);
+    vec3 o = gl_ObjectRayOriginEXT - c;
+    vec3 d = gl_ObjectRayDirectionEXT;
+    float a = dot(d, d);
+    float hb = dot(o, d);
+    float cc = dot(o, o) - r * r;
+    float disc = hb * hb - a * cc;
+    if (disc < 0.0) return;
+    float s = sqrt(disc);
+    float t0 = (-hb - s) / a;
+    float t1 = (-hb + s) / a;
+    if (t0 >= gl_RayTminEXT && t0 <= gl_RayTmaxEXT) reportIntersectionEXT(t0, 0u);
+    else if (t1 >= gl_RayTminEXT && t1 <= gl_RayTmaxEXT) reportIntersectionEXT(t1, 0u);
+}

@@ -1,0 +1,167 @@
+// GPU stable LSD radix sort of (depth key, splat index) pairs; no subgroup operations.
+//
+// Pipeline per instance (driven by src/gpu_sort.rs, all dispatches in one compute pass):
+//   keys        view-depth key per splat -> kv_a, count of visible splats -> indirect args
+//   for each of 4 passes over 8-bit digits:
+//     rs_count     per 256-element tile digit histogram -> scan[digit * num_tiles + tile]
+//     scan_block   exclusive scan inside 1024-entry blocks (multi-level), block totals to the next level
+//     scan_add     add the scanned block totals back down the levels
+//     rs_scatter   stable scatter: dest = scan[digit, tile] + rank of the element among equal digits of its tile
+// The in-tile rank is exact and deterministic: every thread sets its bit in a per-digit 256-bit mask, the rank is the
+// popcount of the lower bits. Ping-pong kv_a -> kv_b -> kv_a -> kv_b, the last pass writes indices to `out`.
+//
+// Keys are inverted order-preserving float bits of the view depth, so ascending key = farthest first. Splats that the
+// CPU path skips (transparent, behind the camera, non-finite) get the maximum key 0xFFFFFFFF, which no visible depth
+// can produce, so they sort to the end; the visible count goes to the indirect draw.
+
+struct Params {
+    n: u32,
+    num_tiles: u32,
+    shift: u32,
+    dir: u32,        // 0: read kv_a write kv_b, 1: read kv_b write kv_a, 2: read kv_b write out
+    out_off: u32,    // element offset of this instance in `out`
+    stride: u32,     // vec4s per splat in `sp`
+    instance: u32,   // index of this instance's indirect args
+    ortho: u32,
+    scan_off: u32,   // scan kernels: data offset and length (entries), offset of the block totals
+    scan_len: u32,
+    sums_off: u32,
+    min_alpha_bits: u32,
+    zrow: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage, read> sp: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> kv_a: array<vec2<u32>>;
+@group(0) @binding(3) var<storage, read_write> kv_b: array<vec2<u32>>;
+@group(0) @binding(4) var<storage, read_write> scan: array<u32>;
+@group(0) @binding(5) var<storage, read_write> out: array<u32>;
+@group(0) @binding(6) var<storage, read_write> indirect: array<atomic<u32>>;
+
+const WG: u32 = 256u;
+const INVALID: u32 = 0xFFFFFFFFu;
+
+var<workgroup> vis_count: atomic<u32>;
+
+@compute @workgroup_size(256)
+fn keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let i = gid.x;
+    if (li == 0u) { atomicStore(&vis_count, 0u); }
+    workgroupBarrier();
+    if (i < p.n) {
+        let p0 = sp[i * p.stride];
+        var key = INVALID;
+        if (!(p0.w < bitcast<f32>(p.min_alpha_bits))) {
+            let depth = -(p.zrow.x * p0.x + p.zrow.y * p0.y + p.zrow.z * p0.z + p.zrow.w);
+            let b = bitcast<u32>(depth);
+            let finite = (b & 0x7f800000u) != 0x7f800000u;
+            if (finite && (p.ortho != 0u || depth > 0.0)) {
+                var ob = b | 0x80000000u;
+                if ((b & 0x80000000u) != 0u) { ob = ~b; }
+                key = ~ob;
+                atomicAdd(&vis_count, 1u);
+            }
+        }
+        kv_a[i] = vec2<u32>(key, i);
+    }
+    workgroupBarrier();
+    if (li == 0u) {
+        let c = atomicLoad(&vis_count);
+        if (c != 0u) { atomicAdd(&indirect[p.instance * 4u + 1u], c); }
+    }
+}
+
+// 256 digits x 256 threads as bit masks: mask[digit * 8 + thread / 32].
+var<workgroup> mask: array<atomic<u32>, 2048>;
+var<workgroup> sh: array<u32, 256>;
+
+fn load_kv(i: u32) -> vec2<u32> {
+    if (p.dir == 0u) { return kv_a[i]; }
+    return kv_b[i];
+}
+
+// Zero the mask, set this thread's bit when `live`. Returns after a barrier.
+fn build_mask(li: u32, digit: u32, live: bool) {
+    for (var k = 0u; k < 8u; k++) { atomicStore(&mask[li * 8u + k], 0u); }
+    workgroupBarrier();
+    if (live) { atomicOr(&mask[digit * 8u + (li >> 5u)], 1u << (li & 31u)); }
+    workgroupBarrier();
+}
+
+@compute @workgroup_size(256)
+fn rs_count(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let i = wid.x * WG + li;
+    let live = i < p.n;
+    var digit = 0u;
+    if (live) { digit = (load_kv(i).x >> p.shift) & 255u; }
+    build_mask(li, digit, live);
+    // Thread li reports the count of digit li.
+    var c = 0u;
+    for (var k = 0u; k < 8u; k++) { c += countOneBits(atomicLoad(&mask[li * 8u + k])); }
+    scan[li * p.num_tiles + wid.x] = c;
+}
+
+@compute @workgroup_size(256)
+fn rs_scatter(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let i = wid.x * WG + li;
+    let live = i < p.n;
+    var kv = vec2<u32>(0u);
+    var digit = 0u;
+    if (live) {
+        kv = load_kv(i);
+        digit = (kv.x >> p.shift) & 255u;
+    }
+    build_mask(li, digit, live);
+    if (live) {
+        let word = li >> 5u;
+        var rank = 0u;
+        for (var k = 0u; k < word; k++) { rank += countOneBits(atomicLoad(&mask[digit * 8u + k])); }
+        rank += countOneBits(atomicLoad(&mask[digit * 8u + word]) & ((1u << (li & 31u)) - 1u));
+        let pos = scan[digit * p.num_tiles + wid.x] + rank;
+        if (p.dir == 0u) {
+            kv_b[pos] = kv;
+        } else if (p.dir == 1u) {
+            kv_a[pos] = kv;
+        } else {
+            out[p.out_off + pos] = kv.y;
+        }
+    }
+}
+
+// Exclusive scan of 1024-entry blocks (4 entries per thread); the block total goes to scan[sums_off + block].
+@compute @workgroup_size(256)
+fn scan_block(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let base = wid.x * 1024u + li * 4u;
+    var v: array<u32, 4>;
+    var total = 0u;
+    for (var k = 0u; k < 4u; k++) {
+        var x = 0u;
+        if (base + k < p.scan_len) { x = scan[p.scan_off + base + k]; }
+        v[k] = total;
+        total += x;
+    }
+    sh[li] = total;
+    workgroupBarrier();
+    // Hillis-Steele inclusive scan of the thread totals.
+    for (var off = 1u; off < WG; off = off << 1u) {
+        var add = 0u;
+        if (li >= off) { add = sh[li - off]; }
+        workgroupBarrier();
+        sh[li] += add;
+        workgroupBarrier();
+    }
+    let prefix = sh[li] - total;
+    for (var k = 0u; k < 4u; k++) {
+        if (base + k < p.scan_len) { scan[p.scan_off + base + k] = v[k] + prefix; }
+    }
+    if (li == WG - 1u) { scan[p.sums_off + wid.x] = sh[li]; }
+}
+
+@compute @workgroup_size(256)
+fn scan_add(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let add = scan[p.sums_off + wid.x];
+    let base = wid.x * 1024u + li * 4u;
+    for (var k = 0u; k < 4u; k++) {
+        if (base + k < p.scan_len) { scan[p.scan_off + base + k] += add; }
+    }
+}

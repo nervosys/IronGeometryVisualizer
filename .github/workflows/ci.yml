@@ -1,0 +1,80 @@
+name: CI
+
+# Required repository configuration
+# ---------------------------------
+# igv depends on IronGeometryConverter through PATH dependencies that live OUTSIDE this repository
+# (root Cargo.toml: iron-core = { path = "../IronGeometryConverter/crates/iron-core" }, ...).
+# CI cannot see that directory, so this workflow checks the converter out at the same relative location:
+#     ci-root/modeling/geometry/IronGeometryVisualizer   (this repository)
+#     ci-root/modeling/geometry/IronGeometryConverter    (converter)
+# Set the repository VARIABLE IRON_GEOMETRY_CONVERTER_REPO to "owner/name" of the converter repository
+# (Settings > Secrets and variables > Actions > Variables). If it is private, also add the secret
+# IRON_GEOMETRY_CONVERTER_TOKEN (token with read access). igv-physicality (needs the Physicality stack) is excluded.
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  build:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out igv
+        uses: actions/checkout@v4
+        with:
+          path: ci-root/modeling/geometry/IronGeometryVisualizer
+
+      - name: Check out IronGeometryConverter
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.IRON_GEOMETRY_CONVERTER_REPO }}
+          token: ${{ secrets.IRON_GEOMETRY_CONVERTER_TOKEN || github.token }}
+          path: ci-root/modeling/geometry/IronGeometryConverter
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ci-root/modeling/geometry/IronGeometryVisualizer
+
+      # Software Vulkan (lavapipe) lets the wgpu golden tests run on a GPU-less runner; without it they print SKIP
+      # and pass. The RTX suite always skips here (no ray-tracing hardware). The RTX shaders build from the
+      # committed .spv when glslc is missing, so nothing else is installed.
+      - name: Install software Vulkan (lavapipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          vulkaninfo --summary || true
+
+      - name: rustfmt
+        working-directory: ci-root/modeling/geometry/IronGeometryVisualizer
+        run: cargo fmt --all -- --check
+
+      - name: clippy (default members)
+        working-directory: ci-root/modeling/geometry/IronGeometryVisualizer
+        run: cargo clippy --all-targets -- -D warnings
+
+      # Goldens were blessed on an NVIDIA GPU. On lavapipe the wgpu suite uses golden/llvmpipe/ if that directory
+      # exists (create it with IGV_BLESS=1 on a lavapipe machine, e.g. from this job); until then it compares with
+      # the NVIDIA goldens at 4x tolerance and, with IGV_REGRESS_SOFT_ADVISORY=1, reports mismatches as warnings.
+      - name: test
+        working-directory: ci-root/modeling/geometry/IronGeometryVisualizer
+        env:
+          IGV_REGRESS_SOFT_ADVISORY: "1"
+          IGV_REGRESS_OUT: ${{ github.workspace }}/regress-out
+        run: cargo test --workspace --exclude igv-physicality -- --nocapture
+
+      - name: Upload regression output (actual/diff images)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regress-out
+          path: regress-out
+          if-no-files-found: ignore

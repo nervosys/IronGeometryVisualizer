@@ -1,0 +1,9 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "common.glsl"
+layout(location = 0) rayPayloadInEXT HitPayload pl;
+hitAttributeEXT vec2 attribs;
+#include "alpha.glsl"
+void main() {
+    if (alphaRejects(attribs, pl.seed)) ignoreIntersectionEXT;
+}

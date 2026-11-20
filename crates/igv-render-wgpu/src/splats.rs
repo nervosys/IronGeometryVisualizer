@@ -1,0 +1,485 @@
+//! 3D Gaussian splat rendering: GPU residency of the per-splat data, the per-frame back-to-front sort and the draw.
+//!
+//! Per splat the storage buffer holds `stride` vec4s: position + opacity, scale, rotation, SH degree-0 colour and the
+//! higher-order SH coefficients (see `shaders/splat.wgsl`). Each frame the splats of every visible instance are
+//! sorted by view-space depth, by default on the GPU (`gpu_sort.rs`: key kernel + stable radix sort, the indices stay on
+//! the GPU and the draw is indirect) and otherwise on the CPU (rayon, `u64` keys of inverted depth bits and index, so
+//! the order is deterministic and ties go to the lower index, uploaded as an instance-rate `u32` vertex buffer). Both
+//! paths give the same order. The shader then expands one quad per splat from the EWA-projected 2D covariance.
+
+use crate::gpu_sort::{GpuSorter, SortJob};
+use crate::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Layouts};
+use glam::DMat4;
+use igv_scene::{Scene, SplatData};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::time::Instant;
+use wgpu::util::DeviceExt;
+
+/// Splats below this opacity never contribute a visible pixel (8-bit output).
+pub(crate) const MIN_ALPHA: f32 = 1.0 / 255.0;
+
+struct SetGpu {
+    bg: wgpu::BindGroup,
+    /// Splat data; also bound by the GPU sort (position + opacity are the first vec4 of each splat).
+    buf: wgpu::Buffer,
+    count: u32,
+    degree: u32,
+    stride: u32,
+}
+
+/// A splat instance collected while walking the scene, before sorting.
+pub(crate) struct Pending {
+    pub set: usize,
+    /// Row 2 of the view-model matrix (view-space z of a splat-local position is `dot(row, (p, 1))`).
+    pub zrow: [f32; 4],
+    pub ortho: bool,
+    /// Offset of this instance's [`crate::gpu_types::DrawUniform`] in the draw-uniform buffer.
+    pub uniform_offset: u32,
+}
+
+/// One draw: the instance's uniform, its set and its slice of the order buffer.
+pub(crate) struct Draw {
+    pub set: usize,
+    pub uniform_offset: u32,
+    first: u32,
+    count: u32,
+    /// Indirect-args slot when the order came from the GPU sort (instance count = visible splats).
+    slot: Option<u32>,
+}
+
+/// A GPU sort queued by [`SplatRenderer::plan_frame`] and encoded by [`SplatRenderer::record_sort`].
+struct JobSpec {
+    set: usize,
+    zrow: [f32; 4],
+    ortho: bool,
+    n: u32,
+    out_off: u32,
+}
+
+#[derive(PartialEq, Clone)]
+struct OrderKey {
+    set: usize,
+    zrow: [u32; 4],
+    ortho: bool,
+}
+
+type OrderState = (u64, Vec<OrderKey>, Vec<(u32, u32)>, bool);
+
+pub(crate) struct SplatRenderer {
+    layout: wgpu::BindGroupLayout,
+    pipeline: Option<wgpu::RenderPipeline>,
+    sets: HashMap<usize, SetGpu>,
+    fingerprint: u64,
+    order: Option<(wgpu::Buffer, u64)>,
+    /// Fingerprint, instance keys, `(first, count)` spans and whether the order came from the GPU.
+    order_state: Option<OrderState>,
+    gpu_enabled: bool,
+    sorter: Option<GpuSorter>,
+    sorter_tried: bool,
+    jobs: Vec<JobSpec>,
+    order_elems: u64,
+    /// Host time spent building and uploading the order of the last frame that sorted (ms).
+    pub last_sort_ms: f64,
+    /// Number of splats sorted by the last frame that sorted.
+    pub last_sorted: usize,
+}
+
+/// vec4s needed for the higher-order SH coefficients of `degree`.
+fn sh_vec4s(degree: u32) -> usize {
+    let coeffs = ((degree + 1) * (degree + 1) - 1) as usize;
+    (coeffs * 3).div_ceil(4)
+}
+
+fn ordered_bits(d: f32) -> u32 {
+    let b = d.to_bits();
+    if b & 0x8000_0000 != 0 { !b } else { b | 0x8000_0000 }
+}
+
+/// Cheap identity of the splat sets: scene revision, sizes, buffer addresses and sparse content samples.
+fn fingerprint(scene: &Scene) -> u64 {
+    let mut h = igv_scene::fnv1a(&scene.revision.to_le_bytes());
+    let mut mix = |v: u64| {
+        h ^= v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h = h.rotate_left(27).wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(scene.splats.len() as u64);
+    for s in &scene.splats {
+        mix(s.len() as u64);
+        mix(s.positions.as_ptr() as usize as u64);
+        mix(u64::from(s.sh_degree));
+        mix(s.sh_rest.len() as u64);
+        for o in s.origin {
+            mix(o.to_bits());
+        }
+        let step = (s.len() / 32).max(1);
+        for i in (0..s.len()).step_by(step) {
+            for c in s.positions[i].iter().chain(&s.colors[i]).chain(&s.scales[i]) {
+                mix(u64::from(c.to_bits()));
+            }
+            mix(u64::from(s.opacities[i].to_bits()));
+        }
+    }
+    h
+}
+
+impl SplatRenderer {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("splats"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        Self {
+            layout,
+            pipeline: None,
+            sets: HashMap::new(),
+            fingerprint: 0,
+            order: None,
+            order_state: None,
+            gpu_enabled: !std::env::var("IGV_SPLAT_SORT").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")),
+            sorter: None,
+            sorter_tried: false,
+            jobs: Vec::new(),
+            order_elems: 0,
+            last_sort_ms: 0.0,
+            last_sorted: 0,
+        }
+    }
+
+    /// Build the render pipeline on first use.
+    pub fn ensure_pipeline(&mut self, device: &wgpu::Device, layouts: &Layouts) {
+        if self.pipeline.is_some() {
+            return;
+        }
+        let source = [include_str!("shaders/common.wgsl"), include_str!("shaders/splat.wgsl")].join("\n");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("splat"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("splat layout"),
+            bind_group_layouts: &[&layouts.frame, &self.layout],
+            push_constant_ranges: &[],
+        });
+        let attrs = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 0, shader_location: 0 }];
+        let over = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        };
+        self.pipeline = Some(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("splats"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_splat"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 4,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &attrs,
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_splat"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState { color: over, alpha: over }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            // Test against the opaque depth, never write: splats are sorted, not depth-resolved.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        }));
+    }
+
+    /// Drop resident sets when the scene's splat content changed.
+    pub fn sync_scene(&mut self, scene: &Scene) {
+        let fp = fingerprint(scene);
+        if fp != self.fingerprint {
+            self.sets.clear();
+            self.order_state = None;
+            self.fingerprint = fp;
+        }
+    }
+
+    /// Make set `idx` resident. Returns `(count, sh_degree, stride)`; `None` when the set is empty. Notes about
+    /// anything dropped to fit the device go to `approx`.
+    pub fn ensure_set(
+        &mut self,
+        device: &wgpu::Device,
+        idx: usize,
+        sd: &SplatData,
+        limit_bytes: u64,
+        approx: &mut Vec<String>,
+    ) -> Option<(u32, u32, u32)> {
+        if let Some(s) = self.sets.get(&idx) {
+            return Some((s.count, s.degree, s.stride));
+        }
+        let n_all = sd.len().min(sd.scales.len()).min(sd.rotations.len()).min(sd.opacities.len()).min(sd.colors.len());
+        if n_all == 0 {
+            return None;
+        }
+        let coeffs_of = |d: u32| ((d + 1) * (d + 1) - 1) as usize;
+        let mut degree = sd.sh_degree.min(3);
+        // The stored coefficients must actually be there, otherwise their layout is unknown: use degree 0.
+        if sd.sh_rest.len() < n_all * coeffs_of(degree) * 3 {
+            degree = 0;
+        }
+        let per_splat = |d: u32| ((4 + sh_vec4s(d)) * 16) as u64;
+        let data_degree = degree;
+        while degree > 0 && per_splat(degree) * n_all as u64 > limit_bytes {
+            degree -= 1;
+        }
+        if degree < data_degree {
+            approx.push(format!(
+                "gaussian splat SH degree reduced from {data_degree} to {degree} to fit the {} MB storage-buffer limit",
+                limit_bytes >> 20
+            ));
+        }
+        let mut n = n_all;
+        if per_splat(degree) * n as u64 > limit_bytes {
+            n = (limit_bytes / per_splat(degree)) as usize;
+            approx
+                .push(format!("gaussian splats truncated to the first {n} of {n_all} to fit the storage-buffer limit"));
+        }
+        let stride = 4 + sh_vec4s(degree);
+        let coeffs = coeffs_of(degree);
+        let src_coeffs = coeffs_of(data_degree);
+        let mut data = vec![[0.0f32; 4]; n * stride];
+        data.par_chunks_mut(stride).enumerate().for_each(|(i, out)| {
+            let (p, s, q, c) = (sd.positions[i], sd.scales[i], sd.rotations[i], sd.colors[i]);
+            out[0] = [p[0], p[1], p[2], sd.opacities[i]];
+            out[1] = [s[0], s[1], s[2], 0.0];
+            out[2] = q;
+            out[3] = [c[0], c[1], c[2], 0.0];
+            if coeffs > 0 {
+                // The first `coeffs` triples are the lower degrees, which are a prefix of the higher-degree layout.
+                let src = &sd.sh_rest[i * src_coeffs * 3..i * src_coeffs * 3 + coeffs * 3];
+                for (f, v) in src.iter().enumerate() {
+                    out[4 + f / 4][f % 4] = *v;
+                }
+            }
+        });
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("splat data"),
+            contents: bytemuck::cast_slice(&data),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("splat bg"),
+            layout: &self.layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+        });
+        self.sets.insert(idx, SetGpu { bg, buf, count: n as u32, degree, stride: stride as u32 });
+        Some((n as u32, degree, stride as u32))
+    }
+
+    /// Back-to-front order of the splats of `sd` for a view-space z row: indices of visible splats, farthest first.
+    /// Deterministic: ties on depth go to the lower index.
+    pub fn sort_order(sd: &SplatData, count: usize, zrow: [f32; 4], ortho: bool) -> Vec<u32> {
+        let key = |i: usize| -> Option<u64> {
+            if sd.opacities[i] < MIN_ALPHA {
+                return None;
+            }
+            let p = sd.positions[i];
+            let depth = -(zrow[0] * p[0] + zrow[1] * p[1] + zrow[2] * p[2] + zrow[3]);
+            if !depth.is_finite() || (!ortho && depth <= 0.0) {
+                return None;
+            }
+            // Farthest first: ascending order of the inverted depth bits.
+            Some((u64::from(!ordered_bits(depth)) << 32) | i as u64)
+        };
+        let mut keys: Vec<u64> = if count >= 32_768 {
+            (0..count).into_par_iter().filter_map(key).collect()
+        } else {
+            (0..count).filter_map(key).collect()
+        };
+        if keys.len() >= 32_768 {
+            keys.par_sort_unstable();
+            keys.par_iter().map(|k| *k as u32).collect()
+        } else {
+            keys.sort_unstable();
+            keys.iter().map(|k| *k as u32).collect()
+        }
+    }
+
+    /// Choose the GPU (`true`) or CPU sort for the following frames.
+    pub fn set_gpu_sort(&mut self, on: bool) {
+        if self.gpu_enabled != on {
+            self.gpu_enabled = on;
+            self.order_state = None;
+        }
+    }
+
+    /// Which path produced the order of the last planned frame.
+    pub fn sort_path(&self) -> &'static str {
+        match &self.order_state {
+            Some((.., true)) => "GPU",
+            _ => "CPU",
+        }
+    }
+
+    /// Plan the sort of every pending instance (reusing last frame's order when nothing relevant changed) and return
+    /// the draws, far instances first. The CPU path sorts and uploads here; the GPU path only allocates and queues
+    /// the sort, which [`SplatRenderer::record_sort`] encodes.
+    pub fn plan_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        pending: &[Pending],
+    ) -> Vec<Draw> {
+        let mut pend: Vec<&Pending> = pending.iter().filter(|p| self.sets.contains_key(&p.set)).collect();
+        // Instances far to near by the depth of their origin (the splats' bounding-box centre); stable.
+        pend.sort_by(|a, b| a.zrow[3].partial_cmp(&b.zrow[3]).unwrap_or(std::cmp::Ordering::Equal));
+        let keys: Vec<OrderKey> =
+            pend.iter().map(|p| OrderKey { set: p.set, zrow: p.zrow.map(f32::to_bits), ortho: p.ortho }).collect();
+        self.jobs.clear();
+        // The GPU path when enabled, supported by the device and within its limits.
+        let total: u64 = pend.iter().map(|p| u64::from(self.sets[&p.set].count)).sum();
+        if self.gpu_enabled && !self.sorter_tried {
+            self.sorter_tried = true;
+            self.sorter = GpuSorter::new(device);
+        }
+        let gpu = self.gpu_enabled
+            && self.sorter.as_ref().is_some_and(|s| pend.iter().all(|p| s.can_sort(self.sets[&p.set].count, total)));
+        let reuse =
+            self.order_state.as_ref().is_some_and(|(fp, k, _, g)| *fp == self.fingerprint && *k == keys && *g == gpu)
+                && self.order.is_some();
+        if !reuse {
+            let t0 = Instant::now();
+            let mut all: Vec<u32> = Vec::new();
+            let mut spans: Vec<(u32, u32)> = Vec::with_capacity(pend.len());
+            if gpu {
+                let mut off = 0u32;
+                for p in &pend {
+                    let n = self.sets[&p.set].count;
+                    spans.push((off, n));
+                    self.jobs.push(JobSpec { set: p.set, zrow: p.zrow, ortho: p.ortho, n, out_off: off });
+                    off += n;
+                }
+                self.order_elems = u64::from(off);
+            } else {
+                for p in &pend {
+                    let count = self.sets[&p.set].count as usize;
+                    let order = Self::sort_order(&scene.splats[p.set], count, p.zrow, p.ortho);
+                    spans.push((all.len() as u32, order.len() as u32));
+                    all.extend_from_slice(&order);
+                }
+                self.order_elems = all.len() as u64;
+            }
+            let bytes = (self.order_elems * 4).max(16);
+            if self.order.as_ref().is_none_or(|(_, size)| *size < bytes) {
+                let size = bytes.next_power_of_two();
+                self.order = Some((
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("splat order"),
+                        size,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    }),
+                    size,
+                ));
+            }
+            if !all.is_empty() {
+                queue.write_buffer(&self.order.as_ref().expect("order buffer").0, 0, bytemuck::cast_slice(&all));
+            }
+            self.last_sort_ms = t0.elapsed().as_secs_f64() * 1e3;
+            self.last_sorted = self.order_elems as usize;
+            if std::env::var_os("IGV_TIMING").is_some() && !gpu {
+                eprintln!("igv timing: splat sort+upload {:.2} ms ({} splats)", self.last_sort_ms, all.len());
+            }
+            self.order_state = Some((self.fingerprint, keys, spans, gpu));
+        }
+        let (_, _, spans, gpu) = self.order_state.as_ref().expect("order state");
+        let gpu = *gpu;
+        pend.iter()
+            .zip(spans)
+            .enumerate()
+            .filter(|(_, (_, (_, count)))| *count > 0)
+            .map(|(slot, (p, &(first, count)))| Draw {
+                set: p.set,
+                uniform_offset: p.uniform_offset,
+                first,
+                count,
+                slot: gpu.then_some(slot as u32),
+            })
+            .collect()
+    }
+
+    /// Encode the GPU sort queued by [`SplatRenderer::plan_frame`] (a no-op when the order is reused or CPU sorted).
+    pub fn record_sort(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
+        if self.jobs.is_empty() {
+            return;
+        }
+        let t0 = Instant::now();
+        let (Some(sorter), Some((order, _))) = (self.sorter.as_mut(), self.order.as_ref()) else { return };
+        let jobs: Vec<SortJob<'_>> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .map(|(slot, j)| {
+                let set = &self.sets[&j.set];
+                SortJob {
+                    data: &set.buf,
+                    stride: set.stride,
+                    n: j.n,
+                    zrow: j.zrow,
+                    ortho: j.ortho,
+                    out_off: j.out_off,
+                    slot: slot as u32,
+                }
+            })
+            .collect();
+        sorter.record(device, queue, enc, &jobs, jobs.len() as u32, order, self.order_elems);
+        self.jobs.clear();
+        self.last_sort_ms = t0.elapsed().as_secs_f64() * 1e3;
+        if std::env::var_os("IGV_TIMING").is_some() {
+            eprintln!("igv timing: splat GPU sort encode {:.2} ms ({} splats)", self.last_sort_ms, self.last_sorted);
+        }
+    }
+
+    /// Record the splat draws into the main pass (after opaque geometry).
+    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>, frame_bg: &wgpu::BindGroup, draws: &[Draw]) {
+        let (Some(pipeline), Some((order, _))) = (&self.pipeline, &self.order) else { return };
+        pass.set_pipeline(pipeline);
+        for d in draws {
+            let Some(set) = self.sets.get(&d.set) else { continue };
+            pass.set_bind_group(0, frame_bg, &[d.uniform_offset]);
+            pass.set_bind_group(1, &set.bg, &[]);
+            pass.set_vertex_buffer(0, order.slice(u64::from(d.first) * 4..u64::from(d.first + d.count) * 4));
+            match (d.slot, self.sorter.as_ref().and_then(GpuSorter::indirect)) {
+                (Some(slot), Some(args)) => pass.draw_indirect(args, u64::from(slot) * 16),
+                _ => pass.draw(0..4, 0..d.count),
+            }
+        }
+    }
+}
+
+/// Row 2 of a view-model matrix as `f32` (the view-space z row).
+pub(crate) fn z_row(mv: &DMat4) -> [f32; 4] {
+    let c = mv.to_cols_array();
+    [c[2] as f32, c[6] as f32, c[10] as f32, c[14] as f32]
+}

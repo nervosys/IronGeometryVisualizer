@@ -1,0 +1,21 @@
+[package]
+name = "igv-app"
+description = "Interactive window for igv: winit + wgpu + egui, every input goes through the command layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+igv-scene.workspace = true
+igv-command.workspace = true
+igv-render-wgpu.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+pollster.workspace = true
+log.workspace = true
+serde_json.workspace = true

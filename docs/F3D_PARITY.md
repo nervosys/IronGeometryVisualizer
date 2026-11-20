@@ -1,0 +1,545 @@
+# F3D parity inventory
+
+Phase 0 deliverable from `PLAN.md` ("Inventory F3D behaviour"). F3D is the behavioural oracle; this file lists what it
+does and where IronGeometryVisualizer (igv) stands against it.
+
+Sources (read-only):
+
+- F3D user docs: `reference/f3d/doc/user/` (02 formats, 03 options, 04 interactions, 05 animations, 06 configuration file, 07 commands, 09 colour maps, 10 final shader).
+- igv: `crates/igv-scene/src/options.rs` (`RenderOptions`), `crates/igv-command/src/lib.rs` (`specs()` and `Session::dispatch`).
+- Converter formats: `../IronGeometryConverter/crates/iron-formats/src/format.rs` (`Format` enum).
+
+## Conventions
+
+- **mapped**: a `RenderOptions` field or igv command exists and does the F3D option's job. Where the mapping is only partial (for example, F3D has more values than igv accepts), the row is `todo` and the igv column names the partial field.
+- **todo**: no equivalent yet, or only partial coverage.
+- **Interactions**: "mapped" means an igv command performs the action. The key and mouse bindings are in `crates/igv-app/src/input.rs` (Phase 5: done in code, not yet exercised by hand). A key is `mapped` only when it does the same job as the F3D key. A key bound to a different job stays `todo`, and the igv column says what it does.
+- **Commands**: "mapped" means an igv command performs the same action, even when the name or arguments differ.
+- **Plan phase** uses `PLAN.md` phases 1 to 9. `n/a` marks F3D features that do not apply by design (see notes).
+- **Formats**: "yes" only when a matching `Format` variant exists. Supported formats are phase 1 (already loadable). Everything else is phase 8, as requested.
+
+## Summary
+
+| Area | Total rows | Mapped | Todo |
+|---|---:|---:|---:|
+| 1. Options (`03-OPTIONS.md`) | 130 | 50 | 80 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 21 | 55 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 22 | 25 |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
+| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 14 | 10 |
+| 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 5 | 6 |
+
+Counts are the number of table rows in this file, verified by script after writing.
+
+Of the 80 todo options, 3 are plugin options marked `n/a`.
+
+## 1. Options
+
+### Application options (`03-OPTIONS.md`: Application Options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `--input=<input file>` | string | `open` (path) | 1 | mapped |
+| `--output=<png file>` | string | `--output` (`render` path with filename templates; `-` writes to stdout; `main.rs:31`, `output.rs`) | 1 | mapped |
+| `--no-background` | bool, false | — | 1 | todo |
+| `-h`, `--help` | flag | clap built-in `-h` / `--help` (`main.rs:18`, no `disable_help_flag`) | 1 | mapped |
+| `--version` | flag | `describe` (version) | 1 | mapped |
+| `--list-readers` | flag | `describe` (formats) | 1 | mapped |
+| `--force-reader=<reader>` | string | `--force-reader` for a model on stdin (`-`) only (`pipe.rs:77`); a file argument ignores it with a warning | 1 | todo |
+| `--list-bindings` | flag | — | 5 | todo |
+| `--list-rendering-backends` | flag | `describe` (backends) | 1 | mapped |
+| `--config=<config file path/name/stem>` | string, `config` | `--config` (path, stem or `f3d`; `config.rs:438` `choose_source`) | 2 | mapped |
+| `--no-config` | bool, false | `--no-config` (also drops igv's embedded per-format defaults; `config.rs:438`) | 2 | mapped |
+| `--no-render` | bool, false | — | 1 | todo |
+| `--max-size=<size in MiB>` | int, -1 | — | 1 | todo |
+| `--watch` | bool, false | no flag. Window mode always polls loaded files' mtimes every 500 ms and reloads (`app.rs` `poll_files`, `WATCH_PERIOD`); `reload` is the manual form | 1 | todo |
+| `--frame-rate=<fps>` | double, 30.0 | — | 5 | todo |
+| `--load-plugins=<paths or names>` | string | — (no plugin system; readers live in IronGeometryConverter) | n/a | todo |
+| `--plugins-path=<path>` | string | — | n/a | todo |
+| `--scan-plugins` | flag | — | n/a | todo |
+| `--screenshot-filename=<png file>` | string, `{app}/{model}_{n}.png` | `--screenshot-filename` (template; used by F12 and Ctrl+P via `userconf.rs` `screenshot_template`; default `%USERPROFILE%\Pictures\igv\{model}_{n}.png`) | 1 | mapped |
+| `--rendering-backend=<auto/egl/osmesa/glx/wgl>` | string, `auto` | `render` `backend` (wgpu/rtx; different meaning) | 1 | todo |
+| `-D`, `--define=<libf3d.option=value>` | repeatable | `set` (F3D libf3d names and igv keys; repeatable) | 2 | mapped |
+| `-R`, `--reset=<libf3d.option>` | repeatable | `reset` (F3D libf3d names and igv keys; repeatable) | 2 | mapped |
+
+### General options (`03-OPTIONS.md`: General Options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `--verbose=<debug/info/warning/error/quiet>` | string, `info` (implicit `debug`) | — | 1 | todo |
+| `--loading-progress` | bool, false | — | 1 | todo |
+| `--animation-progress` | bool, false | — | 5 | todo |
+| `--multi-file-mode=<single/all/dir>` | string, `single` | `open` with `append` (covers `all` only) | 1 | todo |
+| `--multi-file-regex=<regex>` | string | — | 1 | todo |
+| `--recursive-dir-add` | bool, false | — | 1 | todo |
+| `--remove-empty-file-groups` | bool, false | — | 1 | todo |
+| `--up=<direction>` | direction, `+Y` | `RenderOptions.up` | 1 | mapped |
+| `-x`, `--axis` | bool, false | `RenderOptions.axes` | 1 | mapped |
+| `--x-color` | color, `f3d_red` | — | 1 | todo |
+| `--y-color` | color, `f3d_green` | — | 1 | todo |
+| `--z-color` | color, `f3d_blue` | — | 1 | todo |
+| `-g`, `--grid` | bool, false | `RenderOptions.grid` | 1 | mapped |
+| `--grid-unit=<length>` | double, auto | — | 1 | todo |
+| `--grid-subdivisions=<count>` | int, 10 | — | 1 | todo |
+| `--grid-color=<color>` | color, `0,0,0` | — | 1 | todo |
+| `--grid-reflection=<strength>` | double, 0 | — | 3 | todo |
+| `--grid-absolute` | bool, false | — | 1 | todo |
+| `--axes-grid` | bool, false | — | 1 | todo |
+| `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
+| `--armature` | bool, false | — | 3 | todo |
+| `--camera-index=<idx>` | int, auto | — | 3 | todo |
+| `-k`, `--interaction-style=<default/trackball/2d>` | string, `default` | — | 5 | todo |
+| `--invert-zoom` | bool, false | — | 5 | todo |
+| `--animation-autoplay` | bool, false | — | 5 | todo |
+| `--animation-indices=<idx1,idx2>` | vector of int, `0` | — | 5 | todo |
+| `--animation-speed-factor=<ratio>` | ratio, 1 | — | 5 | todo |
+| `--animation-time=<time>` | double | — | 5 | todo |
+| `--font-file=<font file>` | path | — | 5 | todo |
+| `--font-scale=<ratio>` | ratio, 1.0 | — | 5 | todo |
+| `--font-color=<color>` | color, `0.957,0.957,0.957` | — | 5 | todo |
+| `--dpi-aware` | bool, false (Windows only) | — | 5 | todo |
+| `--command-script=<command script>` | script file | `run_script` (F3D text format, mapped commands in section 3) | 2 | mapped |
+| `--backdrop-color=<color>` | color, `f3d_black` | — | 5 | todo |
+| `--backdrop-opacity=<opacity>` | double, 0.9 | — | 5 | todo |
+
+### Material options (`03-OPTIONS.md`: Material options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `--normal-glyphs` | bool, false | — | 6 | todo |
+| `--normal-glyphs-scale` | ratio, 1.0 | — | 6 | todo |
+| `-o`, `--point-sprites=<none/sphere/gaussian/circle/stddev/bound/cross>` | string, `none` (implicit `sphere`) | `RenderOptions.point_sprites` (`none` = legacy flat disc, `points_mode` kept; wgpu only, RTX keeps spheres and notes it); CLI `--point-sprites[=type]` (no `-o` short: it is `--output` here) | 1 | mapped |
+| `--point-sprites-size=<size>` | double, 10.0 | `RenderOptions.point_sprites_size` | 1 | mapped |
+| `--point-sprites-absolute-size` | bool, false | `RenderOptions.point_sprites_absolute_size` | 1 | mapped |
+| `--point-size=<size>` | double, model-specified | `RenderOptions.point_size` | 1 | mapped |
+| `--line-width=<size>` | double, model-specified | `RenderOptions.line_width` | 1 | mapped |
+| `--backface-type=<visible/hidden>` | string, model-specified | — | 1 | todo |
+| `--color=<color>` | color, model-specified | `RenderOptions.override_color` (replaces; F3D multiplies with texture) | 3 | mapped |
+| `--opacity=<opacity>` | double, model-specified | `RenderOptions.opacity` | 3 | mapped |
+| `--roughness=<roughness>` | double 0-1, model-specified | `RenderOptions.override_roughness` (replaces; F3D multiplies) | 3 | mapped |
+| `--metallic=<metallic>` | double 0-1, model-specified | `RenderOptions.override_metallic` (replaces; F3D multiplies) | 3 | mapped |
+| `--base-ior=<base-ior>` | double 1.0-2.5, model-specified | — | 3 | todo |
+| `--hdri-file=<HDRI file>` | path | `RenderOptions.hdri_file` | 3 | mapped |
+| `--hdri-ambient` | flag | `RenderOptions.hdri_ambient` | 3 | mapped |
+| `--texture-matcap=<texture file>` | path, model-specified | — | 3 | todo |
+| `--texture-base-color=<texture file>` | path, model-specified | — | 3 | todo |
+| `--texture-material=<texture file>` | path, model-specified | — | 3 | todo |
+| `--texture-emissive=<texture file>` | path, model-specified | — | 3 | todo |
+| `--emissive-factor=<color>` | color, model-specified | — | 3 | todo |
+| `--texture-normal=<texture file>` | path, model-specified | — | 3 | todo |
+| `--normal-scale=<color>` | double, model-specified | — | 3 | todo |
+| `--textures-transform=<transform2d>` | transform2d, importer default | — | 3 | todo |
+| `--checkerboard` | bool, false | — | 3 | todo |
+| `--unlit` | bool | — (no flag; unlit comes from the file: glTF `KHR_materials_unlit`, OBJ `illum 0`) | 1 | todo |
+
+### Window options (`03-OPTIONS.md`: Window options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `--background-color=<color>` | color, `0.2, 0.2, 0.2` (sRGB) | `RenderOptions.background` (linear RGBA) | 1 | mapped |
+| `--resolution=<width,height>` | vector of double, `1000, 600` | `RenderOptions.width`, `RenderOptions.height` (default 1280x720) | 1 | mapped |
+| `--position=<x,y>` | vector of double | — | 1 | todo |
+| `-z`, `--fps` | bool, false | no flag; key Z toggles the FPS overlay (`input.rs`) | 5 | todo |
+| `-n`, `--filename` | bool, false | — | 5 | todo |
+| `-m`, `--metadata` | bool, false | — | 5 | todo |
+| `--scene-hierarchy` | bool, false | — | 5 | todo |
+| `--notifications` | bool, false | — | 5 | todo |
+| `--hdri-filename` | bool, false | — | 5 | todo |
+| `--hdri-skybox` | bool, false | `RenderOptions.hdri_skybox` | 3 | mapped |
+| `-u`, `--blur-background` | bool, false | — | 3 | todo |
+| `--blur-coc` | double, 20 | — | 3 | todo |
+| `--light-intensity` | double, 1.0 | — | 1 | todo |
+
+### Scientific visualization options (`03-OPTIONS.md`: Scientific visualization options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `-s`, `--scalar-coloring` | bool, false | `RenderOptions.scalar_coloring` (`Option<String>`) | 6 | mapped |
+| `--coloring-array=<array_name>` | string | `RenderOptions.scalar_coloring` (array name) | 6 | mapped |
+| `-y`, `--coloring-component=<comp_index>` | int, -1 (implicit -2) | `RenderOptions.scalar_component` (no -2 direct-values mode) | 6 | todo |
+| `-c`, `--coloring-by-cells` | bool, false | — | 6 | todo |
+| `--coloring-range=<min,max>` | vector of double, auto | `RenderOptions.scalar_range` | 6 | mapped |
+| `-b`, `--coloring-scalar-bar` | bool, false | `RenderOptions.scalar_bar` | 6 | mapped |
+| `--colormap-file=<name>` | string | `--colormap-file` sets `RenderOptions.colormap = "file:<name>"`; path, file name or stem, searched in the current dir, user dir, F3D install dir (`colormap.rs`) | 6 | mapped |
+| `--colormap=<colormap>` | colormap spec | `RenderOptions.colormap` (names, or `val,color,val,color,...` / `val,r,g,b,...` stops; named colours are CSS basics only, see note 7) | 6 | mapped |
+| `--colormap-discretization=<colors>` | int | — | 6 | todo |
+| `--volume-opacity-file=<name>` | string | — | 6 | todo |
+| `--volume-opacity-map=<value, opacity>` | vector of double, `0.0,0.0,1.0,1.0` | — | 6 | todo |
+| `-v`, `--volume` | bool, false | — | 6 | todo |
+| `-i`, `--volume-inverse` | bool, false | — | 6 | todo |
+
+### Camera configuration options (`03-OPTIONS.md`: Camera configuration options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `--camera-position=<X,Y,Z>` | vector of double | `set_camera` (`eye`) | 1 | mapped |
+| `--camera-focal-point=<X,Y,Z>` | vector of double | `set_camera` (`target`) | 1 | mapped |
+| `--camera-view-up=<direction>` | direction | `set_camera` (`up`; stored as given, F3D orthogonalises) | 1 | mapped |
+| `--camera-view-angle=<angle>` | double, degrees | `set_camera` (`fov_y_deg`) | 1 | mapped |
+| `--camera-direction=<direction>` | direction | CLI `--camera-direction X,Y,Z` (looks at the model centre) | 1 | mapped |
+| `--camera-zoom-factor=<factor>` | double (absolute, relative to autozoom) | — (`zoom` is relative) | 1 | todo |
+| `--camera-azimuth-angle=<angle>` | double, 0.0 | `orbit` (`yaw`) | 1 | mapped |
+| `--camera-elevation-angle=<angle>` | double, 0.0 | `orbit` (`pitch`) | 1 | mapped |
+| `--camera-orthographic` | bool | `set_camera` (`orthographic`) | 1 | mapped |
+
+### Raytracing options (`03-OPTIONS.md`: Raytracing options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `-r`, `--raytracing` | bool, false | `RenderOptions.raytracing` | 4 | mapped |
+| `--raytracing-samples=<samples>` | int, 5 | `RenderOptions.raytracing_samples` (default 64) | 4 | mapped |
+| `-d`, `--raytracing-denoise` | bool, false | `RenderOptions.raytracing_denoise` | 4 | mapped |
+
+### PostFX (OpenGL) options (`03-OPTIONS.md`: PostFX (OpenGL) options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `-p`, `--blending=<none/ddp/sort/sort_cpu/stochastic>` | string, `none` (implicit `ddp`) | — | 3 | todo |
+| `-q`, `--ambient-occlusion` | bool, false | `RenderOptions.ambient_occlusion` | 3 | mapped |
+| `-a`, `--anti-aliasing=<none/fxaa/ssaa/taa>` | string, `none` (implicit `fxaa`) | `RenderOptions.anti_aliasing` (no `taa`) | 3 | todo |
+| `-t`, `--tone-mapping` | bool, false | `RenderOptions.tone_mapping` (default Khronos neutral, as in F3D's shipped config; F3D's built-in default is off) | 3 | mapped |
+| `--final-shader=<shader>` | string | `RenderOptions.final_shader` (GLSL via naga glsl-in; wgpu only; `--final-shader=@file.glsl` reads a file; command option `render.effect.final_shader`) | 3 | mapped |
+| `--display-depth` | bool, false | — | 3 | todo |
+
+### Testing options (`03-OPTIONS.md`: Testing options)
+
+| F3D option | Type/default | igv equivalent | Plan phase | Status |
+|---|---|---|---|---|
+| `--reference=<png file>` | string | — | 1 | todo |
+| `--reference-threshold=<threshold>` | double, 0.04 | — | 1 | todo |
+| `--interaction-test-record=<log file>` | string | — | 2 | todo |
+| `--interaction-test-play=<log file>` | string | — | 2 | todo |
+
+## 2. Interactions (`04-INTERACTIONS.md`)
+
+### 3D mouse
+
+| Binding | Action | igv command | Phase | Status |
+|---|---|---|---|---|
+| Left drag | Rotate around the focal point | `orbit` (yaw, pitch) | 1 | mapped |
+| Shift + left drag | Translate the camera | `pan` | 1 | mapped |
+| Ctrl + left drag | Rotate around the camera axis (roll) | — (no roll; igv zooms, as with right drag) | 5 | todo |
+| Shift + right drag, horizontal | Rotate the HDRI | — | 3 | todo |
+| Right drag, vertical | Zoom in/out | `zoom` | 1 | mapped |
+| Mouse wheel | Zoom in/out | `zoom` | 1 | mapped |
+| Ctrl + right drag, vertical | Zoom in/out to mouse position | — (`zoom` has no anchor) | 5 | todo |
+| Ctrl + mouse wheel | Zoom to mouse position | — | 5 | todo |
+| Middle drag | Translate the camera | `pan` | 1 | mapped |
+| Middle click | Centre the camera on the point under the cursor | — (`pick` returns the hit only) | 5 | todo |
+| Shift + middle click | Centre, allowing forward/backward movement | — | 5 | todo |
+
+### 2D mode
+
+| Binding | Action | igv command | Phase | Status |
+|---|---|---|---|---|
+| 2D mode: left or middle drag | Pan (rotation disabled in 2D) | `pan` (no 2D mode yet) | 5 | todo |
+| 2D mode: right drag or mouse wheel | Zoom (default zoom factor 1.0 in 2D) | `zoom` (no 2D mode yet) | 5 | todo |
+
+### Bindings (letter and symbol keys)
+
+| Binding | Action | igv command | Phase | Status |
+|---|---|---|---|---|
+| A | Cycle anti-aliasing mode | key cycles none, FXAA, SSAA (no TAA; `set_options` `anti_aliasing` for other values) | 3 | todo |
+| C | Cycle point data / cell data colouring | key cycles the colouring array (no point/cell switch) | 6 | todo |
+| S | Cycle the array to colour by | key toggles scalar colouring on and off (no array cycle) | 6 | todo |
+| Y | Cycle the colouring component | key cycles the component (no -2 direct values) | 6 | todo |
+| W | Cycle animations | — | 5 | todo |
+| B | Toggle scalar bar (colouring only) | key toggles `scalar_bar` | 6 | mapped |
+| V | Toggle volume rendering (forces colouring) | — | 6 | todo |
+| I | Invert opacity function (volume) | — | 6 | todo |
+| O | Cycle point sprite type | — (key O toggles orthographic projection) | 1 | todo |
+| P | Cycle translucency blending mode | — (key P toggles opacity 0.5) | 3 | todo |
+| Q | Toggle ambient occlusion | key toggles `ambient_occlusion` | 3 | mapped |
+| T | Toggle tone mapping | key cycles none, ACES, Khronos (F3D toggles) | 3 | todo |
+| E | Toggle cell edges | key toggles `edges` | 1 | mapped |
+| X | Toggle trihedral axes | key toggles `axes` | 1 | mapped |
+| G | Toggle horizontal grid | key toggles `grid` | 1 | mapped |
+| Shift + X | Toggle axes grid | — | 1 | todo |
+| N | Toggle file name display | key N toggles the info panel (file name, stats, backend, window size; same as I), not the file name alone | 5 | todo |
+| Shift + N | Toggle HDRI file name display | — | 5 | todo |
+| M | Toggle metadata display | — | 5 | todo |
+| Shift + H | Toggle scene hierarchy display | — | 5 | todo |
+| Z | Toggle FPS counter | key toggles the FPS overlay | 5 | mapped |
+| R | Toggle raytracing | key toggles `raytracing` | 4 | mapped |
+| D | Toggle raytracing denoiser | key toggles `raytracing_denoise` | 4 | mapped |
+| U | Toggle background blur | — | 3 | todo |
+| K | Cycle interaction modes (default, trackball, 2d) | — | 5 | todo |
+| F | Toggle HDRI ambient lighting | — (key F toggles fullscreen) | 3 | todo |
+| J | Toggle HDRI skybox display | — (`set_options` `hdri_skybox` only; no toggle) | 3 | todo |
+| L | Increase light intensity | — | 1 | todo |
+| Shift + L | Decrease light intensity | — | 1 | todo |
+| Ctrl + P | Increase opacity | — (Ctrl + P takes a screenshot) | 3 | todo |
+| Shift + P | Decrease opacity | — | 3 | todo |
+| Shift + A | Toggle armature | — | 3 | todo |
+| Ctrl + Y | Scene up direction to +Y (also under Scene Hotkeys) | `set_options` `up` `+y` (camera resets on change) | 1 | mapped |
+| Ctrl + Z | Scene up direction to +Z (also under Scene Hotkeys) | `set_options` `up` `+z` (camera resets on change) | 1 | mapped |
+
+### Camera hotkeys
+
+| Binding | Action | igv command | Phase | Status |
+|---|---|---|---|---|
+| 1 | Front view camera | — | 5 | todo |
+| 2 | Roll camera up (elevation) by 90 degrees | — (`orbit` `pitch` 90 would match; no named action) | 5 | todo |
+| 3 | Right view camera | — | 5 | todo |
+| 4 | Roll camera left by 90 degrees | — | 5 | todo |
+| 5 | Toggle orthographic projection | key 5 toggles `set_camera` `orthographic` (key O does the same) | 5 | mapped |
+| 6 | Roll camera right by 90 degrees | — | 5 | todo |
+| 7 | Top view camera | — | 5 | todo |
+| 8 | Roll camera down (elevation) by 90 degrees | — | 5 | todo |
+| 9 | Isometric view camera | — | 5 | todo |
+| Enter | Reset camera to initial parameters | `reset_camera` | 1 | mapped |
+
+### Other hotkeys and interactions
+
+| Binding | Action | igv command | Phase | Status |
+|---|---|---|---|---|
+| H | Toggle cheat sheet | key toggles the cheat sheet | 5 | mapped |
+| Ctrl + Q | Close the window and quit | key quits | 5 | mapped |
+| Esc | Show the console, or hide console/minimal console | — (Esc closes the console, or quits when it is closed; backtick opens it) | 5 | todo |
+| : (colon) | Show the minimal console | — | 5 | todo |
+| Ctrl + K | Toggle notifications | — | 5 | todo |
+| Space | Play/pause the animation | — | 5 | todo |
+| Ctrl + Shift + Space | Play/pause the animation backward | — | 5 | todo |
+| Shift + V | Cycle verbosity levels | — | 1 | todo |
+| Left arrow | Load previous file, reset camera | key loads the previous file and resets the camera (`app.rs` `PrevFile`); single files, not file groups | 1 | todo |
+| Ctrl + Left arrow | Load previous file, keep camera | — | 1 | todo |
+| Right arrow | Load next file, reset camera | key loads the next file and resets the camera (`app.rs` `NextFile`); single files, not file groups | 1 | todo |
+| Ctrl + Right arrow | Load next file, keep camera | — | 1 | todo |
+| Up arrow | Reload the currently loaded files | `reload` | 1 | mapped |
+| Down arrow | Add parent directories, reload, reset camera | — | 1 | todo |
+| F12 | Take a screenshot | `render` (with `path`) | 1 | mapped |
+| Ctrl + F12 | Minimal screenshot: no grid, no overlays, transparent background | — | 1 | todo |
+| Drop file, directory or HDRI | Load the dropped item (HDRI detected by `.hdr`/`.exr`) | dropped file goes to `open`; `.hdr`/`.exr` sets `hdri_file` (`app.rs` `drop_file`); directories not handled | 1 | todo |
+| Ctrl + drop file or directory | Load the dropped item | — (no Ctrl handling in `gather`) | 1 | todo |
+| Shift + drop HDRI | Use the HDRI with no extension check | — | 3 | todo |
+
+## 3. Commands (`07-COMMANDS.md`)
+
+F3D commands are a mix of libf3d commands and F3D-specific commands. `add_files` appears twice in F3D's docs (once per
+layer); both are listed.
+
+| F3D command | Action | igv command | Phase | Status |
+|---|---|---|---|---|
+| `set option.name values` | Set a libf3d option by name | `set` (F3D libf3d names such as `render.grid.enable`, or igv keys; values parsed by type) and `set_options` | 2 | mapped |
+| `toggle option.name` | Toggle a boolean option | `toggle` (boolean options only; a non-boolean key such as `width` is rejected) | 2 | mapped |
+| `reset option.name` | Reset an option to its default | `reset` (F3D name or igv key) | 2 | mapped |
+| `clear` | Clear the console | — (`clear` in igv empties the scene; different meaning) | 5 | todo |
+| `print option.name` | Print one option's value | `print` | 2 | mapped |
+| `set_reader_option Reader.option value` | Set a reader option | — | 8 | todo |
+| `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa; no taa) | 3 | mapped |
+| `cycle_animation` | Cycle the animation index | — | 5 | todo |
+| `cycle_coloring field/array/component` | Cycle colouring | — | 6 | todo |
+| `roll_camera value` | Roll the camera by degrees | `roll` | 5 | mapped |
+| `elevation_camera value` | Tilt the camera by degrees | `orbit` (`pitch`) | 1 | mapped |
+| `azimuth_camera value` | Rotate the camera by degrees | `orbit` (`yaw`) | 1 | mapped |
+| `increase_light_intensity` | Increase light intensity | — | 1 | todo |
+| `decrease_light_intensity` | Decrease light intensity | — | 1 | todo |
+| `increase_opacity` | Increase opacity | `increase_opacity` (+0.05, as F3D) | 3 | mapped |
+| `decrease_opacity` | Decrease opacity | `decrease_opacity` (-0.05, as F3D) | 3 | mapped |
+| `print_scene_info` | Print scene information | `stats` (includes `metadata` and `provenance`; values capped at 2000 chars) | 2 | mapped |
+| `print_coloring_info` | Print colouring settings | — | 6 | todo |
+| `print_mesh_info` | Print importer mesh information | — (`list_scene` is partial) | 2 | todo |
+| `print_options_info` | Print options that have a value | `get_options` | 2 | mapped |
+| `print_config_info` | Print config file information | `print_config_info` reports "config file: none" and changed options; it does not list the loaded config files (`lib.rs:431`) | 2 | todo |
+| `set_camera front/top/right/back/bottom/left/isometric` | Position the camera at a named view | `camera_view` (`view` names, relative to the up axis) | 5 | mapped |
+| `toggle_volume_rendering` | Toggle volume rendering | — | 6 | todo |
+| `cycle_interactor_style` | Cycle default, trackball, 2d | — | 5 | todo |
+| `stop_interactor` | Stop the interactor and quit | same as `exit` (`script.rs:130`) | 5 | mapped |
+| `reset_camera` | Reset the camera | `reset_camera` | 1 | mapped |
+| `toggle_animation` | Start/stop animation | — | 5 | todo |
+| `toggle_animation_backward` | Start/stop animation backward | — | 5 | todo |
+| `jump_to_frame n backward` | Jump to an animation frame | — | 5 | todo |
+| `jump_to_keyframe n backward` | Jump to a keyframe | — | 5 | todo |
+| `cycle_verbose_level` | Cycle verbose levels | — | 1 | todo |
+| `add_files [file...]` (libf3d layer) | Add files to the scene | `open` (`append` true) | 1 | mapped |
+| `alias name command` | Create a command alias | — | 2 | todo |
+| `help [command]` | Print command help | `describe` (returns command schemas) | 2 | mapped |
+| `exit` | Quit the application | `exit` in a command script ends the script and closes the window (`script.rs:130`, `app.rs` deferred-script `exit`) | 5 | mapped |
+| `load_previous_file_group [keep_camera]` | Load previous file or group | — | 1 | todo |
+| `load_next_file_group [keep_camera]` | Load next file or group | — | 1 | todo |
+| `reload_current_file_group` | Reload the current file group | `reload` | 1 | mapped |
+| `add_current_directories` | Add the current directories' files | — | 1 | todo |
+| `take_screenshot [filename]` | Save a screenshot | `render` (with `path`) | 1 | mapped |
+| `take_minimal_screenshot [filename]` | Screenshot with no grid or overlays, transparent background | — | 1 | todo |
+| `add_files [file...]` (F3D layer, grouping logic) | Add files according to current grouping | — (`open` has no grouping) | 1 | todo |
+| `set_hdri [file]` | Set and use an HDRI | `set_options` `hdri_file` (or `set render.hdri.file`); `hdri_ambient` defaults on | 3 | mapped |
+| `add_files_or_set_hdri [file...]` | Route each file to HDRI or scene | — | 3 | todo |
+| `remove_current_file_group` | Remove the current group and load the next | — | 1 | todo |
+| `remove_file_groups` | Remove all files | `clear` | 1 | mapped |
+| `open_file_dialog` | Open a file dialog | — | 5 | todo |
+
+## 4. Formats (`02-SUPPORTED_FORMATS.md`)
+
+Converter support is "yes" only when a `Format` variant matches. Matching variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
+`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`. `Xyz` and `Igx` have no F3D row.
+
+| Format | Extensions | F3D plugin | IronGeometryConverter support | Phase |
+|---|---|---|---|---|
+| Legacy VTK | `.vtk` | `native` | yes (`VtkLegacy`) | 1 |
+| VTK XML | `.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm` | `native` | yes for `.vtp` and `.vtu` (`VtkPolyData`, `VtkUnstructured`); no for the rest | 1 |
+| VTKHDF | `.vtkhdf` | `hdf` | no | 8 |
+| EXODUS II | `.e`, `.ex2`, `.exo`, `.g` | `hdf` | no | 8 |
+| NetCDF | `.nc`, `.cdf`, `.ncdf` | `hdf` | no | 8 |
+| Polygon File Format | `.ply` | `native` | yes (`PlyAscii`, `PlyBinary`) | 1 |
+| Standard Triangle Language | `.stl` | `native` | yes (`StlAscii`, `StlBinary`) | 1 |
+| DICOM | `.dcm` | `native` | no | 8 |
+| NRRD | `.nrrd`, `.nhdr` | `native` | no | 8 |
+| MetaHeader MetaIO | `.mhd`, `.mha` | `native` | no | 8 |
+| Tag Image File Format 2D/3D | `.tif`, `.tiff` | `native` | no | 8 |
+| PNG Image | `.png` | `native` | no | 8 |
+| JPEG Image | `.jpg`, `.jpeg` | `native` | no | 8 |
+| BMP Image | `.bmp` | `native` | no | 8 |
+| TGA Image | `.tga` | `native` | no | 8 |
+| HDR Radiance Image | `.hdr` | `native` | no | 8 |
+| WebP Image | `.webp` | `native` | no | 8 |
+| OpenEXR Image | `.exr` | `native` | no | 8 |
+| QuakeMDL | `.mdl` | `native` | no | 8 |
+| CityGML | `.gml` | `native` | no | 8 |
+| Point Cloud | `.pts` | `native` | no (`Xyz` is plain XYZ; `.pts` routes to it by extension only) | 8 |
+| STEP | `.step`, `.stp`, `.stpnc`, `.p21`, `.210` | `occt` | yes (`Step`; `.step`, `.stp`, `.p21` only) | 1 |
+| IGES | `.iges`, `.igs` | `occt` | yes (`Iges`; the converter's own reader, every build) | 1 |
+| OpenCASCADE BRep | `.brep` | `occt` | yes (`OcctBrep`, detected by content; exact B-reps, CAD colours; also `.brp`) | 1 |
+| FreeCAD | `.FCStd` | `occt` | yes (`FreeCad`, the converter's own port; exact B-reps, CAD colours; F3D's test data has no sample) | 1 |
+| OpenCASCADE XBF | `.xbf` | `occt` | no | 8 |
+| Alembic | `.abc` | `alembic` | no | 8 |
+| Wavefront OBJ | `.obj` | `native` | yes (`Obj`) | 1 |
+| glTF 2.0 | `.gltf` | `native` | yes (`Gltf`) | 1 |
+| glTF 2.0 binary | `.glb` | `native` | yes (`Glb`) | 1 |
+| Draco | `.drc` | `draco` | no | 8 |
+| Autodesk 3D Studio | `.3ds` | `native` | yes (`ThreeDs`) | 1 |
+| VRML | `.wrl`, `.vrml` | `native` | no | 8 |
+| Autodesk Filmbox | `.fbx` | `assimp` | yes (`Fbx`) | 1 |
+| COLLADA | `.dae` | `assimp` | yes (`Collada`) | 1 |
+| Object File Format | `.off` | `assimp` | yes (`Off`) | 1 |
+| Drawing Exchange Format | `.dxf` | `assimp` | yes (`Dxf`) | 1 |
+| DirectX | `.x` | `assimp` | no | 8 |
+| 3D Manufacturing Format | `.3mf` | `assimp` | yes (`ThreeMf`) | 1 |
+| Universal Scene Description | `.usd`, `.usda`, `.usdc`, `.usdz` | `usd` | yes (`Usda` ASCII, geometry only; binary `.usdc`/`.usdz`/`.usd` as `UsdBinary`: meshes, Xform hierarchy, UsdPreviewSurface materials, GeomSubset materials, textures read from the `.usdz` package; any build). Texture V is flipped for both; Z-up stages use the stage's up axis; materials are drawn double-sided as F3D does | 1 |
+| VDB | `.vdb` | `vdb` | no | 8 |
+| Industry Foundation Classes | `.ifc` | `webifc` | no | 8 |
+| 3D Gaussian splatting | `.splat` | `native` | yes (`Splat`) | 1 |
+| Compressed 3D Gaussian splatting | `.spz` | `native` | yes (`Spz`) | 1 |
+| LASer lidar | `.las`, `.laz` | `pdal` | no | 8 |
+| Binary Point File | `.bpf` | `pdal` | no | 8 |
+| TerraScan binary | `.bin` | `pdal` | no | 8 |
+| Optech Corrected Sensor Data | `.csd` | `pdal` | no | 8 |
+| Point Cloud Data | `.pcd` | `pdal` | yes (`Pcd`, ASCII) | 1 |
+| Leica Cyclone | `.ptx` | `pdal` | no | 8 |
+| Airborne Topographic Mapper QFIT | `.qi` | `pdal` | no | 8 |
+| Smoothed Best Estimate of Trajectory | `.sbet` | `pdal` | no | 8 |
+| Esri Scene Layer Package | `.slpk` | `pdal` | no | 8 |
+
+Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (IronGeometryConverter container).
+
+## 5. Other features
+
+### 5a. Requested: animations, configuration file, colour maps, final shader
+
+| Feature | Source | Summary | Phase | Status |
+|---|---|---|---|---|
+| Interactive playback | 05 | Space plays/pauses; Ctrl+Shift+Space plays backward | 5 | todo |
+| Cycling animations | 05 | W cycles: multiple/all, index 0..N, all (if supported), none | 5 | todo |
+| Animation selection | 05 | `--animation-indices` picks animations; -1 plays all at once (only for MULTI readers) | 5 | todo |
+| Exporting animation frames | 05 | `{frame}` in `--output` exports frames at `--frame-rate` from `--animation-time` | 5 | todo |
+| Time units | 05 | Animation time is in seconds; `--animation-speed-factor` scales it | 5 | todo |
+| Coloring range over time | 05 | Colouring range expands across loaded time values | 6 | todo |
+| Animation support levels | 05, 02 | NONE/UNIQUE/SINGLE/MULTI per reader; warning when mixing SINGLE and non-SINGLE files | 5 | todo |
+| Keyframe jumping | 05, 07 | `jump_to_keyframe`; only glTF and QuakeMDL readers | 5 | todo |
+| Config JSON structure | 06 | Array of blocks with `match`, `match-type`, `options`, `bindings` | 2 | mapped |
+| Config match types | 06 | Regex (default), glob (`**` and `{a,b}`), exact | 2 | mapped |
+| Config option blocks | 06 | Long option names and libf3d option syntax per block | 2 | mapped |
+| Config precedence and imperative options | 06 | CLI and interactive changes override config; `!` prefix forces an option | 2 | mapped |
+| Config restrictions | 06 | Some options cannot be set in config; some only apply on first load | 2 | mapped |
+| Config discovery | 06 | `--config` (path or stem), `--no-config`, per-OS locations, `config.d` read alphabetically with override | 2 | mapped |
+| Config bindings blocks | 06, 04 | Map keys (`Ctrl+Shift+O`, `Any+3`, `None+I`, `Drop`) to one or more commands | 5 | mapped |
+| Shipped config directories | 06 | `config.d` and `thumbnail.d` installed with the binary; `--config=thumbnail` for thumbnails | 9 | todo |
+| Colour map image files | 09 | `--colormap-file` takes a path, file name or stem; first existing file in search dirs wins | 6 | mapped |
+| Bundled colour maps | 09 | cividis, cubehelix, gist_earth, hot, inferno, magma, plasma, seismic, viridis | 6 | mapped |
+| User colour maps | 09 | Custom RGB image copied to `~/.config/f3d/colormaps` or `%APPDATA%\f3d\colormaps` | 6 | mapped |
+| Colour map image formats | 09 | png, pnm/pgm/ppm, tif/tiff, bmp, slc, hdr, pic, jpg/jpeg, MR, CT, mhd/mha, tga, exr, webp | 8 | todo |
+| Custom colour stops | 09 | `--colormap=value,rgb(r,g,b),...` interpolated; the default map is built in as `f3d` | 6 | mapped |
+| Final shader entry | 10 | `--final-shader` GLSL with `vec4 pixel(vec2 uv)`, run last in the pipeline | 3 | mapped |
+| Final shader uniforms | 10 | `source` (sampler2D), `resolution` (ivec2), `time` (float) | 3 | mapped |
+| Final shader examples | 10 | Negative, vignette, box blur, oscillating colours (usable as regression fixtures) | 3 | mapped |
+
+### 5b. Additional F3D features from docs 02, 03, 04 and 07 (not in the requested list)
+
+| Feature | Source | Summary | Phase | Status |
+|---|---|---|---|---|
+| Command script | 07, 03 | `--command-script` file, one command per line, `#` comments | 2 | mapped |
+| Interactive console | 07, 04 | Esc opens it; Tab completion; Up/Down history; Esc closes | 5 | todo |
+| Command syntax | 07 | Shell-like tokens, quoting, escapes, `#` comments in scripts only | 2 | mapped |
+| Filename templating | 03 | `{app}`, `{version}`, `{model}`, `{model.ext}`, `{model_ext}`, `{date}`, `{n}`, `{frame}`, brace escaping | 1 | mapped |
+| Piping | 03, 02 | stdin with `-` (needs `--force-reader` on older VTK), stdout with `--output=-` | 1 | mapped |
+| HDRI cache | 03 | Cache dir `%LOCALAPPDATA%\f3d`, `$XDG_CACHE_HOME/f3d`, `~/Library/Caches/f3d` | 3 | todo |
+| Screenshot directories | 04 | Default `%USERPROFILE%\Pictures\F3D`, `$XDG_PICTURES_DIR` or `~/F3D` | 1 | mapped |
+| Reader options | 02 | Per-reader `-D`/`set_reader_option`: OCCT deflection and `read_wire` (STEP/IGES/BREP/XBF), `QuakeMDL.skin_index`, `USD.resources_path`, `VDB.downsampling_factor`, `IFC.circle_segments`/`read_openings`/`read_spaces` | 8 | todo |
+| Rendering precedence | 03 | Raytracing overrides volume, which overrides point sprites | 6 | todo |
+| Colour space | 03 | Colour options are sRGB, converted to linear internally | 1 | todo |
+| CLI option syntax | 03 | `--opt=true/false`, implicit values, `-D`/`-R` syntax, `--opt value` pitfall | 1 | todo |
+
+## 6. Image comparison with F3D
+
+`crates/igv-regress` holds the golden images. The `vs_f3d` test is an ignored report test (`--test vs_f3d -- --ignored`). It passes F3D's `10_occt.json` CAD colouring flags for STEP, IGES and BREP (and FCStd). Mean CIE76 dE against F3D, same camera and options:
+
+| Model | Mean dE |
+|---|---:|
+| sphere.stl | 0.84 |
+| sphere_smooth.obj | 0.64 |
+| cube.obj | 2.76 |
+| cloud.ply | 0.71 |
+| checkerboard_colorful.obj | 2.44 |
+| f3d.glb | 0.16 |
+| PinkEggFromLW.dxf | 1.18 |
+| cheese.stp | 2.47 |
+| cheese.igs | 2.82 |
+| cheese.brep | 2.17 |
+| f3d.brep / f3d.bin.brep | 1.31 |
+| duck.dae | 1.14 |
+| animatedLights.dae | 8.57 |
+| iflamigm.3ds | 0.72 |
+| duck.fbx | 2.57 |
+| AnimatedCube.usdz | 2.91 |
+| RiggedSimple.usdz | 3.12 |
+| small.usdz | 5.92 |
+| suzanne.usd | 1.20 |
+| purpose.usdc | 1.56 |
+| Teapot.usd | 2.21 |
+| cow.vtk / cow.vtp / (ノಠ益ಠ )ノ.vtp | 0.61 |
+| cowlow.vtp | 0.62 |
+| bluntfin_t.vtu | 3.94 |
+| from_abq.vtu | 1.21 |
+| dragon.vtu | 7.09 |
+| pointsCloud.vtp | 2.10 |
+
+Notes: Z-up `.usd*` stages (suzanne, small) are rendered Z-up with the same camera direction as `.3ds` in igv, because F3D's USD reader rotates them upright itself. RiggedSimple differs because F3D poses the skeleton while igv reads the bind pose. `.3ds` is rendered Z-up with `--camera-direction=-1,1,-0.5` in both viewers, as F3D's `10_native.json` does (the test mirrors it; igv's default up axis is unchanged). `.vtp`/`.vtu` use `--coloring-mode=scivis`; igv's default colormap is now `f3d` (black, red, yellow, white; F3D's default `--colormap`), and an empty scalar array name picks the first point-data array, falling back to cell data, as F3D does. `dragon.vtu` still differs: its only point array is `Normals` (constant magnitude 1), which F3D colours uniformly red but igv consumes as mesh normals. F3D draws `pointsCloud.vtp` point squares larger than igv.
+
+The regression goldens are 17 wgpu and 3 RTX cases with CIE76 dE thresholds. `IGV_BLESS=1` re-blesses them. The light-kit intensity (key 0.1, head = key, ambient/HDRI 0.9) and the DXF default grey (linear 0.35) are fitted to F3D renders, not derived.
+
+Notes on configuration, templating and piping (`crates/igv-cli/src/{config,output,pipe}.rs`, `crates/igv-command/src/template.rs`, `crates/igv-app/src/userconf.rs`): igv reads its own config only (embedded per-format defaults from `crates/igv-cli/configs/config.d`, then next to the binary, `/etc/igv`, `%APPDATA%\igv` or `$XDG_CONFIG_HOME/igv`); F3D's directories are read only with `--config=f3d`, because its `05_all.json` turns on grid/axes/overlays and plugin options. Config option names map through F3D's CLI-to-libf3d table and then `optmap`; options igv lacks (`load-plugins`, `blending`, `interaction-style`, ...) are ignored at debug level. `coloring-mode=scivis` turns on scalar colouring, `direct` is igv's default. Command-line options beat config; `!` options beat the command line (`--grid=false` style negation is not accepted by igv's flag parser; use `-R`). Bindings are stored and wired into the window (`Drop` binds and interactively changed options are not). `{date}` uses local time on Windows and UTC elsewhere. `--force-reader` applies to stdin only. `--output` templates support `{n}` uniqueness; `{frame}` stays literal until animation export exists. Interactive screenshots go to `%USERPROFILE%\Pictures\igv\{model}_{n}.png` (F3D uses `F3D`; `{app}` is `igv`). Not done: `thumbnail.d`, `--list-bindings`, `print_config_info` still says no config file.
+
+## Notes
+
+1. **Counts vs plan.** `PLAN.md` says "about 106" options and "about 45" formats. The F3D docs list 130 options (verified: 130 `###` option headings in `03-OPTIONS.md`) and 52 format rows in `02-SUPPORTED_FORMATS.md`. Use 130 and 52 as the parity denominators and update the plan.
+2. **Converter formats.** `Format` has 29 variants. Twenty-one F3D rows are marked `yes` (the VTK XML row only for `.vtp` and `.vtu`). `.pts` is routed to `Xyz` by extension, but `Xyz` is plain XYZ, not PTS, so the row is marked `no`.
+3. **Phase 8 vs Phase 6.** Per your instruction, every unsupported format is phase 8. `PLAN.md` puts 3D Gaussian splats and volumes (DICOM, NRRD, MetaImage, VDB) in Phase 6, because they need new `Document` data. Splats are now read and rendered: 3DGS `.ply` on wgpu, with `.splat` and `.spz` read through the converter. The RTX path tracer composites splats on the CPU after tracing, depth-tested against primary hits, not lit by or visible to secondary rays (noted in FrameMeta). Volumes are not started.
+4. **Doc-comment errors in `options.rs`: resolved.** The doc comments no longer cite non-F3D names (`crates/igv-scene/src/options.rs`):
+   - `shadows` is documented as an igv extension with no F3D equivalent (line 149).
+   - `scalar_bar` cites `--coloring-scalar-bar` (line 185), `scalar_component` cites `--coloring-component` (line 172), and `scalar_range` cites `--coloring-range` (line 174).
+5. **Default differences.** These are not parity bugs by themselves but affect image comparison:
+   - Frame rate: 03 says 30.0; 05 says 60 FPS.
+   - Resolution: F3D 1000x600; igv 1280x720.
+   - Raytracing samples: F3D 5; igv 64.
+   - Tone mapping: F3D's built-in default is off, but its shipped config (`05_all.json`) turns it on with Khronos neutral. igv defaults to Khronos neutral.
+   - Point size: F3D model-specified; igv 3.0.
+   - Background: F3D 0.2 in sRGB; igv stores linear, so the same number is a different colour.
+6. **Colour space.** F3D colour options are sRGB. `RenderOptions` documents linear values. The conversion belongs at the CLI and command boundary. This is the source of the background default difference above.
+7. **Final shader language.** Resolved: F3D GLSL runs unchanged (wrapped in a GLSL 450 fragment shader, translated by naga `glsl-in` to WGSL; `texture(source, uv)` is v-flipped to emulate OpenGL's bottom-left origin; `textureLod`/`texelFetch` are not remapped). It runs after the normal final pass on display-referred values, in the wgpu backend and its headless `--output` path. The RTX backend ignores it. `time` is `RenderOptions.final_shader_time` (0 headless). Compile errors are returned as `RenderError::Unsupported`. Fixtures: `crates/igv-render-wgpu/tests/final_shaders/*.glsl`. Colour map notes: the nine bundled maps are F3D's own 256x1 PNGs embedded in the binary; colour names cover CSS basics and `f3d_*` only, not the full VTK list; only formats the `image` crate decodes are read (no slc/MR/CT/mhd/pic), so the row "Colour map image formats" stays todo.
+8. **igv-only fields** (not in F3D 03): `edge_color`, `shadows`, `exposure`, `max_bounces`, `deterministic`, `seed`.
+9. **igv-only commands** (not in F3D 07): `list_scene`, `set_visibility`, `get_camera`, `fit`, `pick`, `measure`, `history`, `replay`, `describe` (partly). Two names clash with F3D with different meanings: `set_camera` (vectors, not named views) and `clear` (scene, not console).
+10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `colormap` (no `--colormap-discretization`), `--multi-file-mode` (covers `all` only), `--camera-zoom-factor` (`zoom` is relative, not absolute).
+11. **Replace vs multiply.** `override_color`, `override_roughness` and `override_metallic` replace material values. F3D multiplies them with texture values. Revisit once textures exist in Phase 3.
+12. **Repeated rows.** Ctrl+Y and Ctrl+Z appear under Bindings and Scene Hotkeys, counted once. C/S/Y appear under Bindings and Cycling Coloring, counted once. K appears under 2D Mode and Bindings, counted once. The F3D `add_files` command appears in both layers and is listed twice.
+13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader carries no materials, so a loose textured `.usda` renders untextured.
+14. **Plugin options.** `--load-plugins`, `--plugins-path` and `--scan-plugins` are `n/a` by design (principle 3 in `PLAN.md`: all readers live in IronGeometryConverter).
+15. **Unlit colours.** Unlit materials (glTF `KHR_materials_unlit`, OBJ `illum 0`) are display-referred, as in VTK 9.6.2 and later. B-rep edges are drawn black.

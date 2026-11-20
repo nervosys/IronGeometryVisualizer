@@ -1,0 +1,1067 @@
+mod common;
+
+use common::*;
+use igv_scene::{
+    AlphaMode, AntiAliasing, Camera, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, PointSprites,
+    RenderBackend, ScalarArray, ScalarLocation, Scene, Texture, ToneMapping,
+};
+
+const BG: [u8; 3] = [0, 0, 0];
+
+#[test]
+fn sphere_in_view_covers_pixels() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let out = render(r, &scene, &camera_at([0.0; 3], 5.0), &opts(256, 256));
+        assert_eq!((out.image.width, out.image.height), (256, 256));
+        let frac = coverage(&out.image, BG) as f32 / (256.0 * 256.0);
+        eprintln!("sphere coverage {frac:.3}, adapter {}, {:.1} ms", out.meta.adapter, out.meta.frame_ms);
+        // Disc radius ~ 0.76 * 128 px -> about 46% of the frame.
+        assert!((0.38..0.55).contains(&frac), "coverage {frac}");
+        assert!(out.meta.backend.starts_with("wgpu-"));
+        assert!(!out.meta.approximations.is_empty());
+        save_png("sphere_default", &out.image);
+        // Default look is not blown out: the lit centre of a mid-grey sphere stays well below white.
+        let c = pixel(&out.image, 128, 128);
+        assert!(c[0] < 235 && c[0] > 90, "centre pixel {c:?}");
+    });
+}
+
+#[test]
+fn empty_scene_is_background_only() {
+    with_renderer(|r| {
+        let scene = Scene::new("empty");
+        let mut o = opts(64, 48);
+        o.background = [0.2, 0.2, 0.2, 1.0];
+        let out = render(r, &scene, &Camera::default(), &o);
+        let first = pixel(&out.image, 0, 0);
+        // sRGB(0.2) = 0.4845 -> 124.
+        assert!((i32::from(first[0]) - 124).abs() <= 1, "{first:?}");
+        assert_eq!(first[3], 255);
+        assert_eq!(coverage(&out.image, [first[0], first[1], first[2]]), 0);
+    });
+}
+
+#[test]
+fn deterministic_mode_gives_equal_hashes() {
+    with_renderer(|r| {
+        let mut scene = sphere_scene(1.0, [0.0; 3]);
+        scene.add_mesh(plane(3.0, -1.0), None);
+        let mut o = opts(200, 150);
+        o.deterministic = true;
+        o.shadows = true;
+        o.ambient_occlusion = true;
+        o.edges = true;
+        o.grid = true;
+        let cam = camera_at([0.0; 3], 6.0);
+        let a = render(r, &scene, &cam, &o);
+        let b = render(r, &scene, &cam, &o);
+        assert_eq!(a.image.hash(), b.image.hash());
+        // A cloned scene with the same revision re-uploads nothing and renders identically too.
+        let c = render(r, &scene.clone(), &cam, &o);
+        assert_eq!(a.image.hash(), c.image.hash());
+    });
+}
+
+#[test]
+fn camera_relative_precision_at_1e7() {
+    with_renderer(|r| {
+        let o = opts(256, 256);
+        let near_origin = sphere_scene(1.0, [0.0; 3]);
+        let far_origin = sphere_scene(1.0, [1.0e7, -2.0e7, 3.0e7]);
+        let a = render(r, &near_origin, &camera_at([0.0; 3], 5.0), &o);
+        let b = render(r, &far_origin, &camera_at([1.0e7, -2.0e7, 3.0e7], 5.0), &o);
+        let (ca, cb) = (coverage(&a.image, BG) as f32, coverage(&b.image, BG) as f32);
+        eprintln!("coverage origin {ca}, far {cb}");
+        assert!((ca - cb).abs() / ca < 0.01, "{ca} vs {cb}");
+        save_png("sphere_origin_1e7", &b.image);
+        // Instance transforms with large translations are handled in f64 as well.
+        let mut s = Scene::new("moved");
+        s.add_mesh(uv_sphere(1.0, 32, 64, [0.0; 3]), None);
+        s.instances[0].transform[12] = 1.0e7;
+        let c = render(r, &s, &camera_at([1.0e7, 0.0, 0.0], 5.0), &o);
+        assert!(((coverage(&c.image, BG) as f32) - ca).abs() / ca < 0.01);
+    });
+}
+
+#[test]
+fn overlays_and_options_change_the_image() {
+    with_renderer(|r| {
+        let mut scene = sphere_scene(1.0, [0.0; 3]);
+        scene.add_mesh(plane(3.0, -1.0), None);
+        let cam = Camera { eye: [3.0, 2.5, 5.0], target: [0.0; 3], ..Default::default() };
+        let base_o = opts(320, 240);
+        let base = render(r, &scene, &cam, &base_o);
+        save_png("scene_base", &base.image);
+
+        let mut o = base_o.clone();
+        o.edges = true;
+        o.edge_color = [1.0, 1.0, 0.0];
+        let edges = render(r, &scene, &cam, &o);
+        assert!(diff_pixels(&base.image, &edges.image) > 200, "edges had no visible effect");
+        // Edge colour (yellow: high R and G, low B) shows up.
+        let yellowish = edges.image.rgba8.chunks_exact(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 120).count();
+        assert!(yellowish > 50, "no yellow edge pixels: {yellowish}");
+        save_png("scene_edges", &edges.image);
+
+        let mut o = base_o.clone();
+        o.grid = true;
+        let grid = render(r, &scene, &cam, &o);
+        assert!(diff_pixels(&base.image, &grid.image) > 200, "grid had no visible effect");
+        save_png("scene_grid", &grid.image);
+
+        let mut o = base_o.clone();
+        o.axes = true;
+        let axes = render(r, &scene, &cam, &o);
+        assert!(diff_pixels(&base.image, &axes.image) > 100, "axes had no visible effect");
+        save_png("scene_axes", &axes.image);
+
+        let mut o = base_o.clone();
+        o.shadows = true;
+        let shadows = render(r, &scene, &cam, &o);
+        assert!(diff_pixels(&base.image, &shadows.image) > 100, "shadows had no visible effect");
+        assert!(shadows.meta.approximations.iter().any(|a| a.contains("shadow map")));
+        // The shadow darkens the floor: the shadowed render is darker overall.
+        assert!(mean_luma(&shadows.image) < mean_luma(&base.image));
+        save_png("scene_shadows", &shadows.image);
+
+        let mut o = base_o.clone();
+        o.ambient_occlusion = true;
+        let ao = render(r, &scene, &cam, &o);
+        assert!(diff_pixels(&base.image, &ao.image) > 100, "AO had no visible effect");
+        assert!(ao.meta.approximations.iter().any(|a| a.contains("ambient occlusion")));
+        assert!(mean_luma(&ao.image) < mean_luma(&base.image));
+        save_png("scene_ao", &ao.image);
+
+        let mut o = base_o.clone();
+        o.tone_mapping = ToneMapping::Khronos;
+        o.exposure = 0.5;
+        let kh = render(r, &scene, &cam, &o);
+        assert!(diff_pixels(&base.image, &kh.image) > 1000);
+
+        let mut o = base_o.clone();
+        o.override_color = Some([1.0, 0.0, 0.0]);
+        o.override_metallic = Some(0.0);
+        o.override_roughness = Some(0.3);
+        let red = render(r, &scene, &cam, &o);
+        let c = pixel(&red.image, 160, 120);
+        assert!(c[0] > c[1] && c[0] > c[2], "override colour not applied: {c:?}");
+    });
+}
+
+#[test]
+fn points_lines_and_points_mode() {
+    with_renderer(|r| {
+        let empty = Scene::new("e");
+        let cam = camera_at([0.0; 3], 6.0);
+        let mut o = opts(200, 200);
+        o.point_size = 6.0;
+        let none = render(r, &empty, &cam, &o);
+
+        let mut pts = Scene::new("points");
+        pts.add_points(point_grid(10, 0.4));
+        let p = render(r, &pts, &cam, &o);
+        let cov = coverage(&p.image, BG);
+        assert!(cov > 500, "points coverage {cov}");
+        assert!(diff_pixels(&none.image, &p.image) > 500);
+        save_png("points_grid", &p.image);
+        // A bigger point size covers more pixels.
+        let mut big = o.clone();
+        big.point_size = 12.0;
+        let pb = render(r, &pts, &cam, &big);
+        assert!(coverage(&pb.image, BG) > cov);
+
+        // Line segments.
+        let mut lines = Scene::new("lines");
+        let mut m = MeshData { name: "wire".into(), ..Default::default() };
+        m.positions = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+        m.lines = vec![0, 1, 1, 2, 2, 3, 3, 0, 0, 2];
+        lines.add_mesh(m, None);
+        let l1 = render(r, &lines, &cam, &o);
+        assert!(coverage(&l1.image, BG) > 200, "lines not drawn");
+        let mut thick = o.clone();
+        thick.line_width = 5.0;
+        let l5 = render(r, &lines, &cam, &thick);
+        assert!(coverage(&l5.image, BG) > coverage(&l1.image, BG) * 2, "line width has no effect");
+        save_png("lines_wire", &l5.image);
+
+        // points_mode draws mesh vertices instead of triangles.
+        let sphere = sphere_scene(1.0, [0.0; 3]);
+        let solid = render(r, &sphere, &cam, &o);
+        let mut pm = o.clone();
+        pm.points_mode = true;
+        pm.point_size = 2.0;
+        let dots = render(r, &sphere, &cam, &pm);
+        assert!(coverage(&dots.image, BG) < coverage(&solid.image, BG));
+        assert!(coverage(&dots.image, BG) > 100);
+        save_png("sphere_points_mode", &dots.image);
+    });
+}
+
+#[test]
+fn scalar_colouring_point_and_cell_arrays() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut mesh = uv_sphere(1.0, 32, 64, [0.0; 3]);
+        let ys: Vec<f32> = mesh.positions.iter().map(|p| p[1]).collect();
+        mesh.scalars.push(ScalarArray {
+            name: "height".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: ys,
+            units: None,
+        });
+        let tris = mesh.indices.len() / 3;
+        mesh.scalars.push(ScalarArray {
+            name: "cell_id".into(),
+            location: ScalarLocation::Cell,
+            components: 1,
+            values: (0..tris).map(|i| (i % 64) as f32).collect(),
+            units: None,
+        });
+        let mut scene = Scene::new("scalars");
+        scene.add_mesh(mesh, None);
+        let o = opts(256, 256);
+        let plain = render(r, &scene, &cam, &o);
+
+        let mut so = o.clone();
+        so.scalar_coloring = Some("height".into());
+        so.colormap = "viridis".into();
+        let coloured = render(r, &scene, &cam, &so);
+        assert!(diff_pixels(&plain.image, &coloured.image) > 5000);
+        // Top is yellow-ish (viridis high), bottom is purple-ish (viridis low).
+        let top = pixel(&coloured.image, 128, 60);
+        let bottom = pixel(&coloured.image, 128, 196);
+        assert!(top[1] > bottom[1], "top {top:?} bottom {bottom:?}");
+        assert!(bottom[2] > bottom[1], "bottom should be bluish/purple: {bottom:?}");
+        save_png("scalar_point_viridis", &coloured.image);
+
+        // Empty name = first array; explicit range and another colormap change the result.
+        let mut first = so.clone();
+        first.scalar_coloring = Some(String::new());
+        let f = render(r, &scene, &cam, &first);
+        assert_eq!(f.image.hash(), coloured.image.hash());
+        let mut turbo = so.clone();
+        turbo.colormap = "turbo".into();
+        turbo.scalar_range = Some([-0.5, 0.5]);
+        let t = render(r, &scene, &cam, &turbo);
+        assert!(diff_pixels(&coloured.image, &t.image) > 5000);
+
+        // Cell array.
+        let mut co = o.clone();
+        co.scalar_coloring = Some("cell_id".into());
+        co.colormap = "inferno".into();
+        co.scalar_bar = true;
+        let cell = render(r, &scene, &cam, &co);
+        assert!(diff_pixels(&plain.image, &cell.image) > 5000);
+        save_png("scalar_cell_inferno_bar", &cell.image);
+
+        let mut bad = o.clone();
+        bad.scalar_coloring = Some("height".into());
+        bad.colormap = "not-a-map".into();
+        assert!(r.render(&scene, &cam, &bad).is_err());
+    });
+}
+
+#[test]
+fn anti_aliasing_modes_keep_dimensions_and_smooth_edges() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut imgs = Vec::new();
+        for aa in [AntiAliasing::None, AntiAliasing::Fxaa, AntiAliasing::Ssaa] {
+            let mut o = opts(201, 133);
+            o.anti_aliasing = aa;
+            let out = render(r, &scene, &cam, &o);
+            assert_eq!((out.image.width, out.image.height), (201, 133), "{aa:?}");
+            assert_eq!(out.image.rgba8.len(), 201 * 133 * 4);
+            if aa == AntiAliasing::Ssaa {
+                assert_eq!(out.meta.samples, 4);
+            }
+            save_png(&format!("aa_{aa:?}"), &out.image);
+            imgs.push(out.image);
+        }
+        assert!(diff_pixels(&imgs[0], &imgs[1]) > 50, "FXAA changed nothing");
+        assert!(diff_pixels(&imgs[0], &imgs[2]) > 50, "SSAA changed nothing");
+        // Anti-aliased edges contain more distinct grey levels than the aliased one.
+        let levels = |img: &igv_scene::Image| {
+            let mut s = std::collections::BTreeSet::new();
+            for p in img.rgba8.chunks_exact(4) {
+                s.insert(p[0]);
+            }
+            s.len()
+        };
+        assert!(levels(&imgs[2]) >= levels(&imgs[0]));
+    });
+}
+
+fn write_test_hdri(path: &str) {
+    let (w, h) = (128usize, 64usize);
+    let mut px = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let v = y as f32 / h as f32;
+            let u = x as f32 / w as f32;
+            let sky = [0.2 + 0.8 * (1.0 - v), 0.35 + 0.6 * (1.0 - v), 0.8 * (1.0 - v) + 0.1];
+            let mut c = if v < 0.5 { sky } else { [0.15, 0.1, 0.05] };
+            // A bright sun.
+            if (u - 0.3).abs() < 0.03 && (v - 0.25).abs() < 0.06 {
+                c = [40.0, 36.0, 28.0];
+            }
+            px.push(image::Rgb(c));
+        }
+    }
+    let _ = std::fs::create_dir_all(OUT_DIR);
+    let file = std::fs::File::create(path).unwrap();
+    image::codecs::hdr::HdrEncoder::new(std::io::BufWriter::new(file)).encode(&px, w, h).unwrap();
+}
+
+#[test]
+fn metallic_sphere_with_hdri_is_not_black() {
+    with_renderer(|r| {
+        let hdri = format!("{OUT_DIR}/test_env.hdr");
+        write_test_hdri(&hdri);
+        let mut scene = Scene::new("metal");
+        scene.materials.push(PbrMaterial {
+            base_color: [0.95, 0.8, 0.5, 1.0],
+            metallic: 1.0,
+            roughness: 0.25,
+            ..Default::default()
+        });
+        scene.add_mesh(uv_sphere(1.0, 48, 96, [0.0; 3]), Some(0));
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = opts(256, 256);
+        // Without an HDRI the neutral gradient environment already keeps metals from going black.
+        let no_hdri = render(r, &scene, &cam, &o);
+        let centre = pixel(&no_hdri.image, 128, 128);
+        assert!(u32::from(centre[0]) + u32::from(centre[1]) + u32::from(centre[2]) > 90, "gradient env: {centre:?}");
+        save_png("metal_gradient_env", &no_hdri.image);
+
+        o.hdri_file = Some(hdri.clone());
+        o.hdri_skybox = true;
+        let out = render(r, &scene, &cam, &o);
+        let disc: Vec<[u8; 4]> = (0..256u32)
+            .flat_map(|y| (0..256u32).map(move |x| (x, y)))
+            .filter(|(x, y)| {
+                let (dx, dy) = (*x as f32 - 128.0, *y as f32 - 128.0);
+                dx * dx + dy * dy < 60.0 * 60.0
+            })
+            .map(|(x, y)| pixel(&out.image, x, y))
+            .collect();
+        let mean: f32 = disc.iter().map(|p| (f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])) / 3.0).sum::<f32>()
+            / disc.len() as f32;
+        eprintln!("metal+hdri mean disc brightness {mean:.1}");
+        assert!(mean > 40.0, "metallic sphere is too dark: {mean}");
+        // The skybox replaces the plain background.
+        let corner = pixel(&out.image, 2, 2);
+        assert!(u32::from(corner[0]) + u32::from(corner[1]) + u32::from(corner[2]) > 30, "skybox missing: {corner:?}");
+        assert!(out.meta.approximations.iter().any(|a| a.contains("image-based lighting")));
+        save_png("metal_hdri_skybox", &out.image);
+
+        // Cached the second time: identical result.
+        let again = render(r, &scene, &cam, &o);
+        assert_eq!(out.image.hash(), again.image.hash());
+
+        // Missing HDRI is an error, not a panic.
+        let mut bad = o.clone();
+        bad.hdri_file = Some(format!("{OUT_DIR}/does-not-exist.hdr"));
+        assert!(r.render(&scene, &cam, &bad).is_err());
+    });
+}
+
+#[test]
+fn translucency_uses_weighted_oit() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("glass");
+        scene.materials.push(PbrMaterial {
+            base_color: [1.0, 0.2, 0.2, 0.4],
+            alpha_mode: AlphaMode::Blend,
+            ..Default::default()
+        });
+        scene.materials.push(matte([0.2, 0.4, 1.0, 1.0]));
+        scene.add_mesh(uv_sphere(1.0, 32, 64, [0.0; 3]), Some(0));
+        let mut back = uv_sphere(0.5, 32, 64, [0.0; 3]);
+        back.name = "inner".into();
+        scene.add_mesh(back, Some(1));
+        let cam = camera_at([0.0; 3], 5.0);
+        let o = opts(256, 256);
+        let out = render(r, &scene, &cam, &o);
+        assert!(out.meta.approximations.iter().any(|a| a == "weighted blended OIT"));
+        save_png("oit_glass", &out.image);
+        // Inner blue sphere still visible through the translucent shell.
+        let c = pixel(&out.image, 128, 128);
+        assert!(c[2] > 40, "inner sphere hidden: {c:?}");
+        // The shell outside the inner sphere is tinted red over the black background.
+        let shell = pixel(&out.image, 128 + 70, 128);
+        assert!(shell[0] > 15, "translucent shell missing: {shell:?}");
+
+        // Global opacity makes an opaque scene translucent.
+        let mut op = scene.clone();
+        op.materials[0].alpha_mode = AlphaMode::Opaque;
+        op.touch();
+        let mut oo = o.clone();
+        oo.opacity = Some(0.5);
+        let t = render(r, &op, &cam, &oo);
+        assert!(t.meta.approximations.iter().any(|a| a == "weighted blended OIT"));
+        save_png("oit_global_opacity", &t.image);
+    });
+}
+
+fn checker(size: u32, srgb: bool) -> Texture {
+    let mut rgba8 = Vec::new();
+    for y in 0..size {
+        for x in 0..size {
+            let on = ((x / 8) + (y / 8)) % 2 == 0;
+            let v = if on { 230 } else { 30 };
+            rgba8.extend_from_slice(&[v, if on { 200 } else { 60 }, 40, 255]);
+        }
+    }
+    Texture { name: "checker".into(), width: size, height: size, srgb, rgba8 }
+}
+
+#[test]
+fn textures_normal_maps_alpha_mask_and_lights() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 5.0);
+        let o = opts(256, 256);
+        // Base colour texture.
+        let mut scene = Scene::new("textured");
+        scene.textures.push(checker(64, true));
+        scene.materials.push(PbrMaterial { base_color_texture: Some(0), ..Default::default() });
+        scene.add_mesh(uv_sphere(1.0, 48, 96, [0.0; 3]), Some(0));
+        let tex = render(r, &scene, &cam, &o);
+        save_png("textured_checker", &tex.image);
+        let plain = render(r, &sphere_scene(1.0, [0.0; 3]), &cam, &o);
+        assert!(diff_pixels(&plain.image, &tex.image) > 5000);
+
+        // Normal map with derivative-based and data tangents.
+        let mut nm = Texture { name: "bumps".into(), width: 32, height: 32, srgb: false, rgba8: Vec::new() };
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let k = f32::from(((x / 4 + y / 4) % 2) as u8);
+                let n = glam::Vec3::new((k - 0.5) * 1.2, 0.0, 1.0).normalize();
+                nm.rgba8.extend_from_slice(&[
+                    ((n.x * 0.5 + 0.5) * 255.0) as u8,
+                    ((n.y * 0.5 + 0.5) * 255.0) as u8,
+                    ((n.z * 0.5 + 0.5) * 255.0) as u8,
+                    255,
+                ]);
+            }
+        }
+        for with_tangents in [true, false] {
+            let mut s = Scene::new("normal-mapped");
+            s.textures.push(nm.clone());
+            s.materials.push(PbrMaterial { normal_texture: Some(0), normal_scale: 1.0, ..Default::default() });
+            let mut m = uv_sphere(1.0, 48, 96, [0.0; 3]);
+            if !with_tangents {
+                m.tangents = None;
+            }
+            s.add_mesh(m, Some(0));
+            let out = render(r, &s, &cam, &o);
+            assert!(
+                diff_pixels(&plain.image, &out.image) > 3000,
+                "normal map had no effect (tangents={with_tangents})"
+            );
+            save_png(if with_tangents { "normal_map_tangents" } else { "normal_map_derivatives" }, &out.image);
+        }
+
+        // Alpha mask cuts holes: the checker alpha channel is 0 on half the squares.
+        let mut masked = Scene::new("masked");
+        let mut t = checker(64, true);
+        for p in t.rgba8.chunks_exact_mut(4) {
+            p[3] = if p[0] > 100 { 255 } else { 0 };
+        }
+        masked.textures.push(t);
+        masked.materials.push(PbrMaterial {
+            base_color_texture: Some(0),
+            alpha_mode: AlphaMode::Mask,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            ..Default::default()
+        });
+        masked.add_mesh(uv_sphere(1.0, 48, 96, [0.0; 3]), Some(0));
+        let m = render(r, &masked, &cam, &o);
+        save_png("alpha_mask", &m.image);
+        let (cm, ct) = (coverage(&m.image, BG), coverage(&tex.image, BG));
+        assert!(cm < ct * 8 / 10, "alpha mask did not cut holes: masked {cm} vs textured {ct}");
+
+        // Scene lights replace the light kit; a light from the right lights the right half.
+        let mut lit = sphere_scene(1.0, [0.0; 3]);
+        lit.lights.push(Light {
+            kind: LightKind::Directional,
+            color: [1.0, 1.0, 1.0],
+            intensity: 3.0,
+            position: [0.0; 3],
+            direction: [-1.0, 0.0, -0.3],
+            cone: 0.0,
+        });
+        let mut dark_env = o.clone();
+        dark_env.hdri_ambient = true;
+        let l = render(r, &lit, &cam, &dark_env);
+        let right = pixel(&l.image, 128 + 55, 128);
+        let left = pixel(&l.image, 128 - 55, 128);
+        assert!(right[0] > left[0], "right {right:?} left {left:?}");
+        save_png("scene_light_right", &l.image);
+
+        // Point and spot lights render without error and light the sphere.
+        let mut pl = sphere_scene(1.0, [0.0; 3]);
+        pl.lights.push(Light {
+            kind: LightKind::Point,
+            color: [1.0, 0.9, 0.8],
+            intensity: 40.0,
+            position: [2.0, 2.0, 3.0],
+            direction: [0.0; 3],
+            cone: 0.0,
+        });
+        pl.lights.push(Light {
+            kind: LightKind::Spot,
+            color: [0.5, 0.5, 1.0],
+            intensity: 60.0,
+            position: [-2.0, 1.0, 3.0],
+            direction: [0.6, -0.2, -1.0],
+            cone: 0.6,
+        });
+        let p = render(r, &pl, &cam, &o);
+        assert!(coverage(&p.image, BG) > 5000);
+        save_png("point_spot_lights", &p.image);
+    });
+}
+
+#[test]
+fn orthographic_and_instancing() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("instanced");
+        let mi = {
+            scene.meshes.push(uv_sphere(0.4, 24, 48, [0.0; 3]));
+            scene.meshes.len() - 1
+        };
+        scene.materials.push(matte([0.9, 0.3, 0.2, 1.0]));
+        for k in 0..5 {
+            let mut t = glam::DMat4::from_translation(glam::DVec3::new(k as f64 - 2.0, 0.0, 0.0));
+            t.w_axis.y = 0.2 * k as f64;
+            scene.instances.push(Instance {
+                name: format!("i{k}"),
+                geometry: igv_scene::Geometry::Mesh(mi),
+                material: Some(0),
+                transform: t.to_cols_array(),
+                visible: k != 3,
+                source_id: k,
+            });
+        }
+        scene.touch();
+        let cam = Camera {
+            projection: igv_scene::Projection::Orthographic { height: 3.0 },
+            eye: [0.0, 0.0, 10.0],
+            ..Default::default()
+        };
+        let mut o = opts(320, 120);
+        o.anti_aliasing = AntiAliasing::None;
+        let out = render(r, &scene, &cam, &o);
+        let cov = coverage(&out.image, BG);
+        // 4 visible spheres of radius 0.4 at 40 px / unit.
+        let expected = 4.0 * std::f32::consts::PI * 16.0 * 16.0;
+        assert!((cov as f32 - expected).abs() / expected < 0.25, "coverage {cov}, expected ~{expected}");
+        save_png("ortho_instances", &out.image);
+    });
+}
+
+#[test]
+fn render_to_view_supports_swapchain_formats() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let o = opts(64, 64);
+        let reference = render(r, &scene, &cam, &o);
+        // Each format is also rendered through an identity final shader, which must not change the pixels.
+        let mut o_id = o.clone();
+        o_id.final_shader = Some("vec4 pixel(vec2 uv) { return texture(source, uv); }".into());
+        for (format, with_shader) in [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ]
+        .into_iter()
+        .flat_map(|f| [(f, false), (f, true)])
+        {
+            let o = if with_shader { &o_id } else { &o };
+            let dev = r.device().clone();
+            let q = r.queue().clone();
+            let tex = dev.create_texture(&wgpu::TextureDescriptor {
+                label: Some("swapchain stand-in"),
+                size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let meta = r.render_to_view(&scene, &cam, o, &view, format, 64, 64).expect("render_to_view");
+            assert!(meta.frame_ms >= 0.0);
+            let buf = dev.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256 * 64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = dev.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(64),
+                    },
+                },
+                wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            );
+            q.submit([enc.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            buf.slice(..).map_async(wgpu::MapMode::Read, move |res| tx.send(res).unwrap());
+            dev.poll(wgpu::Maintain::Wait);
+            rx.recv().unwrap().unwrap();
+            let data = buf.slice(..).get_mapped_range();
+            let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+            let i = (32 * 256 + 32 * 4) as usize;
+            let (rr, bb) = if bgra { (data[i + 2], data[i]) } else { (data[i], data[i + 2]) };
+            let c = pixel(&reference.image, 32, 32);
+            let tol = 6i32;
+            assert!(
+                (i32::from(rr) - i32::from(c[0])).abs() <= tol && (i32::from(bb) - i32::from(c[2])).abs() <= tol,
+                "{format:?} (final shader {with_shader}): got r={rr} b={bb}, reference {c:?}"
+            );
+        }
+        // Unsupported formats are an error.
+        let dev = r.device().clone();
+        let tex = dev.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let v = tex.create_view(&Default::default());
+        assert!(r.render_to_view(&scene, &cam, &o, &v, wgpu::TextureFormat::Rgba16Float, 8, 8).is_err());
+    });
+}
+
+#[test]
+fn scene_changes_are_picked_up_via_revision() {
+    with_renderer(|r| {
+        let mut scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let o = opts(128, 128);
+        let a = render(r, &scene, &cam, &o);
+        scene.meshes[0].positions.iter_mut().for_each(|p| {
+            p[0] *= 0.5;
+            p[1] *= 0.5;
+            p[2] *= 0.5;
+        });
+        scene.touch();
+        let b = render(r, &scene, &cam, &o);
+        assert!(coverage(&b.image, BG) < coverage(&a.image, BG) * 6 / 10);
+        // Hiding the only instance gives an empty frame.
+        scene.instances[0].visible = false;
+        let c = render(r, &scene, &cam, &o);
+        assert_eq!(coverage(&c.image, BG), 0);
+    });
+}
+
+#[test]
+fn all_pipelines_validate() {
+    with_renderer(|r| {
+        r.prepare_pipelines(wgpu::TextureFormat::Bgra8UnormSrgb).expect("pipelines");
+        r.prepare_pipelines(wgpu::TextureFormat::Rgba8Unorm).expect("pipelines");
+    });
+}
+
+/// Run with `cargo test -p igv-render-wgpu --release -- --ignored --nocapture`.
+#[test]
+#[ignore = "slow: builds and renders a 10M triangle sphere"]
+fn ten_million_triangles_render() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("10M");
+        scene.add_mesh(uv_sphere(1.0, 1581, 3162, [0.0; 3]), None);
+        let tris = scene.meshes[0].triangle_count();
+        assert!(tris >= 9_900_000, "{tris}");
+        let t = std::time::Instant::now();
+        let o = opts(1920, 1080);
+        let first = render(r, &scene, &camera_at([0.0; 3], 5.0), &o);
+        eprintln!("10M triangles: first frame {:.0} ms (upload included)", t.elapsed().as_secs_f64() * 1e3);
+        let t = std::time::Instant::now();
+        let again = render(r, &scene, &camera_at([0.0; 3], 5.0), &o);
+        eprintln!("10M triangles: steady frame {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        assert_eq!(first.image.hash(), again.image.hash());
+        assert!(coverage(&first.image, BG) > 100_000);
+    });
+}
+
+/// Mean absolute per-channel difference over pixels that are covered in either image.
+fn covered_diff(a: &igv_scene::Image, b: &igv_scene::Image) -> f32 {
+    let (mut sum, mut n) = (0.0f32, 0usize);
+    for (p, q) in a.rgba8.chunks_exact(4).zip(b.rgba8.chunks_exact(4)) {
+        if p[..3] != BG && p[..3] != [0, 0, 0] || q[..3] != BG && q[..3] != [0, 0, 0] {
+            sum += (0..3).map(|i| (f32::from(p[i]) - f32::from(q[i])).abs()).sum::<f32>() / 3.0;
+            n += 1;
+        }
+    }
+    sum / n.max(1) as f32
+}
+
+#[test]
+fn meshes_without_normals_are_flat_shaded_from_screen_derivatives() {
+    with_renderer(|r| {
+        // The same cube three ways: explicit flat normals (reference), no normals at all, and smoothed normals.
+        let reference = cube(1.0);
+        let mut none = cube(1.0);
+        none.normals = None;
+        // A shared-corner cube (8 vertices) cannot carry flat normals; smoothing averages the three faces meeting
+        // at each corner and rounds the cube off, while no normals at all must still give crisp faces.
+        let corners: Vec<[f32; 3]> =
+            (0..8).map(|i| [(i & 1) as f32 - 0.5, ((i >> 1) & 1) as f32 - 0.5, ((i >> 2) & 1) as f32 - 0.5]).collect();
+        let mut shared = MeshData { name: "shared".into(), positions: corners, ..Default::default() };
+        for t in &reference
+            .indices
+            .chunks_exact(3)
+            .map(|t| {
+                // Map each reference corner back to its shared-corner index through its position.
+                let key = |i: u32| {
+                    let p = reference.positions[i as usize];
+                    ((p[0] > 0.0) as u32) | (((p[1] > 0.0) as u32) << 1) | (((p[2] > 0.0) as u32) << 2)
+                };
+                [key(t[0]), key(t[1]), key(t[2])]
+            })
+            .collect::<Vec<_>>()
+        {
+            shared.indices.extend_from_slice(t);
+        }
+        let mut shared_smooth = shared.clone();
+        shared_smooth.compute_normals();
+        let mut shared_none = shared.clone();
+        shared_none.normals = None;
+        assert!(shared_none.normals.is_none() && shared_smooth.normals.is_some());
+
+        let cam =
+            igv_scene::Camera { eye: [2.2, 1.8, 2.6], target: [0.0; 3], up: [0.0, 1.0, 0.0], ..Default::default() };
+        let o = opts(160, 160);
+        let mut draw = |m: &MeshData| {
+            let mut s = Scene::new("cube");
+            s.add_mesh(m.clone(), None);
+            render(r, &s, &cam, &o).image
+        };
+        let img_ref = draw(&reference);
+        let img_none = draw(&none);
+        let img_shared_none = draw(&shared_none);
+        let img_shared_smooth = draw(&shared_smooth);
+        save_png("normals_none_cube", &img_none);
+        save_png("normals_none_shared_cube", &img_shared_none);
+        save_png("normals_smooth_shared_cube", &img_shared_smooth);
+
+        assert!(coverage(&img_none, BG) > 160 * 160 / 8, "cube is visible without normals");
+        // Derivative normals equal the true face normals, so the image matches the explicit-normal reference.
+        let d = covered_diff(&img_ref, &img_none);
+        assert!(d < 2.0, "flat shading without normals should match explicit flat normals, mean diff {d}");
+        // A shared-corner cube without normals is still crisp flat shading (same look)...
+        let d_shared = covered_diff(&img_ref, &img_shared_none);
+        assert!(d_shared < 2.0, "shared-corner cube without normals, mean diff {d_shared}");
+        // ...whereas smoothing its corner normals visibly rounds the faces off.
+        let d_smooth = covered_diff(&img_ref, &img_shared_smooth);
+        assert!(
+            d_smooth > 6.0 * d_shared.max(0.2),
+            "smoothed cube must differ clearly (smooth {d_smooth}, none {d_shared})"
+        );
+    });
+}
+
+fn blue_quad_scene(unlit: bool) -> Scene {
+    let mut s = Scene::new("unlit");
+    let mesh = MeshData {
+        name: "quad".into(),
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    s.materials.push(PbrMaterial { base_color: [0.0, 0.0, 1.0, 1.0], unlit, ..matte([0.0, 0.0, 1.0, 1.0]) });
+    s.add_mesh(mesh, Some(0));
+    // The only light travels +Z, i.e. it hits the back of the quad that faces the camera.
+    s.lights.push(Light {
+        kind: LightKind::Directional,
+        color: [1.0; 3],
+        intensity: 3.0,
+        position: [0.0; 3],
+        direction: [0.0, 0.0, 1.0],
+        cone: 0.0,
+    });
+    s
+}
+
+#[test]
+fn unlit_material_renders_plain_saturated_colour() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 4.0);
+        let mut o = opts(128, 128);
+        o.anti_aliasing = AntiAliasing::None;
+        o.tone_mapping = ToneMapping::None;
+        let u = render(r, &blue_quad_scene(true), &cam, &o);
+        let c = pixel(&u.image, 64, 64);
+        assert!(c[2] == 255 && c[0] < 40 && c[1] < 40, "unlit centre {c:?}");
+        assert!(u.meta.approximations.iter().any(|a| a.contains("unlit")));
+        save_png("unlit_blue", &u.image);
+        let l = render(r, &blue_quad_scene(false), &cam, &o);
+        save_png("lit_blue", &l.image);
+        assert_ne!(c, pixel(&l.image, 64, 64), "lit and unlit must differ");
+        o.tone_mapping = ToneMapping::Aces;
+        let ua = render(r, &blue_quad_scene(true), &cam, &o);
+        let la = render(r, &blue_quad_scene(false), &cam, &o);
+        save_png("unlit_blue_aces", &ua.image);
+        assert_ne!(pixel(&ua.image, 64, 64), pixel(&la.image, 64, 64));
+    });
+}
+
+/// Unlit quad textured with a left-red / right-green split; `xf` is its `KHR_texture_transform`.
+fn split_texture_quad(xf: Option<igv_scene::UvTransform>) -> Scene {
+    let mut s = Scene::new("uv-transform");
+    let mut t = Texture { name: "split".into(), width: 8, height: 8, srgb: false, rgba8: Vec::new() };
+    for _y in 0..8 {
+        for x in 0..8 {
+            t.rgba8.extend_from_slice(if x < 4 { &[255, 0, 0, 255] } else { &[0, 255, 0, 255] });
+        }
+    }
+    s.textures.push(t);
+    let mut m = PbrMaterial { base_color_texture: Some(0), unlit: true, ..Default::default() };
+    m.uv_transforms.base_color = xf;
+    s.materials.push(m);
+    let mesh = MeshData {
+        name: "quad".into(),
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+        uvs: Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    };
+    s.add_mesh(mesh, Some(0));
+    s
+}
+
+#[test]
+fn khr_texture_transform_remaps_uvs() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 4.0);
+        let mut o = opts(128, 128);
+        o.anti_aliasing = AntiAliasing::None;
+        o.tone_mapping = ToneMapping::None;
+        let plain = render(r, &split_texture_quad(None), &cam, &o);
+        let (l, rt) = (pixel(&plain.image, 40, 64), pixel(&plain.image, 88, 64));
+        assert!(l[0] > 200 && l[1] < 40, "plain left should be red {l:?}");
+        assert!(rt[1] > 200 && rt[0] < 40, "plain right should be green {rt:?}");
+        // u' = 0.5 u + 0.5 samples only the green half.
+        let xf = igv_scene::UvTransform { offset: [0.5, 0.0], rotation: 0.0, scale: [0.5, 1.0] };
+        let out = render(r, &split_texture_quad(Some(xf)), &cam, &o);
+        save_png("uv_transform_offset_scale", &out.image);
+        let (l, rt) = (pixel(&out.image, 40, 64), pixel(&out.image, 88, 64));
+        assert!(l[1] > 200 && l[0] < 40, "transformed left should be green {l:?}");
+        assert!(rt[1] > 200 && rt[0] < 40, "transformed right should be green {rt:?}");
+    });
+}
+
+/// Bounding box (min_x, min_y, max_x, max_y) of non-background pixels.
+fn extent(img: &igv_scene::Image) -> (u32, u32, u32, u32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            if pixel(img, x, y)[..3].iter().any(|&c| c > 12) {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    (x0, y0, x1, y1)
+}
+
+#[test]
+fn point_sprite_shapes() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("one point");
+        scene.add_points(PointData {
+            name: "p".into(),
+            positions: vec![[0.0, 0.0, 0.0]],
+            colors: Some(vec![[1.0, 1.0, 1.0, 1.0]]),
+            ..Default::default()
+        });
+        let cam = camera_at([0.0; 3], 6.0);
+        let lit = |img: &igv_scene::Image, x: i32, y: i32| i32::from(pixel(img, x as u32, y as u32)[0]);
+        for (sprites, name) in [
+            (PointSprites::Sphere, "sphere"),
+            (PointSprites::Gaussian, "gaussian"),
+            (PointSprites::Circle, "circle"),
+            (PointSprites::Stddev, "stddev"),
+            (PointSprites::Bound, "bound"),
+            (PointSprites::Cross, "cross"),
+        ] {
+            let mut o = opts(200, 200);
+            o.point_sprites = sprites;
+            o.point_sprites_size = 0.3;
+            o.point_sprites_absolute_size = true;
+            o.anti_aliasing = AntiAliasing::None;
+            o.tone_mapping = ToneMapping::None;
+            let out = render(r, &scene, &cam, &o);
+            save_png(&format!("sprite_{name}"), &out.image);
+            let (x0, y0, x1, y1) = extent(&out.image);
+            assert!(x1 > x0 + 20 && y1 > y0 + 20, "{name}: nothing drawn ({x0},{y0},{x1},{y1})");
+            let (cx, cy) = (((x0 + x1) / 2) as i32, ((y0 + y1) / 2) as i32);
+            let hw = ((x1 - x0) / 2) as i32;
+            let at = |dx: f32, dy: f32| lit(&out.image, cx + (dx * hw as f32) as i32, cy + (dy * hw as f32) as i32);
+            let on = 120;
+            let off = 12;
+            match sprites {
+                PointSprites::Sphere => {
+                    assert!(at(0.0, 0.0) > on, "sphere centre {}", at(0.0, 0.0));
+                    assert!(at(0.0, 0.0) > at(0.6, 0.0) && at(0.6, 0.0) > at(0.9, 0.0), "sphere shading falloff");
+                    assert!(at(0.85, 0.85) < off, "sphere corner");
+                }
+                PointSprites::Gaussian => {
+                    assert!(at(0.0, 0.0) > on, "gaussian centre");
+                    let mid = at(0.3, 0.0);
+                    assert!(mid > off && mid < at(0.0, 0.0), "gaussian falloff {mid}");
+                    assert!(at(0.85, 0.85) < off, "gaussian corner");
+                }
+                PointSprites::Circle => {
+                    assert!(at(0.0, 0.0) < off, "circle outline is hollow");
+                    assert!(at(0.5, 0.0) < off && at(0.85, 0.85) < off, "circle interior/corner");
+                    assert!((1..=4).map(|d| lit(&out.image, x1 as i32 - d, cy)).max().unwrap() > on, "circle ring");
+                }
+                PointSprites::Stddev => {
+                    assert!(at(0.0, 0.0) > on, "stddev centre disc");
+                    assert!(at(0.85, 0.85) < off, "stddev corner");
+                    let r1 = (0..hw).find(|&d| lit(&out.image, cx + d, cy) < off).unwrap_or(hw);
+                    assert!(hw as f32 >= 2.7 * r1 as f32, "stddev outer 3-sigma ring: hw {hw}, disc radius {r1}");
+                }
+                PointSprites::Bound => {
+                    assert!(at(0.0, 0.0) < off, "bound is hollow");
+                    assert!((1..=4).map(|d| lit(&out.image, x1 as i32 - d, cy)).max().unwrap() > on, "bound edge");
+                    assert!((1..=4).map(|d| lit(&out.image, cx, y1 as i32 - d)).max().unwrap() > on, "bound edge (y)");
+                }
+                PointSprites::Cross => {
+                    assert!(at(0.0, 0.0) > on, "cross centre");
+                    assert!(at(0.8, 0.0) > on && at(0.0, 0.8) > on, "cross arms");
+                    assert!(at(0.5, 0.5) < off && at(0.85, 0.85) < off, "cross corners are empty");
+                }
+                PointSprites::None => unreachable!(),
+            }
+            assert!(
+                out.meta.approximations.iter().any(|a| a.contains("point sprites")),
+                "{name}: missing approximation note"
+            );
+        }
+    });
+}
+
+#[test]
+fn point_sprites_size_scales_with_scene_and_none_is_legacy() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("grid");
+        scene.add_points(point_grid(3, 1.0));
+        let cam = camera_at([0.0; 3], 8.0);
+        let mut o = opts(200, 200);
+        o.anti_aliasing = AntiAliasing::None;
+        let legacy = render(r, &scene, &cam, &o);
+        let mut none = o.clone();
+        none.point_sprites = PointSprites::None;
+        assert_eq!(render(r, &scene, &cam, &none).image.rgba8, legacy.image.rgba8, "none must equal the default");
+        let mut s1 = o.clone();
+        s1.point_sprites = PointSprites::Circle;
+        s1.point_sprites_size = 10.0;
+        let a = extent(&render(r, &scene, &cam, &s1).image);
+        s1.point_sprites_size = 40.0;
+        let b = extent(&render(r, &scene, &cam, &s1).image);
+        assert!(b.2 - b.0 > a.2 - a.0, "bigger point_sprites_size must give bigger sprites");
+        // A sprite type also draws mesh vertices (implies points_mode).
+        let mut m = o.clone();
+        m.point_sprites = PointSprites::Cross;
+        m.point_sprites_size = 2.0;
+        let sphere = sphere_scene(1.0, [0.0; 3]);
+        let solid = render(r, &sphere, &camera_at([0.0; 3], 5.0), &opts(200, 200));
+        let dots = render(r, &sphere, &camera_at([0.0; 3], 5.0), &m);
+        assert!(coverage(&dots.image, BG) < coverage(&solid.image, BG) / 2);
+    });
+}
+
+/// F3D's final-shader examples (`tests/final_shaders/*.glsl`) through the headless path.
+#[test]
+fn final_shader_examples_and_errors() {
+    const NEGATIVE: &str = include_str!("final_shaders/negative.glsl");
+    const VIGNETTE: &str = include_str!("final_shaders/vignette.glsl");
+    const BOX_BLUR: &str = include_str!("final_shaders/box_blur.glsl");
+    const OSCILLATING: &str = include_str!("final_shaders/oscillating.glsl");
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let base = opts(96, 64);
+        let reference = render(r, &scene, &cam, &base);
+        let with = |r: &mut igv_render_wgpu::WgpuRenderer, code: &str, time: f32| {
+            let mut o = base.clone();
+            o.final_shader = Some(code.into());
+            o.final_shader_time = time;
+            render(r, &scene, &cam, &o).image
+        };
+
+        // Negative: every channel is inverted.
+        let neg = with(r, NEGATIVE, 0.0);
+        for (x, y) in [(0, 0), (48, 32), (20, 50), (90, 10)] {
+            let (a, b) = (pixel(&reference.image, x, y), pixel(&neg, x, y));
+            for c in 0..3 {
+                assert!((255 - i32::from(a[c]) - i32::from(b[c])).abs() <= 2, "({x},{y}) {a:?} {b:?}");
+            }
+        }
+        save_png("final_shader_negative", &neg);
+
+        // Identity (also checks the v flip is consistent: texture(source, uv) at a GL uv maps back to the same pixel).
+        let id = with(r, "vec4 pixel(vec2 uv) { return texture(source, uv); }", 0.0);
+        assert!(diff_pixels(&reference.image, &id) < 20, "identity changed {} px", diff_pixels(&reference.image, &id));
+
+        // uv origin is the bottom-left: v grows upwards.
+        let g = with(r, "vec4 pixel(vec2 uv) { return vec4(uv.y, uv.x, 0.0, 1.0); }", 0.0);
+        let (top, bottom, left, right) = (pixel(&g, 48, 0), pixel(&g, 48, 63), pixel(&g, 0, 32), pixel(&g, 95, 32));
+        assert!(top[0] > 245 && bottom[0] < 10, "v: top {top:?} bottom {bottom:?}");
+        assert!(right[1] > 245 && left[1] < 10, "u: left {left:?} right {right:?}");
+
+        // Vignette darkens the corners and keeps the centre.
+        let vg = with(r, VIGNETTE, 0.0);
+        assert_eq!(&pixel(&vg, 0, 0)[..3], &[0, 0, 0]);
+        let (a, b) = (pixel(&reference.image, 48, 32), pixel(&vg, 48, 32));
+        assert!((i32::from(a[0]) - i32::from(b[0])).abs() <= 6, "{a:?} {b:?}");
+        assert!(mean_luma(&vg) < mean_luma(&reference.image));
+
+        // Box blur smooths the sphere silhouette and keeps the mean brightness about equal.
+        let blur = with(r, BOX_BLUR, 0.0);
+        assert!(diff_pixels(&reference.image, &blur) > 100);
+        assert!((mean_luma(&blur) - mean_luma(&reference.image)).abs() < 8.0);
+        save_png("final_shader_box_blur", &blur);
+
+        // Time uniform: different times give different images.
+        let (t0, t1) = (with(r, OSCILLATING, 0.0), with(r, OSCILLATING, 2.0));
+        assert!(diff_pixels(&t0, &t1) > 1000);
+
+        // A shader that does not compile is an error, not a panic, and the renderer still works afterwards.
+        let mut o = base.clone();
+        o.final_shader = Some("vec4 pixel(vec2 uv) { return vec4(nope); }".into());
+        let Err(err) = r.render(&scene, &cam, &o) else { panic!("bad shader must fail") };
+        assert!(err.to_string().contains("final shader"), "{err}");
+        assert_eq!(diff_pixels(&reference.image, &render(r, &scene, &cam, &base).image), 0);
+    });
+}

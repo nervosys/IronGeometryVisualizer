@@ -1,0 +1,38 @@
+[package]
+name = "igv-cli"
+description = "igv: a fast, lightweight, agent-first 3D file viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "igv"
+path = "src/main.rs"
+
+[features]
+default = ["window", "rtx", "native-cad"]
+# Interactive window (winit + egui). Headless/agent-only builds can drop it.
+window = ["dep:igv-app"]
+# NVIDIA RTX path tracer (Vulkan ray tracing). Falls back cleanly at run time without RT hardware.
+rtx = ["dep:igv-render-rtx"]
+# Native CAD formats (CATIA, NX, Creo, SolidWorks, Inventor, ...) through IronGeometryConverter/cadmpeg.
+native-cad = ["igv-load/native-cad"]
+
+[dependencies]
+igv-scene.workspace = true
+igv-command.workspace = true
+# 3MF and SPZ are small (zip/roxmltree/flate2), so every build reads them; native CAD stays optional.
+igv-load = { workspace = true, default-features = false, features = ["threemf", "spz"] }
+igv-render-wgpu.workspace = true
+igv-agent.workspace = true
+igv-app = { workspace = true, optional = true }
+igv-render-rtx = { workspace = true, optional = true }
+clap.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+env_logger.workspace = true
+log.workspace = true
+regex = "1"
+iron-formats.workspace = true

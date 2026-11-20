@@ -1,0 +1,377 @@
+# IronGeometryVisualizer: plan and checklists
+
+Status: 2026-11-19. About 29k lines of Rust across 11 crates, plus WGSL and GLSL shaders. Most of phases 0–4, 6 and 7
+is implemented. **Nothing is committed yet, and the workspace does not build**: the 2026-11-19 reorganisation of
+`~/dev/nervosys` moved this repository, the converter and Physicality, so every out-of-repo path dependency is broken.
+Milestone M0 fixes that.
+
+`reference/f3d` is an unmodified clone of F3D (master 0ace3c22, 2026-06-09). It serves as the behavioural spec, and
+F3D 4.0 at `C:/Program Files/F3D` is the performance and image baseline. `docs/F3D_PARITY.md` tracks parity feature
+by feature.
+
+## 1. Goal
+
+From the user, 2026-11-16: "an agentic-first fast lightweight hardware-accelerate port of VTK+F3D to Rust that can be
+used as a general 3D file viewer that is faster and lighter than F3D while supporting more file formats via
+IronGeometryConverter. It should support physically based rendering (PBR) and real-time ray- and path-tracing via
+NVIDIA RTX as well. It should also be compatible with the Physicality suite."
+
+That breaks down into four goals:
+
+- faster to first frame and lighter in binary size and memory than F3D, measured, not asserted;
+- more file formats than F3D, by loading everything through IronGeometryConverter;
+- PBR on every GPU, plus real-time ray and path tracing on NVIDIA RTX;
+- compatible with the Physicality suite: its scene model, its `Renderer` trait and its field provenance.
+
+## 2. Principles
+
+1. **Agent first.** Every feature is a typed command with a JSON schema before it gets a button or a key. Headless
+   is the default; the window is a client of the same command layer. Errors are structured.
+2. **Port behaviour, not code.** Port F3D's observable behaviour and use F3D as the oracle. No VTK, no C++ in the
+   default build.
+3. **No format parsing here.** Readers live in IronGeometryConverter, which another session owns. igv registers
+   extensions, adapts the `Document` and fixes orientation (for example the texture V flip for OBJ, DAE, 3DS, FBX and
+   USD).
+4. **Measured claims only.** "Faster" and "lighter" are checked against F3D on fixed models.
+5. **RTX is an accelerator, not a requirement.** Raster PBR runs everywhere; RTX is optional with a clean fallback.
+6. **Honest pixels.** `FrameMeta.approximations` names every approximation in use (denoised, progressive, OIT, CPU
+   splat composite).
+7. **Untrusted input.** Loading is bounded and panic-isolated (`catch_unwind` in igv-load).
+
+## 3. Architecture
+
+```
+            agents (MCP / JSON-RPC)      CLI (igv)        window (winit + egui)
+                       \                    |                    /
+                        +------------ igv-command --------------+     typed commands, schemas, history/replay
+                                            |
+                                        igv-scene                     GPU-agnostic scene, options, camera
+                                    /       |       \
+                         igv-load     igv-render-wgpu   igv-render-rtx (feature "rtx")
+                            |          raster PBR         ash + VK_KHR_ray_tracing_pipeline, path tracer
+             ../IronGeometryConverter                     igv-physicality (physicality_viz_core::Renderer)
+```
+
+| Crate | Role | Lines |
+|---|---|---:|
+| `igv-scene` | Scene, camera (f64 origin, camera-relative f32), `RenderOptions`, `RenderBackend` and `Loader` traits | 1.5k |
+| `igv-load` | Converter adapter: meshes, per-face material split, STL mmap and welding, splats, textures | 3.6k |
+| `igv-command` | Command registry, JSON schemas, F3D option map, output templates, history and replay | 2.0k |
+| `igv-render-wgpu` | Raster PBR, IBL, OIT, splats (GPU radix sort), colour maps, final shader | 7.8k |
+| `igv-render-rtx` | Vulkan RT path tracer, à-trous denoiser, splat composite | 5.1k |
+| `igv-agent` | MCP / JSON-RPC 2.0 over stdio | 0.4k |
+| `igv-app` | winit and egui window, input, console, user config | 1.9k |
+| `igv-cli` | The `igv` binary: F3D-compatible options, config files, piping | 1.7k |
+| `igv-physicality` | Physicality `Renderer` adapter; built only with `-p` | 1.0k |
+| `igv-bench` | Comparison harness against F3D | 0.3k |
+| `igv-regress` | Golden images (17 wgpu, 3 RTX) and the report-only `vs_f3d` test | 1.1k |
+
+Stack: Rust 2024, wgpu 24 (aligned with physicality-gui), winit 0.30, egui 0.31, naga 24 (GLSL final shaders), and
+ash 0.38 with gpu-allocator 0.27 for RTX. RTX shaders are compiled by `glslc` when present, with committed SPIR-V as
+the fallback.
+
+## 4. Where things stand
+
+| Phase | State | Remaining (detail in section 5) |
+|---|---|---|
+| 0 Foundations | Mostly done | No commits, CI never run, no `deny.toml`, workspace not formatted |
+| 1 Viewer | Done | File groups and some window options (M5) |
+| 2 Agent interface | Done | Scene diffs in tool results, F3D command-script syntax |
+| 3 PBR raster | Mostly done | Skinning and morph, `KHR_texture_transform`, material overrides, blending modes, TAA, meshlets and LOD |
+| 4 RTX | Mostly done | OIDN, OptiX and DLSS-RR, rough transmission, volume absorption, splats in secondary rays |
+| 5 Animation and interaction | Interaction coded but never tested by hand; animation not started | M3, M5, M6 |
+| 6 Scientific | Colour maps, scalar colouring and 3DGS done | Volumes, glyphs, streamlines, cell colouring |
+| 7 Physicality | Renderer, adapter and provenance metadata done | Shared device, `viz.*` forwarding, interchange checks |
+| 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
+| 9 Distribution | Not started | Everything |
+
+Parity (`docs/F3D_PARITY.md`): options 46/130, interactions 21/76, commands 20/47, formats 19/52, other features
+19/35. Some rows are stale; see M1.
+
+Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
+
+| Metric | Budget | Measured | State |
+|---|---|---|---|
+| Install size, lean build | ≤ 0.25x | 15.7 MB, 0.08x | Met |
+| Install size, with native CAD (cadmpeg) | ≤ 0.25x | 142 MB, 0.75x | Over; fixed when the converter drops cadmpeg |
+| Cold start to PNG, small and medium | ≤ 0.5x | 0.66–0.85x | Over |
+| Peak memory, small and medium | ≤ 0.6x | 1.02–1.16x | Over |
+| 20M triangles, time and memory | ≤ 0.5x / ≤ 0.6x | About 0.4x / 0.35–0.46x after optimisation (unconfirmed) | Re-measure |
+| Orbit frame time, raster | ≤ 0.7x | Not measured | — |
+| RTX convergence vs OSPRay at equal noise | ≥ 10x | Not measured | — |
+
+Image match against F3D (mean CIE76 dE): 0.2–3.9 across 27 models. The outliers are dragon.vtu at 7.1 (colours by
+Normals), animatedLights.dae at 8.6 (no COLLADA lights) and small.usdz at 5.9 (ACEScg EXR).
+
+## 5. Completion plan
+
+Milestones are ordered by dependency. M0–M2 are short and block everything else. M3–M5 can run in parallel after
+M2. Converter-side items need the converter session's agreement (see section 7).
+
+### M0: restore the build after the directory move (blocking)
+
+The repository moved from `modeling/visualization/` to `modeling/geometry/`. The converter moved from
+`ai/IronGeometryConverter` to `modeling/geometry/IronGeometryConverter`, and PhysicalityUnified from
+`modeling/simulation/` to `modeling/integrated/`.
+
+- [ ] Root `Cargo.toml`: point the four `iron-*` paths at `../IronGeometryConverter/crates/...`.
+- [ ] Root `Cargo.toml`: point `physicality-viz-core` at `../../integrated/PhysicalityUnified/crates/...`.
+- [ ] `crates/igv-physicality/Cargo.toml`: point `physicality-core` and `physicality-cad` at
+      `../../../../integrated/PhysicalityUnified/crates/...`.
+- [ ] `.github/workflows/ci.yml`: change both checkout paths and the working directories (both repositories now live
+      under `ci-root/modeling/geometry/`).
+- [ ] README converter link and the `docs/F3D_PARITY.md` source path.
+- [ ] Choose the build drive. E: is at 100% (24 GB free) and C: has 194 GB free. Either move
+      `.cargo/config.toml` `target-dir` to C:, or prune the stale E: targets (`cargo-target-conv-b`,
+      `cargo-target-tonemap`). The hard-coded `E:/igv-tmp` test output paths need the same decision:
+      `igv-regress`, the wgpu and RTX test commons, the igv-load tests and the igv-bench defaults.
+- [ ] `cargo metadata`, then the lean build, then `cargo test` one crate at a time at `-j 2`, then
+      `cargo clippy --workspace --all-targets -- -D warnings`.
+- [ ] Confirm that wgpu 24 still matches physicality-gui after the Physicality move, then build `-p igv-physicality`.
+- [ ] Re-check the counts pinned in tests after the converter's NURBS fix (dbb11a0) and the USDA materials change
+      (db18944). The last session started this rebuild but never saw it finish.
+- [ ] Audit `crates/igv-load/src/lib.rs`. A subagent emptied it on 2026-11-18 and restored it from a 15:48 snapshot.
+      Check it against that day's later edits in the transcript.
+
+### M1: review and finish the last session's unreviewed work
+
+The colour-map and final-shader agent finished at 06:58 on 2026-11-19, the moment the last session hit its usage
+limit, so the main session never reviewed its work. The config and piping work passed unit tests only.
+
+- [ ] Review the colour-map and final-shader diff: `colormap.rs`, `final_shader.rs`, `render.rs`, `optmap.rs`,
+      `options.rs`, and the 9 F3D colour-map PNGs with their `licenses.md`.
+- [ ] Check `crates/igv-cli/src/main.rs`. The colour-map agent ran `cargo fmt` on it while the config agent was
+      editing it, which may have lost or reformatted the config agent's lines.
+- [ ] Smoke-test a real build:
+  - [ ] `igv - < model`, with `--force-reader` and with content detection;
+  - [ ] `--output=-`;
+  - [ ] the `{model}`, `{date}` and `{n}` placeholders;
+  - [ ] `--config`, `--config=f3d` and `--no-config`;
+  - [ ] the `Pictures\igv` screenshot folder;
+  - [ ] a `--final-shader` example;
+  - [ ] `--colormap-file`.
+- [ ] Replace the `unsafe` `GetLocalTime` call in `igv-command/src/template.rs` with safe code.
+- [ ] Give the window a time source for the final shader. `final_shader_time` is always 0 in igv-app.
+- [ ] Add `--colormap-discretization`.
+- [ ] Re-measure Teapot.usd's dE now that USDA materials load.
+- [ ] Reconcile `docs/F3D_PARITY.md`, then recount the summary by script:
+  - [ ] Section 1 still lists rows as todo that are done: `--config`, `--no-config`, `--force-reader`,
+        `--screenshot-filename`, `--output` templates and probably `--watch`.
+  - [ ] Fix the four wrong option citations in `options.rs` doc comments (parity doc, note 4).
+
+### M2: version control, CI and hygiene
+
+- [ ] Initial commit (needs your go-ahead). First confirm that `.gitignore` excludes `reference/` and
+      `bench/out/` but keeps the committed `.spv` files, the colour-map PNGs and `defaultHDRI.png`.
+- [ ] Create the GitHub repository (`nervosys/IronGeometryVisualizer`, as in `Cargo.toml`), choose its visibility
+      and push.
+- [ ] Set `IRON_GEOMETRY_CONVERTER_REPO` and the token for CI. Check whether the account's Actions billing block,
+      seen on IronGeometryInverter, also applies here.
+- [ ] GPU tests cannot run on hosted runners. Either gate them behind a feature or env var, or use a software
+      adapter (lavapipe or WARP) for the wgpu tests. Keep RTX tests local-only.
+- [ ] Format the workspace (`cargo fmt -p <crate>` per package, because `--all` fails on Windows with os error 206),
+      then make fmt blocking in CI.
+- [ ] Add `deny.toml` (licences, advisories, duplicates) and a `cargo deny` CI job.
+- [ ] Add licence attribution for the F3D assets shipped in the binary (default HDRI, colour maps; F3D is
+      BSD-3-Clause) and for the F3D test models used as fixtures.
+- [ ] Decide whether the converter's "port, don't import" rule also applies to igv (see section 7).
+
+### M3: hands-on verification of the window
+
+The interaction set is coded and unit-tested, but it has never been driven by hand, because the screen was locked
+when it was built.
+
+- [ ] Exercise every key and mouse binding in `igv-app/src/input.rs` against F3D's behaviour and record the result
+      in the parity doc.
+- [ ] Drag and drop, `--watch` reloads, previous and next file, the console, and RTX inside the window, including
+      progressive accumulation and the reset on camera change.
+- [ ] Get the CAD sample files the converter session offered (Rhino `.3dm`, Creo View `.pvz`, FreeCAD `.FCStd`,
+      ACIS). They were promised for `C:/igv-tmp/cad-samples` but never arrived. Add load tests with exact counts and
+      colours.
+- [ ] Add a scripted window test: replay a command log and screenshot it. This also supports F3D's
+      `--interaction-test-record` and `--interaction-test-play`.
+
+### M4: performance budgets
+
+- [ ] Re-run `igv-bench` on a quiet machine. The last attempt was abandoned at 93% CPU from other sessions.
+- [ ] Cold start (0.66–0.85x against a 0.5x budget): profile wgpu init (Vulkan-only is about 0.2 s), egui setup,
+      HDRI decode, shader compilation and PNG encode. Consider caching pipelines and the prefiltered HDRI.
+- [ ] Small-model memory (1.02–1.16x against 0.6x): measure the baseline footprint of the device, the IBL textures
+      and egui.
+- [ ] Measure orbit frame time and RTX convergence against F3D's OSPRay at equal noise.
+- [ ] Commit the model set (or download scripts with hashes) and the baselines in `bench/baselines/`. Add a CI or
+      local gate that fails on a regression of more than 5%.
+- [ ] Track the full-build size; it should fall under budget when the converter finishes removing cadmpeg
+      (converter `docs/PORTING.md` phase 5).
+
+### M5: interaction and UI parity (phase 5)
+
+From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
+
+- [ ] Camera:
+  - [ ] hotkeys 1–9 (front, right, top, isometric, and roll and elevation by 90 degrees);
+  - [ ] roll on Ctrl + left drag;
+  - [ ] zoom to the mouse position;
+  - [ ] centre on the point under a middle click;
+  - [ ] `--camera-zoom-factor`, `--camera-index` and `--invert-zoom`.
+- [ ] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
+- [ ] Overlays: FPS, file name, HDRI file name, metadata, scene hierarchy and notifications, plus the font and
+      backdrop options and `--dpi-aware`.
+- [ ] Rebind the keys where igv differs from F3D: O (point sprite type), P (blending mode), T (tone mapping toggle),
+      F (HDRI ambient), Ctrl + P (opacity), plus L and Shift + L (light intensity). Move igv's own bindings
+      elsewhere.
+- [ ] Console: Tab completion, history, the minimal `:` console, `alias`, `exit`, and `clear` with F3D's meaning.
+- [ ] File groups: `--multi-file-mode`, `--multi-file-regex`, `--recursive-dir-add`,
+      `--remove-empty-file-groups`, keep-camera navigation, the down-arrow directory add, and the
+      `*_file_group` commands.
+- [ ] App options:
+  - [ ] `-h`, `--list-bindings`, `--verbose` with Shift + V, and `--loading-progress`;
+  - [ ] `--no-background`, `--no-render` and `--max-size`;
+  - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid`;
+  - [ ] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, and `open_file_dialog`.
+- [ ] Testing options: `--reference` and `--reference-threshold`.
+- [ ] Agent interface leftovers: scene diffs in tool results, and F3D command-script syntax in addition to JSON
+      replay.
+
+### M6: animation (phase 5, not started)
+
+- [ ] With the converter session, agree how the `Document` represents animation tracks: transform, skinning, morph,
+      camera and lights.
+- [ ] Load glTF skinning and morph targets, starting with the static pose (a phase 3 gap). RiggedSimple.usdz posing
+      is in the converter's queue.
+- [ ] Playback: play, pause, backward, seek and speed (`--animation-autoplay`, `-indices`, `-speed-factor`, `-time`,
+      `--frame-rate`, `--animation-progress`), plus Space, Ctrl + Shift + Space and W.
+- [ ] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames.
+- [ ] RTX: refit the BLAS and rebuild the TLAS per frame; reset accumulation on time change.
+- [ ] `--armature` and Shift + A.
+- [ ] COLLADA lights (animatedLights.dae, dE 8.6): converter document model first, then igv.
+- [ ] Colouring range across time steps.
+
+### M7: rendering completeness (phases 3 and 4)
+
+- [ ] `KHR_texture_transform` and `--textures-transform`.
+- [ ] Material overrides:
+  - [ ] the `--texture-base-color`, `-material`, `-emissive`, `-normal` and `-matcap` maps;
+  - [ ] `--emissive-factor`, `--normal-scale` and `--base-ior`;
+  - [ ] `--checkerboard`;
+  - [ ] `--backface-type` and `--light-intensity`.
+- [ ] Translucency modes (`-p`): depth peeling, sorting and stochastic, alongside the existing weighted blended OIT.
+- [ ] Post effects: TAA, `--blur-background` with `--blur-coc`, `--display-depth` and grid reflection.
+- [ ] HDRI: rotate it with Shift + right drag, toggle with F and J, and an on-disk cache like F3D's.
+- [ ] Large models: meshlets, GPU frustum and occlusion culling, LOD, and indirect draws.
+- [ ] RTX:
+  - [ ] rough transmission and volume absorption;
+  - [ ] splats lit by and visible to secondary rays;
+  - [ ] the final shader applied to RTX output.
+- [ ] Denoisers: Intel OIDN as an optional feature (check licence and redistribution), then OptiX and DLSS-RR as
+      separately shipped options.
+- [ ] Confirm the hybrid ray-query shadows and AO on the raster path, or drop them from scope.
+
+### M8: scientific visualisation (phase 6)
+
+- [ ] Cell colouring (`-c`), the point/cell cycle (C), array cycling (S), component `-2` direct values, and
+      `print_coloring_info`.
+- [ ] dragon.vtu (dE 7.1): colour by the Normals array, as F3D does.
+- [ ] Volume rendering (`-v`, `-i`, opacity map and file, V and I): GPU ray marching, with the same transfer
+      functions on RTX. This needs image volumes in the converter (`.vti`, `.mhd`, NRRD, DICOM).
+- [ ] Normal glyphs (`--normal-glyphs`), then streamlines, iso-surfaces and slices as GPU passes.
+- [ ] Rendering precedence: ray tracing over volume over point sprites.
+- [ ] Physicality field status: hatch or dim fields that are not certified.
+
+### M9: Physicality integration (phase 7)
+
+- [ ] Share the wgpu device with physicality-gui so the GUI can embed the viewer.
+- [ ] Forward Physicality's `viz.*` agent tools to `igv-command`, so one schema serves both.
+- [ ] Draw caveat banners and findings at their geometric locations, not only in metadata.
+- [ ] Interchange: VTU and glTF exported by `physicality-viz-core` open in igv with their provenance visible. Add a
+      test.
+
+### M10: format breadth (phase 8, done in the converter)
+
+For each new converter reader, igv adds the extension, any orientation fixes, a load test and a `vs_f3d` row.
+
+- [ ] Images as scenes or backgrounds: PNG, JPEG, BMP, TGA, HDR, WebP, EXR, TIFF.
+- [ ] VTK: VTKHDF, plus the structured `.vtr`, `.vti`, `.vts` and `.vtm`; then Exodus II and NetCDF.
+- [ ] Medical: DICOM, NRRD and MetaImage.
+- [ ] Meshes and scenes: VRML, DirectX `.x`, QuakeMDL, Alembic, Draco and CityGML.
+- [ ] CAD and BIM: OCCT XBF and IFC.
+- [ ] Point clouds: LAS and LAZ, PTX, BPF, TerraScan, CSD, QFIT, SBET, plus E57 and PTS.
+- [ ] Other: OpenVDB and Esri SLPK.
+- [ ] Reader options (`set_reader_option`, `-D` for readers), for example OCCT deflection.
+- [ ] Re-check the Rhino, PVZ, FCStd and ACIS loaders against real-world files once samples exist (M3).
+
+### M11: distribution (phase 9)
+
+- [ ] Build and test on Linux and macOS. Everything so far is Windows-only and unverified elsewhere.
+- [ ] One binary per platform. Ship RTX and the denoisers as optional components.
+- [ ] Thumbnailers and shell integration: Windows shell extension, freedesktop thumbnailer, macOS Quick Look, and
+      F3D's `thumbnail.d` configs.
+- [ ] A WebAssembly and WebGPU build of the raster viewer.
+- [ ] A library API for embedding, a C ABI and Python bindings, following the converter's FFI approach.
+- [ ] Release packaging and versioning. Decide whether to publish to crates.io, as the igm crates were.
+
+## 6. 1.0 acceptance criteria
+
+- [ ] The workspace builds from a clean clone with the converter and Physicality at their documented relative paths.
+- [ ] CI is green: fmt, clippy `-D warnings`, tests, deny, and wgpu goldens on a software adapter.
+- [ ] Every user-visible feature is reachable through a typed command and is tested through `igv-agent`.
+- [ ] Every snapshot carries its backend, sample count, denoise flag and approximations.
+- [ ] Every budget in section 4 is met, or a written exception is recorded here.
+- [ ] Mean dE against F3D is at most 3 on every `vs_f3d` model, or the difference is documented as intentional.
+- [ ] No Vulkan validation errors on the RTX path. No panic crosses the C ABI. Every loader path igv exposes is
+      fuzzed (converter-side fuzz targets are acceptable).
+- [ ] `docs/F3D_PARITY.md` is current, and the README states the parity percentage.
+
+## 7. Constraints, decisions and risks
+
+### Working rules on this machine
+
+- **Converter ownership.** The converter is owned by a separate session, which is porting cadmpeg, zip, XML and
+  inflate in-house (converter `docs/PORTING.md`). Don't edit it. Send it requests, and check with it before
+  blaming igv for a build break, since igv uses it as a path dependency.
+- **Builds.** Use `-j 2`, test one crate at a time, and remember the E:/C: space situation (M0). Several Claude
+  sessions share the RAM and the package cache. If cargo blocks on the package-cache lock, use a private
+  `CARGO_HOME` with `--offline`.
+- **Formatting.** `cargo fmt --all` fails on Windows (os error 206), so run it per package. Clippy is on toolchain
+  1.99, which has newer lints.
+- **Goldens.** Re-bless one golden by copying its `.actual.png`. Never use `IGV_BLESS=1` across the suite.
+- **Texture V.** igv flips texture V for OBJ, DAE, 3DS, FBX and USD. The converter keeps V as authored. The
+  converter's colours are linear, so igv must not decode them again.
+- **Lean build.** `--no-default-features --features window,rtx` (about 17 MB). The full build adds `native-cad`
+  (cadmpeg, about 142 MB, roughly 15 minutes to build). rustc has crashed under LTO on cadmpeg.
+
+### Open decisions for the user
+
+1. Make the initial commit and create the GitHub repository (M2).
+2. Does "port, don't import", which the user set for the converter on 2026-11-18, also apply to igv? igv depends on
+   wgpu, egui, winit, naga, ash, image, glam and others. Porting those is a different scale of project.
+3. Should the cold-start and small-model memory budgets stay at 0.5x and 0.6x? They may be unreachable with a
+   wgpu+egui stack against F3D's already-small start-up.
+4. Build-drive policy (M0).
+
+### Risks
+
+| Risk | Mitigation |
+|---|---|
+| The converter is mid-port, so its API and outputs shift under igv | Pin to converter commits once both repositories are on GitHub; re-run `vs_f3d` after each converter merge |
+| Hosted CI cannot run GPU or RTX tests | Software-adapter goldens in CI; RTX tests stay local with recorded results |
+| Rendering match with F3D is subjective | Per-test dE thresholds; intentional differences documented |
+| Footprint creep (egui, denoisers, shaders) | Size budget gate; heavy parts behind features |
+| Uncommitted work is lost to disk or agent accidents (a subagent emptied `igv-load/src/lib.rs` once already) | Commit early (M2); agents work in worktrees |
+| NVIDIA SDK licensing (OptiX, DLSS) | OIDN by default; NVIDIA components optional and shipped separately |
+
+## 8. History
+
+- **2026-11-16 to 11-19.** The project was built in session `d8e6a39f` under `modeling/visualization/` (transcript:
+  `~/.claude/projects/C--Users-adamm-dev-nervosys-modeling-visualization-IronGeometryVisualizer/`). It worked through
+  these steps:
+  - the plan;
+  - the 10-crate implementation, using Sonnet and Haiku subagents;
+  - unlit materials, splats, goldens and CI;
+  - the converter formats (COLLADA, 3DS, FBX, VTK, IGES, ACIS, USD, BREP, FCStd, PVZ and 3DM);
+  - config files and piping;
+  - colour maps and the final shader.
+
+  The session ended at the weekly usage limit while it was waiting for the converter's CAD samples.
+- **2026-11-19.** The repository moved to `modeling/geometry/`, and this plan was rewritten from the recovered
+  transcript and the code.
