@@ -520,6 +520,10 @@ const NAMES: &[(&str, &str)] = &[
     ("point-sprites-absolute-size", "point_sprites_absolute_size"),
     ("point-size", "render.point_size"),
     ("light-intensity", "render.light.intensity"),
+    ("camera-zoom-factor", "camera_zoom_factor"),
+    ("camera-index", "scene.camera.index"),
+    ("invert-zoom", "interactor.invert_zoom"),
+    ("interaction-style", "interaction_style"),
     ("line-width", "render.line_width"),
     ("color", "model.color.rgb"),
     ("opacity", "model.color.opacity"),
@@ -982,5 +986,36 @@ mod tests {
         assert_eq!(s.options.tone_mapping, igv_scene::ToneMapping::None);
         assert_eq!(s.options.anti_aliasing, igv_scene::AntiAliasing::None);
         assert!(s.options.override_color.is_some());
+    }
+
+    #[test]
+    fn interaction_and_camera_options_apply_from_config_and_cli() {
+        let r = resolved(
+            r#"[{"options": {"interaction-style": "Trackball", "invert-zoom": true, "camera-zoom-factor": 0.5,
+                 "camera-index": 3}}]"#,
+            "a.glb",
+        );
+        let a = apply_to_cli(&mut cli(&[]), &r);
+        let mut s = Session::new(std::sync::Arc::new(NoLoader));
+        run_sets(&mut s, &a.pre);
+        assert_eq!(s.options.interaction_style, igv_scene::InteractionStyle::Trackball);
+        assert!(s.options.invert_zoom);
+        assert_eq!(s.options.camera_zoom_factor, Some(0.5));
+        assert_eq!(s.options.camera_index, Some(3));
+        // Command-line flags: `-k` is the short form of --interaction-style.
+        let c = cli(&["-k", "2d", "--invert-zoom", "--camera-zoom-factor=1.5", "--camera-index=1"]);
+        let patch = crate::options_patch(&c).unwrap();
+        assert_eq!(patch["interaction_style"], "2d");
+        assert_eq!(patch["invert_zoom"], true);
+        assert_eq!(patch["camera_zoom_factor"], 1.5);
+        assert_eq!(patch["camera_index"], 1);
+        let mut o = igv_scene::RenderOptions::default();
+        o.apply_json(&patch).unwrap();
+        assert_eq!(o.interaction_style, igv_scene::InteractionStyle::TwoD);
+        let long = cli(&["--interaction-style=trackball"]);
+        assert_eq!(crate::options_patch(&long).unwrap()["interaction_style"], "trackball");
+        for bad in [&["-k", "orbit"][..], &["--camera-zoom-factor=0"][..], &["--camera-zoom-factor=-2"][..]] {
+            assert_eq!(crate::options_patch(&cli(bad)).unwrap_err().code, "invalid_params", "{bad:?}");
+        }
     }
 }

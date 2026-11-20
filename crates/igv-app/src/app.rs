@@ -2,7 +2,7 @@
 
 use crate::console::{file_name, parse_console, rt_next_spp, screenshot_name_now, step_index, title_for};
 use crate::gfx::{Gfx, SCENE_FORMAT};
-use crate::input::{Action, ArrayInfo, KeyContext, PointerFrame, key_action, pointer_actions};
+use crate::input::{Action, ArrayInfo, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
 use crate::ui::{self, Ui, ViewInfo};
 use igv_command::{CommandError, Session};
 use igv_scene::{FrameMeta, Projection};
@@ -348,6 +348,11 @@ impl App {
             } else {
                 None
             },
+            middle_click: if i.pointer.button_clicked(egui::PointerButton::Middle) {
+                i.pointer.interact_pos().map(|p| (p.x, p.y))
+            } else {
+                None
+            },
             screen: (i.screen_rect().width(), i.screen_rect().height()),
         });
         let any_down = pf.left || pf.right || pf.middle;
@@ -366,8 +371,9 @@ impl App {
         if over_ui {
             pf.scroll_y = 0.0;
             pf.double_click = None;
+            pf.middle_click = None;
         }
-        actions.extend(pointer_actions(&pf));
+        actions.extend(pointer_actions(&pf, &PointerMode::from_options(&self.session.options)));
         (actions, drops)
     }
 

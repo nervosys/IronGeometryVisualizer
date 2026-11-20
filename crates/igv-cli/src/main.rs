@@ -206,6 +206,19 @@ struct Cli {
     #[arg(long = "camera-elevation-angle")]
     camera_elevation_angle: Option<f64>,
 
+    /// Fraction of the viewport the fitted model fills, relative to autozoom (F3D --camera-zoom-factor, > 0).
+    #[arg(long = "camera-zoom-factor")]
+    camera_zoom_factor: Option<f64>,
+    /// Scene camera to use (F3D --camera-index). Accepted and stored; the loaded documents carry no cameras yet.
+    #[arg(long = "camera-index")]
+    camera_index: Option<u32>,
+    /// Invert the right-button zoom direction (F3D --invert-zoom).
+    #[arg(long = "invert-zoom")]
+    invert_zoom: bool,
+    /// Interaction style: default, trackball or 2d (F3D -k, --interaction-style).
+    #[arg(long = "interaction-style", short = 'k')]
+    interaction_style: Option<String>,
+
     // ---- ray tracing ----
     /// Use the RTX path tracer (F3D --raytracing).
     #[arg(long, short = 'r')]
@@ -274,6 +287,27 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
             return Err(CommandError::new("invalid_params", "--light-intensity must be a number >= 0"));
         }
         o.insert("light_intensity".into(), json!(v));
+    }
+    if let Some(v) = cli.camera_zoom_factor {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(CommandError::new("invalid_params", "--camera-zoom-factor must be a number > 0"));
+        }
+        o.insert("camera_zoom_factor".into(), json!(v));
+    }
+    if let Some(v) = cli.camera_index {
+        o.insert("camera_index".into(), json!(v));
+    }
+    if cli.invert_zoom {
+        o.insert("invert_zoom".into(), json!(true));
+    }
+    if let Some(v) = &cli.interaction_style {
+        let style = igv_scene::InteractionStyle::parse(v).ok_or_else(|| {
+            CommandError::new(
+                "invalid_params",
+                format!("--interaction-style must be default, trackball or 2d, got '{v}'"),
+            )
+        })?;
+        o.insert("interaction_style".into(), json!(style));
     }
     if let Some(v) = cli.point_size {
         o.insert("point_size".into(), json!(v));
@@ -476,11 +510,12 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     }
     if let Some(d) = &cli.camera_direction {
         let v = parse_list(d, 3, "--camera-direction")?;
-        let cam = igv_scene::Camera::looking_aspect(
+        let cam = igv_scene::Camera::looking_aspect_frac(
             &session.scene.bounds(),
             glam::DVec3::new(v[0], v[1], v[2]),
             glam::DVec3::from(session.options.up.vector()),
             f64::from(session.options.width.max(1)) / f64::from(session.options.height.max(1)),
+            session.options.fit_fraction(),
         );
         session.execute("set_camera", json!({"eye": cam.eye, "target": cam.target, "up": cam.up}))?;
     }

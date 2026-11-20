@@ -4,7 +4,7 @@
 //! key press is recorded in the history exactly like the same call from an agent.
 
 use egui::{Key, Modifiers};
-use igv_scene::{AntiAliasing, RenderOptions, ToneMapping};
+use igv_scene::{AntiAliasing, InteractionStyle, RenderOptions, ToneMapping};
 use serde_json::{Value, json};
 
 /// What an input asks the app to do.
@@ -157,6 +157,7 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::P => set(json!({"opacity": if o.opacity.is_some_and(|v| v < 1.0) { Value::Null } else { json!(0.5) }})),
         Key::F => Some(Action::Fullscreen),
         Key::O => cmd("set_camera", json!({"orthographic": !c.orthographic})),
+        Key::K => cmd("cycle_interactor_style", json!({})),
         Key::L if mods.shift => cmd("decrease_light_intensity", json!({})),
         Key::L => cmd("increase_light_intensity", json!({})),
         Key::H => Some(Action::ToggleCheatSheet),
@@ -185,6 +186,8 @@ pub struct PointerFrame {
     pub pos: Option<(f32, f32)>,
     /// Double click position in points.
     pub double_click: Option<(f32, f32)>,
+    /// Position of a middle click (press and release without a drag) in points.
+    pub middle_click: Option<(f32, f32)>,
     /// Viewport size in points.
     pub screen: (f32, f32),
 }
@@ -229,36 +232,63 @@ fn zoom_params(p: &PointerFrame, factor: f64) -> Value {
     }
 }
 
+/// How pointer gestures are interpreted: the interaction style and the zoom direction.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PointerMode {
+    pub style: InteractionStyle,
+    /// F3D `--invert-zoom`: invert the right-button zoom drag.
+    pub invert_zoom: bool,
+}
+
+impl PointerMode {
+    pub fn from_options(o: &RenderOptions) -> Self {
+        Self { style: o.interaction_style, invert_zoom: o.invert_zoom }
+    }
+}
+
 /// Map pointer gestures to commands (F3D: left orbit, Ctrl+left roll, right zoom, Ctrl+right and Ctrl+wheel zoom to
-/// the pointer, middle or Shift+left pan, wheel zoom).
-pub fn pointer_actions(p: &PointerFrame) -> Vec<Action> {
+/// the pointer, middle or Shift+left pan, wheel zoom, middle click centres on the point under the cursor, and
+/// Shift + middle click also moves forward or backward). The trackball style rotates freely; the 2D style never
+/// rotates or rolls and pans on a left or middle drag.
+pub fn pointer_actions(p: &PointerFrame, mode: &PointerMode) -> Vec<Action> {
     let mut out = Vec::new();
     let h = f64::from(p.screen.1.max(1.0));
+    let w = f64::from(p.screen.0.max(1.0));
     let (dx, dy) = (f64::from(p.delta.0), f64::from(p.delta.1));
+    let two_d = mode.style == InteractionStyle::TwoD;
     if dx != 0.0 || dy != 0.0 {
-        if p.middle || (p.left && p.shift) {
+        if p.middle || (p.left && (p.shift || two_d)) {
             out.extend(cmd("pan", json!({"dx": dx / h, "dy": dy / h})));
         } else if p.left && p.ctrl {
-            if let Some(angle) = spin_roll_deg(p).filter(|a| *a != 0.0) {
+            // Rolling is a rotation, so it is disabled in 2D.
+            if let Some(angle) = spin_roll_deg(p).filter(|a| *a != 0.0 && !two_d) {
                 out.extend(cmd("roll", json!({"angle": angle})));
             }
         } else if p.right {
-            out.extend(cmd("zoom", zoom_params(p, (-dy / h * ZOOM_PER_HEIGHT).exp())));
+            let sign = if mode.invert_zoom { 1.0 } else { -1.0 };
+            out.extend(cmd("zoom", zoom_params(p, (sign * dy / h * ZOOM_PER_HEIGHT).exp())));
         } else if p.left {
-            out.extend(cmd(
-                "orbit",
-                json!({"yaw": dx / h * ORBIT_DEG_PER_HEIGHT, "pitch": dy / h * ORBIT_DEG_PER_HEIGHT}),
-            ));
+            let (yaw, pitch) = (dx / h * ORBIT_DEG_PER_HEIGHT, dy / h * ORBIT_DEG_PER_HEIGHT);
+            if mode.style == InteractionStyle::Trackball {
+                out.extend(cmd("orbit", json!({"yaw": yaw, "pitch": pitch, "trackball": true})));
+            } else {
+                out.extend(cmd("orbit", json!({"yaw": yaw, "pitch": pitch})));
+            }
         }
     }
     if p.scroll_y != 0.0 {
         out.extend(cmd("zoom", zoom_params(p, (f64::from(p.scroll_y) * ZOOM_PER_SCROLL).exp())));
     }
     if let Some((x, y)) = p.double_click {
-        let w = f64::from(p.screen.0.max(1.0));
         out.extend(cmd(
             "pick",
             json!({"u": (f64::from(x) / w).clamp(0.0, 1.0), "v": (f64::from(y) / h).clamp(0.0, 1.0)}),
+        ));
+    }
+    if let Some((x, y)) = p.middle_click {
+        out.extend(cmd(
+            "center_camera",
+            json!({"u": (f64::from(x) / w).clamp(0.0, 1.0), "v": (f64::from(y) / h).clamp(0.0, 1.0), "depth": p.shift}),
         ));
     }
     out
@@ -272,6 +302,9 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Ctrl+Right drag / Ctrl+Wheel", "Zoom to the pointer"),
     ("Middle drag / Shift+Left drag", "Pan"),
     ("Wheel", "Zoom"),
+    ("Middle click", "Centre on the point under the cursor"),
+    ("Shift+Middle click", "Centre, also moving forward or backward"),
+    ("K", "Cycle interaction style: default, trackball, 2d"),
     ("Double click", "Pick (show hit)"),
     ("Enter", "Reset camera"),
     ("E", "Edges"),
@@ -401,26 +434,121 @@ mod tests {
     #[test]
     fn pointer_mapping() {
         let base = PointerFrame { screen: (800.0, 600.0), ..Default::default() };
-        let orbit = pointer_actions(&PointerFrame { delta: (60.0, -30.0), left: true, ..base.clone() });
+        let orbit = pointer_actions_d(&PointerFrame { delta: (60.0, -30.0), left: true, ..base.clone() });
         let Action::Command { name, params } = &orbit[0] else { panic!() };
         assert_eq!(*name, "orbit");
         assert!((params["yaw"].as_f64().unwrap() - 18.0).abs() < 1e-9);
         assert!((params["pitch"].as_f64().unwrap() + 9.0).abs() < 1e-9);
-        let pan = pointer_actions(&PointerFrame { delta: (60.0, 0.0), left: true, shift: true, ..base.clone() });
+        let pan = pointer_actions_d(&PointerFrame { delta: (60.0, 0.0), left: true, shift: true, ..base.clone() });
         assert!(matches!(&pan[0], Action::Command { name: "pan", .. }));
-        let pan2 = pointer_actions(&PointerFrame { delta: (0.0, 6.0), middle: true, ..base.clone() });
+        let pan2 = pointer_actions_d(&PointerFrame { delta: (0.0, 6.0), middle: true, ..base.clone() });
         assert!(matches!(&pan2[0], Action::Command { name: "pan", .. }));
-        let zoom = pointer_actions(&PointerFrame { delta: (0.0, -60.0), right: true, ..base.clone() });
+        let zoom = pointer_actions_d(&PointerFrame { delta: (0.0, -60.0), right: true, ..base.clone() });
         let Action::Command { name: "zoom", params } = &zoom[0] else { panic!() };
         assert!(params["factor"].as_f64().unwrap() > 1.0, "dragging up zooms in");
         assert!(zoom[0] == Action::Command { name: "zoom", params: json!({"factor": params["factor"]}) });
-        let wheel = pointer_actions(&PointerFrame { scroll_y: 50.0, ..base.clone() });
+        let wheel = pointer_actions_d(&PointerFrame { scroll_y: 50.0, ..base.clone() });
         let Action::Command { name: "zoom", params } = &wheel[0] else { panic!() };
         assert!((params["factor"].as_f64().unwrap() - 0.1f64.exp()).abs() < 1e-9);
         assert!(params.get("anchor").is_none(), "plain wheel zooms about the target");
-        let pick = pointer_actions(&PointerFrame { double_click: Some((400.0, 150.0)), ..base.clone() });
+        let pick = pointer_actions_d(&PointerFrame { double_click: Some((400.0, 150.0)), ..base.clone() });
         assert_eq!(pick, vec![Action::Command { name: "pick", params: json!({"u": 0.5, "v": 0.25}) }]);
-        assert!(pointer_actions(&PointerFrame { delta: (5.0, 5.0), ..base }).is_empty(), "no button, no action");
+        assert!(pointer_actions_d(&PointerFrame { delta: (5.0, 5.0), ..base }).is_empty(), "no button, no action");
+    }
+
+    fn pointer_actions_d(p: &PointerFrame) -> Vec<Action> {
+        pointer_actions(p, &PointerMode::default())
+    }
+
+    fn base() -> PointerFrame {
+        PointerFrame { screen: (800.0, 600.0), ..Default::default() }
+    }
+
+    #[test]
+    fn middle_click_centres_and_shift_allows_depth() {
+        let click = pointer_actions_d(&PointerFrame { middle_click: Some((200.0, 150.0)), ..base() });
+        assert_eq!(
+            click,
+            vec![Action::Command { name: "center_camera", params: json!({"u": 0.25, "v": 0.25, "depth": false}) }]
+        );
+        let shift = pointer_actions_d(&PointerFrame { middle_click: Some((800.0, 600.0)), shift: true, ..base() });
+        assert_eq!(
+            shift,
+            vec![Action::Command { name: "center_camera", params: json!({"u": 1.0, "v": 1.0, "depth": true}) }]
+        );
+        // A middle drag stays a pan and emits no click.
+        let drag = pointer_actions_d(&PointerFrame { delta: (0.0, 6.0), middle: true, ..base() });
+        assert!(matches!(&drag[..], [Action::Command { name: "pan", .. }]));
+        // The emitted command exists in the command layer.
+        assert!(igv_command::specs().iter().any(|s| s.name == "center_camera"));
+    }
+
+    #[test]
+    fn k_cycles_the_interaction_style() {
+        let o = RenderOptions::default();
+        assert_eq!(
+            act(Key::K, Modifiers::NONE, &o),
+            Some(Action::Command { name: "cycle_interactor_style", params: json!({}) })
+        );
+        assert!(igv_command::specs().iter().any(|s| s.name == "cycle_interactor_style"));
+        assert_eq!(act(Key::K, Modifiers::CTRL, &o), None, "Ctrl+K (notifications) stays unbound");
+    }
+
+    #[test]
+    fn trackball_and_2d_pointer_mapping() {
+        let trackball = PointerMode { style: InteractionStyle::Trackball, invert_zoom: false };
+        let two_d = PointerMode { style: InteractionStyle::TwoD, invert_zoom: false };
+        let drag = PointerFrame { delta: (60.0, -30.0), left: true, ..base() };
+        let (name, params) = cam(pointer_actions(&drag, &trackball).first().cloned());
+        assert_eq!(name, "orbit");
+        assert_eq!(params["trackball"], true);
+        let (name, params) = cam(pointer_actions(&drag, &PointerMode::default()).first().cloned());
+        assert_eq!(name, "orbit");
+        assert!(params.get("trackball").is_none());
+        // 2D: left and middle drags pan, nothing rotates or rolls.
+        for f in [
+            PointerFrame { delta: (60.0, -30.0), left: true, ..base() },
+            PointerFrame { delta: (60.0, -30.0), middle: true, ..base() },
+        ] {
+            let (name, params) = cam(pointer_actions(&f, &two_d).first().cloned());
+            assert_eq!(name, "pan");
+            assert!((params["dx"].as_f64().unwrap() - 0.1).abs() < 1e-9);
+        }
+        let roll = PointerFrame { delta: (0.0, -100.0), pos: Some((500.0, 200.0)), left: true, ctrl: true, ..base() };
+        assert!(!pointer_actions(&roll, &PointerMode::default()).is_empty());
+        assert!(
+            !pointer_actions(&roll, &two_d).iter().any(|a| matches!(a, Action::Command { name: "roll" | "orbit", .. })),
+            "no rotation in 2D"
+        );
+        // Zoom and wheel still work in 2D.
+        let zoom = PointerFrame { delta: (0.0, -60.0), right: true, ..base() };
+        assert_eq!(cam(pointer_actions(&zoom, &two_d).first().cloned()).0, "zoom");
+        let wheel = PointerFrame { scroll_y: 50.0, ..base() };
+        assert_eq!(cam(pointer_actions(&wheel, &two_d).first().cloned()).0, "zoom");
+        assert_eq!(PointerMode::from_options(&RenderOptions::default()), PointerMode::default());
+    }
+
+    #[test]
+    fn invert_zoom_flips_the_right_drag_only() {
+        let inv = PointerMode { style: InteractionStyle::Default, invert_zoom: true };
+        let up = PointerFrame { delta: (0.0, -60.0), right: true, ..base() };
+        let normal = cam(pointer_actions(&up, &PointerMode::default()).first().cloned()).1["factor"].as_f64().unwrap();
+        let inverted = cam(pointer_actions(&up, &inv).first().cloned()).1["factor"].as_f64().unwrap();
+        assert!(normal > 1.0 && inverted < 1.0);
+        assert!((normal * inverted - 1.0).abs() < 1e-9);
+        // Ctrl + right drag inverts too and keeps its anchor; the wheel does not invert.
+        let ctrl = PointerFrame { ctrl: true, pos: Some((400.0, 300.0)), ..up.clone() };
+        let (_, params) = cam(pointer_actions(&ctrl, &inv).first().cloned());
+        assert!(params["factor"].as_f64().unwrap() < 1.0 && params["anchor"] == json!([0.5, 0.5]));
+        let wheel = PointerFrame { scroll_y: 50.0, ..base() };
+        let (_, params) = cam(pointer_actions(&wheel, &inv).first().cloned());
+        assert!(params["factor"].as_f64().unwrap() > 1.0);
+        let mut o = RenderOptions::default();
+        o.apply_json(&json!({"invert_zoom": true, "interaction_style": "trackball"})).unwrap();
+        assert_eq!(
+            PointerMode::from_options(&o),
+            PointerMode { style: InteractionStyle::Trackball, invert_zoom: true }
+        );
     }
 
     fn cam(a: Option<Action>) -> (&'static str, Value) {
@@ -475,7 +603,7 @@ mod tests {
     fn ctrl_left_drag_rolls_and_ctrl_zoom_anchors() {
         let base = PointerFrame { screen: (800.0, 600.0), ..Default::default() };
         // Pointer right of centre moving up (screen y decreases): counter-clockwise, positive roll of 90/..
-        let roll = pointer_actions(&PointerFrame {
+        let roll = pointer_actions_d(&PointerFrame {
             delta: (0.0, -100.0),
             pos: Some((500.0, 200.0)),
             left: true,
@@ -491,15 +619,15 @@ mod tests {
         assert!(spin_roll_deg(&wrap).unwrap().abs() < 10.0);
         assert_eq!(spin_roll_deg(&base), None);
         // No roll when the pointer position is unknown; Ctrl+left never zooms any more.
-        let none = pointer_actions(&PointerFrame { delta: (0.0, 5.0), left: true, ctrl: true, ..base.clone() });
+        let none = pointer_actions_d(&PointerFrame { delta: (0.0, 5.0), left: true, ctrl: true, ..base.clone() });
         assert!(none.is_empty());
         // Ctrl + wheel and Ctrl + right drag anchor to the pointer (normalised, top-left origin).
         let wheel =
-            pointer_actions(&PointerFrame { scroll_y: 50.0, ctrl: true, pos: Some((200.0, 150.0)), ..base.clone() });
+            pointer_actions_d(&PointerFrame { scroll_y: 50.0, ctrl: true, pos: Some((200.0, 150.0)), ..base.clone() });
         let (name, params) = cam(wheel.first().cloned());
         assert_eq!(name, "zoom");
         assert_eq!(params["anchor"], json!([0.25, 0.25]));
-        let drag = pointer_actions(&PointerFrame {
+        let drag = pointer_actions_d(&PointerFrame {
             delta: (0.0, -60.0),
             right: true,
             ctrl: true,
