@@ -85,6 +85,10 @@ pub struct App {
     stats_cache: Option<(u64, Value)>,
     last_redraw: Instant,
     fps: f32,
+    /// Final shader in use: (hash of its source, when it was enabled).
+    final_since: Option<(u64, Instant)>,
+    /// A final shader that reads `time` is active, so frames are redrawn continuously.
+    final_animating: bool,
     // pointer
     was_down: bool,
     drag_ok: bool,
@@ -122,6 +126,8 @@ impl App {
             pick_text: None,
             stats_cache: None,
             last_redraw: now,
+            final_since: None,
+            final_animating: false,
             fps: 0.0,
             was_down: false,
             drag_ok: false,
@@ -425,11 +431,37 @@ impl App {
 
     // ---- rendering ----
 
+    /// Set `final_shader_time` to the seconds since the current final shader was enabled (0 without one) and report
+    /// whether that shader uses `time`, in which case every frame changes and redraws must continue.
+    fn update_final_shader_time(&mut self) -> bool {
+        let src = self.session.options.final_shader.as_deref().filter(|c| c.contains("pixel"));
+        let Some(src) = src else {
+            self.final_since = None;
+            self.final_animating = false;
+            self.session.options.final_shader_time = 0.0;
+            return false;
+        };
+        let key = igv_scene::fnv1a(src.as_bytes());
+        let uses_time = src.contains("time");
+        let since = match self.final_since {
+            Some((k, t)) if k == key => t,
+            _ => {
+                let t = Instant::now();
+                self.final_since = Some((key, t));
+                t
+            }
+        };
+        self.session.options.final_shader_time = if uses_time { since.elapsed().as_secs_f32() } else { 0.0 };
+        self.final_animating = uses_time;
+        uses_time
+    }
+
     fn render_scene(&mut self, g: &mut Gfx) {
         let recreated = g.ensure_scene_tex();
         self.session.options.width = g.config.width;
         self.session.options.height = g.config.height;
-        let changed = self.dirty || recreated;
+        let animating = self.update_final_shader_time();
+        let changed = self.dirty || recreated || animating;
 
         if !self.session.options.raytracing {
             self.rt.failed = None;
@@ -536,7 +568,7 @@ impl App {
                 eprintln!("igv: first frame {ms:.0} ms after event loop start ({})", g.adapter_name);
             }
         }
-        if repaint.is_zero() || (rendered && (self.ui.info || self.ui.fps)) {
+        if repaint.is_zero() || self.final_animating || (rendered && (self.ui.info || self.ui.fps)) {
             g.window.request_redraw();
         } else if repaint < Duration::from_secs(3600) {
             let t = Instant::now() + repaint;
