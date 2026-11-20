@@ -22,16 +22,16 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 130 | 50 | 80 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 21 | 55 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 22 | 25 |
+| 1. Options (`03-OPTIONS.md`) | 130 | 51 | 79 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 34 | 42 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 24 | 23 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 14 | 10 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 5 | 6 |
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 80 todo options, 3 are plugin options marked `n/a`.
+Of the 79 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -148,7 +148,7 @@ Of the 80 todo options, 3 are plugin options marked `n/a`.
 | `--hdri-skybox` | bool, false | `RenderOptions.hdri_skybox` | 3 | mapped |
 | `-u`, `--blur-background` | bool, false | — | 3 | todo |
 | `--blur-coc` | double, 20 | — | 3 | todo |
-| `--light-intensity` | double, 1.0 | — | 1 | todo |
+| `--light-intensity` | double, 1.0 | CLI `--light-intensity`, config `light-intensity`, `RenderOptions.light_intensity`, `set render.light.intensity`; scales the light kit and ambient light in wgpu and RTX (see note 16) | 1 | mapped |
 
 ### Scientific visualization options (`03-OPTIONS.md`: Scientific visualization options)
 
@@ -218,12 +218,12 @@ Of the 80 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | Left drag | Rotate around the focal point | `orbit` (yaw, pitch) | 1 | mapped |
 | Shift + left drag | Translate the camera | `pan` | 1 | mapped |
-| Ctrl + left drag | Rotate around the camera axis (roll) | — (no roll; igv zooms, as with right drag) | 5 | todo |
+| Ctrl + left drag | Rotate around the camera axis (roll) | `roll` with the change of the pointer angle about the window centre (`input.rs` `spin_roll_deg`, as VTK `Spin`) | 5 | mapped |
 | Shift + right drag, horizontal | Rotate the HDRI | — | 3 | todo |
 | Right drag, vertical | Zoom in/out | `zoom` | 1 | mapped |
 | Mouse wheel | Zoom in/out | `zoom` | 1 | mapped |
-| Ctrl + right drag, vertical | Zoom in/out to mouse position | — (`zoom` has no anchor) | 5 | todo |
-| Ctrl + mouse wheel | Zoom to mouse position | — | 5 | todo |
+| Ctrl + right drag, vertical | Zoom in/out to mouse position | `zoom` with `anchor` `[u, v]` (`Camera::zoom_at`) | 5 | mapped |
+| Ctrl + mouse wheel | Zoom to mouse position | `zoom` with `anchor` `[u, v]` (`Camera::zoom_at`) | 5 | mapped |
 | Middle drag | Translate the camera | `pan` | 1 | mapped |
 | Middle click | Centre the camera on the point under the cursor | — (`pick` returns the hit only) | 5 | todo |
 | Shift + middle click | Centre, allowing forward/backward movement | — | 5 | todo |
@@ -266,8 +266,8 @@ Of the 80 todo options, 3 are plugin options marked `n/a`.
 | K | Cycle interaction modes (default, trackball, 2d) | — | 5 | todo |
 | F | Toggle HDRI ambient lighting | — (key F toggles fullscreen) | 3 | todo |
 | J | Toggle HDRI skybox display | — (`set_options` `hdri_skybox` only; no toggle) | 3 | todo |
-| L | Increase light intensity | — | 1 | todo |
-| Shift + L | Decrease light intensity | — | 1 | todo |
+| L | Increase light intensity | `increase_light_intensity` (key L; F3D step sizes) | 1 | mapped |
+| Shift + L | Decrease light intensity | `decrease_light_intensity` (key Shift+L) | 1 | mapped |
 | Ctrl + P | Increase opacity | — (Ctrl + P takes a screenshot) | 3 | todo |
 | Shift + P | Decrease opacity | — | 3 | todo |
 | Shift + A | Toggle armature | — | 3 | todo |
@@ -278,15 +278,15 @@ Of the 80 todo options, 3 are plugin options marked `n/a`.
 
 | Binding | Action | igv command | Phase | Status |
 |---|---|---|---|---|
-| 1 | Front view camera | — | 5 | todo |
-| 2 | Roll camera up (elevation) by 90 degrees | — (`orbit` `pitch` 90 would match; no named action) | 5 | todo |
-| 3 | Right view camera | — | 5 | todo |
-| 4 | Roll camera left by 90 degrees | — | 5 | todo |
+| 1 | Front view camera | `camera_view` `front` (key 1, also with Ctrl or Shift as F3D's `Any`) | 5 | mapped |
+| 2 | Roll camera up (elevation) by 90 degrees | `elevation` angle -90 (key 2; F3D binds `elevation_camera -90`) | 5 | mapped |
+| 3 | Right view camera | `camera_view` `right` (key 3) | 5 | mapped |
+| 4 | Roll camera left by 90 degrees | `roll` angle -90 (key 4; F3D binds `roll_camera -90`) | 5 | mapped |
 | 5 | Toggle orthographic projection | key 5 toggles `set_camera` `orthographic` (key O does the same) | 5 | mapped |
-| 6 | Roll camera right by 90 degrees | — | 5 | todo |
-| 7 | Top view camera | — | 5 | todo |
-| 8 | Roll camera down (elevation) by 90 degrees | — | 5 | todo |
-| 9 | Isometric view camera | — | 5 | todo |
+| 6 | Roll camera right by 90 degrees | `roll` angle 90 (key 6) | 5 | mapped |
+| 7 | Top view camera | `camera_view` `top` (key 7) | 5 | mapped |
+| 8 | Roll camera down (elevation) by 90 degrees | `elevation` angle 90 (key 8; F3D binds `elevation_camera 90`) | 5 | mapped |
+| 9 | Isometric view camera | `camera_view` `isometric` (key 9; camera at `-right + forward + up`) | 5 | mapped |
 | Enter | Reset camera to initial parameters | `reset_camera` | 1 | mapped |
 
 ### Other hotkeys and interactions
@@ -330,10 +330,10 @@ layer); both are listed.
 | `cycle_animation` | Cycle the animation index | — | 5 | todo |
 | `cycle_coloring field/array/component` | Cycle colouring | — | 6 | todo |
 | `roll_camera value` | Roll the camera by degrees | `roll` | 5 | mapped |
-| `elevation_camera value` | Tilt the camera by degrees | `orbit` (`pitch`) | 1 | mapped |
+| `elevation_camera value` | Tilt the camera by degrees | `elevation` | 1 | mapped |
 | `azimuth_camera value` | Rotate the camera by degrees | `orbit` (`yaw`) | 1 | mapped |
-| `increase_light_intensity` | Increase light intensity | — | 1 | todo |
-| `decrease_light_intensity` | Decrease light intensity | — | 1 | todo |
+| `increase_light_intensity` | Increase light intensity | `increase_light_intensity` | 1 | mapped |
+| `decrease_light_intensity` | Decrease light intensity | `decrease_light_intensity` | 1 | mapped |
 | `increase_opacity` | Increase opacity | `increase_opacity` (+0.05, as F3D) | 3 | mapped |
 | `decrease_opacity` | Decrease opacity | `decrease_opacity` (-0.05, as F3D) | 3 | mapped |
 | `print_scene_info` | Print scene information | `stats` (includes `metadata` and `provenance`; values capped at 2000 chars) | 2 | mapped |
@@ -543,3 +543,9 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader carries no materials, so a loose textured `.usda` renders untextured.
 14. **Plugin options.** `--load-plugins`, `--plugins-path` and `--scan-plugins` are `n/a` by design (principle 3 in `PLAN.md`: all readers live in IronGeometryConverter).
 15. **Unlit colours.** Unlit materials (glTF `KHR_materials_unlit`, OBJ `illum 0`) are display-referred, as in VTK 9.6.2 and later. B-rep edges are drawn black.
+16. **Camera views, light intensity and Ctrl gestures (branch `feat/camera-light-parity`).**
+    - Named views follow F3D's `SetViewOrbit` in the environment frame of `--up` (`environment_frame`: right, forward = right x up, up). For +Y up that is front = +Z, right = +X, top = +Y looking with -Z up, isometric from (-1, 1, 1); for +Z up front = -Y, isometric from (-1, -1, 1). The camera is then fitted to the bounds, keeping the projection. The earlier `camera_view` put isometric on the +X side and used an arbitrary up for top and bottom; both are fixed.
+    - `elevation` rotates eye and up rigidly about the view-right axis through the target. F3D keeps the up vector fixed and orthogonalises it (with an epsilon workaround at exactly +-90 degrees); the two agree for angles below 90 degrees and igv is well defined at 90. F3D also sets a temporary up for later orbits; igv's `orbit` always uses the camera up.
+    - Light intensity: step sizes and the clamp at 0 are F3D's `IncreaseLightIntensity` (+0.01 below 0.5, +0.02 below 1, +0.05 below 5, +0.10 below 10, else +0.25, in whole percent). F3D scales only its lights; igv also scales the ambient light (default environment and `--hdri-ambient`), because igv's ambient term is part of its calibrated light kit. Default 1.0 renders identically to before. The RTX path tracer takes the factor through the previously unused `envDims.z` uniform.
+    - Key conflicts: none. Keys 1 to 9 and L were unbound in igv except 5 (orthographic, as in F3D), so nothing moved. The digits also work with Ctrl or Shift held (F3D `Any`). Key O still toggles orthographic as an igv extra (F3D binds O to `cycle_point_sprites`).
+    - Ctrl + left drag now rolls (it zoomed before); right drag still zooms. Ctrl + wheel and Ctrl + right drag use `zoom` with `anchor`: a perspective camera translates eye and target towards the point under the cursor on the focal plane (F3D `DollyToPosition`, which does not change the eye-target distance). F3D's version does not scale an orthographic view; igv's orthographic zoom with an anchor halves the height about the cursor.
