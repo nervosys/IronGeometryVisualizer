@@ -1,9 +1,9 @@
 # IronGeometryVisualizer: plan and checklists
 
 Status: 2026-11-19. About 29k lines of Rust across 11 crates, plus WGSL and GLSL shaders. Most of phases 0–4, 6 and 7
-is implemented. **Nothing is committed yet, and the workspace does not build**: the 2026-11-19 reorganisation of
-`~/dev/nervosys` moved this repository, the converter and Physicality, so every out-of-repo path dependency is broken.
-Milestone M0 fixes that.
+is implemented. The repository is at https://github.com/nervosys/IronGeometryVisualizer (private; initial commit 42e87d1). The
+2026-11-19 reorganisation of `~/dev/nervosys` moved this repository, the converter and Physicality. The path
+dependencies are fixed, and build and test verification is in progress (M0).
 
 `reference/f3d` is an unmodified clone of F3D (master 0ace3c22, 2026-06-09). It serves as the behavioural spec, and
 F3D 4.0 at `C:/Program Files/F3D` is the performance and image baseline. `docs/F3D_PARITY.md` tracks parity feature
@@ -114,23 +114,21 @@ The repository moved from `modeling/visualization/` to `modeling/geometry/`. The
 `ai/IronGeometryConverter` to `modeling/geometry/IronGeometryConverter`, and PhysicalityUnified from
 `modeling/simulation/` to `modeling/integrated/`.
 
-- [ ] Root `Cargo.toml`: point the four `iron-*` paths at `../IronGeometryConverter/crates/...`.
-- [ ] Root `Cargo.toml`: point `physicality-viz-core` at `../../integrated/PhysicalityUnified/crates/...`.
-- [ ] `crates/igv-physicality/Cargo.toml`: point `physicality-core` and `physicality-cad` at
+- [x] Root `Cargo.toml`: point the four `iron-*` paths at `../IronGeometryConverter/crates/...`.
+- [x] Root `Cargo.toml`: point `physicality-viz-core` at `../../integrated/PhysicalityUnified/crates/...`.
+- [x] `crates/igv-physicality/Cargo.toml`: point `physicality-core` and `physicality-cad` at
       `../../../../integrated/PhysicalityUnified/crates/...`.
-- [ ] `.github/workflows/ci.yml`: change both checkout paths and the working directories (both repositories now live
+- [x] `.github/workflows/ci.yml`: change both checkout paths and the working directories (both repositories now live
       under `ci-root/modeling/geometry/`).
-- [ ] README converter link and the `docs/F3D_PARITY.md` source path.
-- [ ] Choose the build drive. E: is at 100% (24 GB free) and C: has 194 GB free. Either move
-      `.cargo/config.toml` `target-dir` to C:, or prune the stale E: targets (`cargo-target-conv-b`,
-      `cargo-target-tonemap`). The hard-coded `E:/igv-tmp` test output paths need the same decision:
-      `igv-regress`, the wgpu and RTX test commons, the igv-load tests and the igv-bench defaults.
+- [x] README converter link and the `docs/F3D_PARITY.md` source path.
+- [x] Build drive: the 33 GB build cache moved from `E:/cargo-target-igv` to `C:/cargo-target-igv` (2026-11-19), which
+      freed E: for other projects. Test output still goes to `E:/igv-tmp` (small).
 - [ ] `cargo metadata`, then the lean build, then `cargo test` one crate at a time at `-j 2`, then
       `cargo clippy --workspace --all-targets -- -D warnings`.
 - [ ] Confirm that wgpu 24 still matches physicality-gui after the Physicality move, then build `-p igv-physicality`.
 - [ ] Re-check the counts pinned in tests after the converter's NURBS fix (dbb11a0) and the USDA materials change
       (db18944). The last session started this rebuild but never saw it finish.
-- [ ] Audit `crates/igv-load/src/lib.rs`. A subagent emptied it on 2026-11-18 and restored it from a 15:48 snapshot.
+- [x] Audit `crates/igv-load/src/lib.rs`. A subagent emptied it on 2026-11-18 and restored it from a 15:48 snapshot.
       Check it against that day's later edits in the transcript.
 
 ### M1: review and finish the last session's unreviewed work
@@ -138,9 +136,9 @@ The repository moved from `modeling/visualization/` to `modeling/geometry/`. The
 The colour-map and final-shader agent finished at 06:58 on 2026-11-19, the moment the last session hit its usage
 limit, so the main session never reviewed its work. The config and piping work passed unit tests only.
 
-- [ ] Review the colour-map and final-shader diff: `colormap.rs`, `final_shader.rs`, `render.rs`, `optmap.rs`,
+- [x] Review the colour-map and final-shader diff: `colormap.rs`, `final_shader.rs`, `render.rs`, `optmap.rs`,
       `options.rs`, and the 9 F3D colour-map PNGs with their `licenses.md`.
-- [ ] Check `crates/igv-cli/src/main.rs`. The colour-map agent ran `cargo fmt` on it while the config agent was
+- [x] Check `crates/igv-cli/src/main.rs`. The colour-map agent ran `cargo fmt` on it while the config agent was
       editing it, which may have lost or reformatted the config agent's lines.
 - [ ] Smoke-test a real build:
   - [ ] `igv - < model`, with `--force-reader` and with content detection;
@@ -150,7 +148,8 @@ limit, so the main session never reviewed its work. The config and piping work p
   - [ ] the `Pictures\igv` screenshot folder;
   - [ ] a `--final-shader` example;
   - [ ] `--colormap-file`.
-- [ ] Replace the `unsafe` `GetLocalTime` call in `igv-command/src/template.rs` with safe code.
+- [x] ~~Replace the `unsafe` `GetLocalTime` call~~. Kept: it is a sound six-line FFI call. The safe alternative is a
+      time-zone crate, which adds size and conflicts with the open "port, don't import" question.
 - [ ] Give the window a time source for the final shader. `final_shader_time` is always 0 in igv-app.
 - [ ] Add `--colormap-discretization`.
 - [ ] Re-measure Teapot.usd's dE now that USDA materials load.
@@ -161,14 +160,18 @@ limit, so the main session never reviewed its work. The config and piping work p
 
 ### M2: version control, CI and hygiene
 
-- [ ] Initial commit (needs your go-ahead). First confirm that `.gitignore` excludes `reference/` and
+- [x] Initial commit (needs your go-ahead). First confirm that `.gitignore` excludes `reference/` and
       `bench/out/` but keeps the committed `.spv` files, the colour-map PNGs and `defaultHDRI.png`.
-- [ ] Create the GitHub repository (`nervosys/IronGeometryVisualizer`, as in `Cargo.toml`), choose its visibility
+- [x] Create the GitHub repository (`nervosys/IronGeometryVisualizer`, as in `Cargo.toml`), choose its visibility
       and push.
-- [ ] Set `IRON_GEOMETRY_CONVERTER_REPO` and the token for CI. Check whether the account's Actions billing block,
-      seen on IronGeometryInverter, also applies here.
-- [ ] GPU tests cannot run on hosted runners. Either gate them behind a feature or env var, or use a software
-      adapter (lavapipe or WARP) for the wgpu tests. Keep RTX tests local-only.
+- [x] CI variables `IRON_GEOMETRY_CONVERTER_REPO` and `PHYSICALITY_REPO` are set, and the workflow now also checks
+      out Physicality, because cargo resolves igv-physicality's path deps.
+- [ ] **Blocked on you:** Actions refuses to start jobs ("recent account payments have failed or your spending
+      limit needs to be increased"). Fix it in GitHub Billing & plans.
+- [ ] **Blocked on you:** add the secret `IGV_DEPS_TOKEN`, a fine-grained token with read access to
+      nervosys/IronGeometryConverter and nervosys/Physicality (both private).
+- [ ] GPU tests on hosted runners: the workflow already installs lavapipe and compares at 4x tolerance in advisory
+      mode. Bless `golden/llvmpipe/` from a first green run. RTX tests skip there.
 - [ ] Format the workspace (`cargo fmt -p <crate>` per package, because `--all` fails on Windows with os error 206),
       then make fmt blocking in CI.
 - [ ] Add `deny.toml` (licences, advisories, duplicates) and a `cargo deny` CI job.
