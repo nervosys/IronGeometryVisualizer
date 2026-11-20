@@ -65,7 +65,7 @@ void main() {
                 if (depth == 0) Ldir += T * c; else Lind += T * c;
             } else if (envOn) {
                 float w = prevSpec ? 1.0 : powerHeuristic(prevPdf, pEnv * envPdf(rd));
-                vec3 c = envRadiance(rd) * w;
+                vec3 c = envRadiance(rd) * (w * P.envDims.z);
                 if (depth == 0) Ldir += T * c; else Lind += T * c;
             }
             break;
@@ -195,7 +195,7 @@ void main() {
                         float pdfB;
                         vec3 f = evalLobes(lb, Vl, Ll, pdfB);
                         float w = powerHeuristic(lpdf * pEnv, pdfB);
-                        Lc += f * lrad * (cosl * w / (lpdf * pEnv));
+                        Lc += f * lrad * (cosl * w * P.envDims.z / (lpdf * pEnv));
                     }
                 }
             } else if (pEmis > 0.0) {

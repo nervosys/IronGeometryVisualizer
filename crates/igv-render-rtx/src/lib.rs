@@ -691,10 +691,13 @@ impl RtxRenderer {
         let rot = env_rotation(opts.up.vector());
 
         // ---- lights ----
+        // `--light-intensity` scales the punctual lights, the default key light and the environment light.
+        let light_scale = opts.light_intensity.max(0.0);
         let mut lights = [[0.0f32; 4]; MAX_PUNCTUAL * 3];
         let mut nl = 0usize;
         for l in scene.lights.iter().take(MAX_PUNCTUAL) {
-            let color = [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity];
+            let li = l.intensity * light_scale;
+            let color = [l.color[0] * li, l.color[1] * li, l.color[2] * li];
             let dirv = DVec3::from(l.direction).try_normalize().unwrap_or(DVec3::NEG_Y);
             let (ty, pos) = match l.kind {
                 LightKind::Directional => (0.0f32, to_f32(-dirv)),
@@ -735,7 +738,7 @@ impl RtxRenderer {
             ],
             cfg2: [seed as u32, (seed >> 32) as u32, em_count, nl as u32],
             sel: [p_env, p_emis, diag as f32, INDIRECT_CLAMP],
-            env_dims: [env_ref.width as f32, env_ref.height as f32, 0.0, 0.0],
+            env_dims: [env_ref.width as f32, env_ref.height as f32, light_scale, 0.0],
             rot_x: v4(rot[0], 0.0),
             rot_y: v4(rot[1], 0.0),
             rot_z: v4(rot[2], 0.0),
@@ -744,7 +747,12 @@ impl RtxRenderer {
             sky_ground: [0.12, 0.11, 0.10, 0.0],
             sky_up: v4(to_f32(DVec3::from(opts.up.vector())), 0.0),
             key_dir: v4(to_f32(key_dir), (4.0f64.to_radians()).cos() as f32),
-            key_color: [2.2, 2.2, 2.2, if default_lighting { 1.0 } else { 0.0 }],
+            key_color: [
+                2.2 * light_scale,
+                2.2 * light_scale,
+                2.2 * light_scale,
+                if default_lighting { 1.0 } else { 0.0 },
+            ],
             lights,
         };
 

@@ -346,3 +346,25 @@ fn bad_input_is_an_error_not_a_panic() {
     drop(r);
     assert_no_validation_errors();
 }
+
+#[test]
+fn light_intensity_scales_default_lighting() {
+    let Some((_g, mut r)) = renderer() else { return };
+    let mut s = Scene::new("sphere");
+    s.materials.push(mat([0.8, 0.8, 0.8], 0.6, 0.0));
+    s.add_mesh(uv_sphere(1.0, 48, 24), Some(0));
+    let cam = Camera { eye: [0.0, 0.0, 5.0], ..Default::default() };
+    let mut o = exact_opts(96, 96, 32);
+    let base = r.render(&s, &cam, &o).expect("render").image;
+    o.light_intensity = 1.0;
+    let same = r.render(&s, &cam, &o).expect("render").image;
+    assert_eq!(base.hash(), same.hash(), "1.0 is the default");
+    o.light_intensity = 2.0;
+    let bright = r.render(&s, &cam, &o).expect("render").image;
+    // Luma is sRGB encoded, so doubling linear light gives about 1.25x.
+    let (a, b) = (mean_luma(&base), mean_luma(&bright));
+    println!("rtx mean luma 1.0 -> {a:.4}, 2.0 -> {b:.4}");
+    assert!(b > a * 1.15, "{a} vs {b}");
+    drop(r);
+    assert_no_validation_errors();
+}

@@ -731,13 +731,16 @@ impl WgpuRenderer {
         let use_hdri_light = hdri_env.is_some() && options.hdri_ambient;
         let ambient_env = if use_hdri_light { hdri_env.clone().expect("hdri") } else { default_env.clone() };
         // F3D `--hdri-ambient=false` removes image-based lighting altogether (only the light kit remains).
-        let ambient_intensity = if use_hdri_light {
-            1.0
-        } else if options.hdri_ambient {
-            DEFAULT_ENV_INTENSITY
-        } else {
-            0.0
-        };
+        // `--light-intensity` scales the light kit and the ambient light alike (igv also scales the HDRI ambient).
+        let light_scale = options.light_intensity.max(0.0);
+        let ambient_intensity = light_scale
+            * if use_hdri_light {
+                1.0
+            } else if options.hdri_ambient {
+                DEFAULT_ENV_INTENSITY
+            } else {
+                0.0
+            };
         if use_hdri_light {
             approx
                 .push("image-based lighting: GGX prefiltered cubemap 256 (SH9 irradiance, split-sum BRDF LUT)".into());
@@ -817,13 +820,13 @@ impl WgpuRenderer {
                 // The HDRI lights the scene; keep a dim key light only when shadows need a caster.
                 if options.shadows {
                     let d = kit(10.0, 50.0);
-                    push(d, 0.5, true);
+                    push(d, 0.5 * light_scale, true);
                     shadow_dir_view = Some(d);
                 }
             } else {
                 // vtkLightKit defaults (F3D adds one when the scene has no lights): key 1, fill key/3, back lights
                 // key/3.5 each, head light key/3.
-                let ls = KIT_KEY_INTENSITY;
+                let ls = KIT_KEY_INTENSITY * light_scale;
                 let key = kit(10.0, 50.0);
                 push(key, ls, true);
                 shadow_dir_view = Some(key);
@@ -834,7 +837,8 @@ impl WgpuRenderer {
             }
         } else {
             for l in scene.lights.iter().take(MAX_LIGHTS) {
-                let color = [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, 0.0];
+                let li = l.intensity * light_scale;
+                let color = [l.color[0] * li, l.color[1] * li, l.color[2] * li, 0.0];
                 match l.kind {
                     LightKind::Directional => {
                         let to_light = -DVec3::from(l.direction).try_normalize().unwrap_or(DVec3::NEG_Z);
