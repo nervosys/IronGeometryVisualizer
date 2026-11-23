@@ -105,6 +105,8 @@ pub const FLAG_OVERRIDE_METALLIC: u32 = 32;
 pub const FLAG_OVERRIDE_ROUGHNESS: u32 = 64;
 pub const FLAG_OPACITY: u32 = 128;
 pub const FLAG_SCALAR_DIRECT: u32 = 256;
+/// Mirrored (grid reflection) pass: triangle winding is inverted.
+pub const FLAG_MIRROR: u32 = 512;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -174,6 +176,23 @@ pub struct GridUniform {
     /// phase of minor lines (xy) and major lines (zw)
     pub phase: [f32; 4],
     pub color: [f32; 4],
+}
+
+/// Maximum segments in the `--axes-grid` box.
+pub const AXES_GRID_MAX_SEGS: usize = 96;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct AxesGridUniform {
+    pub color: [f32; 4],
+    /// Pairs of view-space endpoints (xyz, w unused).
+    pub segs: [[f32; 4]; AXES_GRID_MAX_SEGS * 2],
+}
+
+impl Default for AxesGridUniform {
+    fn default() -> Self {
+        Self { color: [0.0; 4], segs: [[0.0; 4]; AXES_GRID_MAX_SEGS * 2] }
+    }
 }
 
 #[repr(C)]

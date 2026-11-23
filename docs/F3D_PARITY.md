@@ -82,9 +82,9 @@ Of the 55 todo options, 3 are plugin options marked `n/a`.
 | `--grid-unit=<length>` | double, auto | `--grid-unit` (`grid_unit`) | 1 | mapped |
 | `--grid-subdivisions=<count>` | int, 10 | `--grid-subdivisions` (`grid_subdivisions`, min 2) | 1 | mapped |
 | `--grid-color=<color>` | color, `0,0,0` | `--grid-color` (`grid_color`; igv default contrasts with the background) | 1 | mapped |
-| `--grid-reflection=<strength>` | double, 0 | — | 3 | todo |
+| `--grid-reflection=<strength>` | double, 0 | `--grid-reflection` (`grid_reflection`, 0 to 1). Offscreen renders re-draw the model mirrored about the grid plane and blend it under the frame where no model covers; the window does not draw it; mirrored surfaces are drawn double sided, shadows off in the mirror | 3 | partial |
 | `--grid-absolute` | bool, false | `--grid-absolute` (`grid_absolute`) | 1 | mapped |
-| `--axes-grid` | bool, false | — | 1 | todo |
+| `--axes-grid` | bool, false | `--axes-grid` (`axes_grid`): five-division gridlines on the three back faces of the model's bounds, depth tested; no axis labels or tick values (no text in the render path) | 1 | partial |
 | `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
 | `--armature` | bool, false | — | 3 | todo |
 | `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key and `scene.camera.index` are wired, but the converter's `Document` has no cameras, so nothing selects a camera yet; partial, see note 17) | 3 | todo |
@@ -360,7 +360,7 @@ layer); both are listed.
 | `reload_current_file_group` | Reload the current file group | `reload` | 1 | mapped |
 | `add_current_directories` | Add the current directories' files | — | 1 | todo |
 | `take_screenshot [filename]` | Save a screenshot | `render` (with `path`) | 1 | mapped |
-| `take_minimal_screenshot [filename]` | Screenshot with no grid or overlays, transparent background | — | 1 | todo |
+| `take_minimal_screenshot [filename]` | Screenshot with no grid or overlays, transparent background | `render` with `minimal: true` (same logic as Ctrl + F12; script and console command in `script.rs`) | 1 | mapped |
 | `add_files [file...]` (F3D layer, grouping logic) | Add files according to current grouping | — (`open` has no grouping) | 1 | todo |
 | `set_hdri [file]` | Set and use an HDRI | `set_options` `hdri_file` (or `set render.hdri.file`); `hdri_ambient` defaults on | 3 | mapped |
 | `add_files_or_set_hdri [file...]` | Route each file to HDRI or scene | — | 3 | todo |

@@ -140,6 +140,9 @@ pub struct WgpuRenderer {
     shadow_frame_buf: wgpu::Buffer,
     post_buf: wgpu::Buffer,
     grid_buf: wgpu::Buffer,
+    axes_grid_buf: wgpu::Buffer,
+    /// Set while drawing the grid-reflection pass: reflects every instance through the grid plane.
+    mirror: Option<DMat4>,
     draw_buf: Option<GrowBuf>,
     inst_buf: Option<GrowBuf>,
     shadow_inst_buf: Option<GrowBuf>,
@@ -282,6 +285,7 @@ impl WgpuRenderer {
         let shadow_frame_buf = mk("shadow frame", std::mem::size_of::<FrameUniform>() as u64, uni);
         let post_buf = mk("post params", std::mem::size_of::<PostParams>() as u64, uni);
         let grid_buf = mk("grid", std::mem::size_of::<GridUniform>() as u64, uni);
+        let axes_grid_buf = mk("axes grid", std::mem::size_of::<AxesGridUniform>() as u64, uni);
         Self {
             mipgen: MipGen::new(&device),
             ibl: IblGpu::new(&device),
@@ -308,6 +312,8 @@ impl WgpuRenderer {
             shadow_frame_buf,
             post_buf,
             grid_buf,
+            axes_grid_buf,
+            mirror: None,
             draw_buf: None,
             inst_buf: None,
             shadow_inst_buf: None,
@@ -862,7 +868,7 @@ impl WgpuRenderer {
             ]
         };
         let (near, mut far) = camera.clip_planes(&bounds);
-        if options.grid && !bounds.is_empty() {
+        if (options.grid || self.mirror.is_some()) && !bounds.is_empty() {
             far = far.max((bounds.center() - eye).length() + diag * 8.0);
         }
         let aspect = f64::from(w) / f64::from(h);
@@ -1000,8 +1006,9 @@ impl WgpuRenderer {
         let scalar_direct =
             scalar_on && ColorComponent::from_option(options.scalar_component) == ColorComponent::Direct;
         let scalar_bar = options.scalar_bar && scalar_on && !scalar_direct;
+        let mirror = self.mirror;
         for inst in scene.instances.iter().filter(|i| i.visible) {
-            let m_world = inst.matrix();
+            let m_world = mirror.map_or_else(|| inst.matrix(), |r| r * inst.matrix());
             let mat_idx = inst.material.filter(|&i| i < scene.materials.len()).unwrap_or(default_mat);
             let src_mat = scene.materials.get(mat_idx);
             any_transmission |= src_mat.is_some_and(|m| m.transmission > 0.0);
@@ -1052,7 +1059,7 @@ impl WgpuRenderer {
                             geom: mi,
                             mat: mat_idx,
                             translucent: mat.translucent || opacity_override.is_some(),
-                            double_sided: mat.double_sided,
+                            double_sided: mat.double_sided || mirror.is_some(),
                             data: InstanceData { mv: mat4_to_f32(&mv), nrm, misc: [flags, 0, 0, 0] },
                             shadow_mv: mat4_to_f32(&smv),
                         });
@@ -1148,7 +1155,7 @@ impl WgpuRenderer {
             && entries.is_empty()
             && aux.is_empty()
             && sky_env.is_none()
-            && !(options.grid && !bounds.is_empty());
+            && !((options.grid || options.axes_grid) && !bounds.is_empty());
         if !splat_pending.is_empty() {
             // Replaced by the path that actually ran once the splats are planned.
             splat_sort_note = Some(approx.len());
@@ -1335,6 +1342,9 @@ impl WgpuRenderer {
             if options.grid && !bounds.is_empty() {
                 p.ensure(d, l, PipeKey::Grid);
             }
+            if options.axes_grid && !bounds.is_empty() {
+                p.ensure(d, l, PipeKey::AxesGrid);
+            }
             if !splat_pending.is_empty() {
                 self.splats.ensure_pipeline(d, l);
             }
@@ -1378,6 +1388,9 @@ impl WgpuRenderer {
         }
         if opacity_override.is_some() {
             flags |= FLAG_OPACITY;
+        }
+        if self.mirror.is_some() {
+            flags |= FLAG_MIRROR;
         }
         let oc = options.override_color.unwrap_or([1.0; 3]);
         let mut light_arr = [GpuLight::default(); MAX_LIGHTS];
@@ -1445,19 +1458,7 @@ impl WgpuRenderer {
             let reference = if up_world.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
             let u = up_world.cross(reference).normalize();
             let v = up_world.cross(u).normalize();
-            let mut h_min = f64::INFINITY;
-            for i in 0..8 {
-                let c = DVec3::new(
-                    if i & 1 == 0 { bounds.min[0] } else { bounds.max[0] },
-                    if i & 2 == 0 { bounds.min[1] } else { bounds.max[1] },
-                    if i & 4 == 0 { bounds.min[2] } else { bounds.max[2] },
-                );
-                h_min = h_min.min(c.dot(up_world));
-            }
-            // `--grid-absolute`: the plane through the world origin instead of the model's lowest point.
-            if options.grid_absolute {
-                h_min = 0.0;
-            }
+            let h_min = grid_plane_height(&bounds, up_world, options.grid_absolute);
             let centre = bounds.center();
             let plane_c = centre - up_world * (centre.dot(up_world) - h_min);
             let (major, subdiv) = grid_spacing(options, diag);
@@ -1486,6 +1487,33 @@ impl WgpuRenderer {
                 color: gc,
             };
             self.queue.write_buffer(&self.grid_buf, 0, bytemuck::bytes_of(&g));
+        }
+
+        // Axes grid uniform: gridlines on the back faces of the bounding box.
+        let axes_grid_on = options.axes_grid && !bounds.is_empty();
+        let mut axes_grid_count = 0u32;
+        if axes_grid_on {
+            let lum = 0.2126 * options.background[0] + 0.7152 * options.background[1] + 0.0722 * options.background[2];
+            let c = match options.grid_color {
+                Some(c) => [c[0], c[1], c[2]],
+                None if lum > 0.35 => [0.12, 0.12, 0.12],
+                None => [0.8, 0.8, 0.8],
+            };
+            let forward = inv_view.transform_vector3(DVec3::NEG_Z);
+            let mut u = AxesGridUniform { color: [c[0], c[1], c[2], 0.75], ..Default::default() };
+            let mut n = 0usize;
+            for (p0, p1) in axes_grid_segments(&bounds, eye, forward, ortho) {
+                if n >= AXES_GRID_MAX_SEGS {
+                    break;
+                }
+                let a = view_m.transform_point3(p0);
+                let b = view_m.transform_point3(p1);
+                u.segs[n * 2] = [a.x as f32, a.y as f32, a.z as f32, 1.0];
+                u.segs[n * 2 + 1] = [b.x as f32, b.y as f32, b.z as f32, 1.0];
+                n += 1;
+            }
+            axes_grid_count = n as u32;
+            self.queue.write_buffer(&self.axes_grid_buf, 0, bytemuck::bytes_of(&u));
         }
 
         // ---- Bind groups -------------------------------------------------------------------------------------
@@ -1546,6 +1574,11 @@ impl WgpuRenderer {
             label: Some("grid bg"),
             layout: &self.layouts.grid,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.grid_buf.as_entire_binding() }],
+        });
+        let axes_grid_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("axes grid bg"),
+            layout: &self.layouts.axes_grid,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.axes_grid_buf.as_entire_binding() }],
         });
         let sky_bg = sky_env.as_ref().map(|e| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1764,6 +1797,12 @@ impl WgpuRenderer {
                 pass.set_bind_group(0, &frame_bg, &[0]);
                 pass.set_bind_group(1, &grid_bg, &[]);
                 pass.draw(0..6, 0..1);
+            }
+            if axes_grid_on && axes_grid_count > 0 {
+                pass.set_pipeline(pipes.get(PipeKey::AxesGrid));
+                pass.set_bind_group(0, &frame_bg, &[0]);
+                pass.set_bind_group(1, &axes_grid_bg, &[]);
+                pass.draw(0..6, 0..axes_grid_count);
             }
             // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing.
             if !splat_draws.is_empty() {
@@ -2001,6 +2040,62 @@ fn draw_mesh_runs(
     }
 }
 
+/// Height (along `up`) of the grid plane: the model's lowest point, or the world origin with `--grid-absolute`.
+fn grid_plane_height(bounds: &igv_scene::Aabb, up: DVec3, absolute: bool) -> f64 {
+    if absolute {
+        return 0.0;
+    }
+    let mut h_min = f64::INFINITY;
+    for i in 0..8 {
+        let c = DVec3::new(
+            if i & 1 == 0 { bounds.min[0] } else { bounds.max[0] },
+            if i & 2 == 0 { bounds.min[1] } else { bounds.max[1] },
+            if i & 4 == 0 { bounds.min[2] } else { bounds.max[2] },
+        );
+        h_min = h_min.min(c.dot(up));
+    }
+    h_min
+}
+
+/// Gridlines on the three faces of the bounding box that face away from the camera (VTK cube axes style), as world
+/// space segments: five divisions per face direction.
+fn axes_grid_segments(bounds: &igv_scene::Aabb, eye: DVec3, forward: DVec3, ortho: bool) -> Vec<(DVec3, DVec3)> {
+    const DIV: usize = 5;
+    let lo = DVec3::new(bounds.min[0], bounds.min[1], bounds.min[2]);
+    let hi = DVec3::new(bounds.max[0], bounds.max[1], bounds.max[2]);
+    let centre = (lo + hi) * 0.5;
+    let mut out = Vec::new();
+    for axis in 0..3 {
+        // Of the two faces perpendicular to `axis`, the back one has its outward normal pointing away from the camera.
+        let mut n = DVec3::ZERO;
+        n[axis] = 1.0;
+        let mut face_hi = centre;
+        face_hi[axis] = hi[axis];
+        let dir = if ortho { forward } else { face_hi - eye };
+        let level = if n.dot(dir) > 0.0 { hi[axis] } else { lo[axis] };
+        let (a1, a2) = ((axis + 1) % 3, (axis + 2) % 3);
+        for i in 0..=DIV {
+            let t = i as f64 / DIV as f64;
+            // Lines along a2, stepping along a1, and the other way round.
+            let mut p = lo;
+            p[axis] = level;
+            let mut q = p;
+            p[a1] = lo[a1] + (hi[a1] - lo[a1]) * t;
+            q[a1] = p[a1];
+            q[a2] = hi[a2];
+            out.push((p, q));
+            let mut p = lo;
+            p[axis] = level;
+            let mut q = p;
+            p[a2] = lo[a2] + (hi[a2] - lo[a2]) * t;
+            q[a2] = p[a2];
+            q[a1] = hi[a1];
+            out.push((p, q));
+        }
+    }
+    out
+}
+
 /// Major grid square size and subdivisions per square: `--grid-unit` (else a size picked from the scene diagonal, ten
 /// times the old minor spacing) and `--grid-subdivisions` (default 10, at least 2).
 fn grid_spacing(options: &RenderOptions, diag: f64) -> (f64, f64) {
@@ -2164,6 +2259,72 @@ impl RenderBackend for WgpuRenderer {
     }
 
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {
+        let mut out = self.render_once(scene, camera, options)?;
+        let bounds = scene.bounds();
+        if options.grid && options.grid_reflection > 0.0 && !bounds.is_empty() {
+            let strength = options.grid_reflection.clamp(0.0, 1.0);
+            let up = DVec3::from(options.up.vector()).normalize();
+            let h = grid_plane_height(&bounds, up, options.grid_absolute);
+            // x' = x - 2 (n.x - h) n
+            let lin = DMat3::IDENTITY - DMat3::from_cols(up * (2.0 * up.x), up * (2.0 * up.y), up * (2.0 * up.z));
+            let m = DMat4::from_cols(
+                lin.x_axis.extend(0.0),
+                lin.y_axis.extend(0.0),
+                lin.z_axis.extend(0.0),
+                (up * (2.0 * h)).extend(1.0),
+            );
+            let mut o = options.clone();
+            o.grid = false;
+            o.axes = false;
+            o.axes_grid = false;
+            o.scalar_bar = false;
+            o.shadows = false;
+            o.hdri_skybox = false;
+            o.background[3] = 0.0;
+            self.mirror = Some(m);
+            let refl = self.render_once(scene, camera, &o);
+            self.mirror = None;
+            let refl = refl?;
+            let cover = self.render_once(scene, camera, &o)?;
+            for ((px, r), c) in out
+                .image
+                .rgba8
+                .chunks_exact_mut(4)
+                .zip(refl.image.rgba8.chunks_exact(4))
+                .zip(cover.image.rgba8.chunks_exact(4))
+            {
+                let w = strength * (1.0 - f32::from(c[3]) / 255.0);
+                let ra = f32::from(r[3]) / 255.0;
+                let aa = f32::from(px[3]) / 255.0;
+                if w <= 0.0 || ra <= 0.0 {
+                    continue;
+                }
+                // Premultiplied: the reflection goes under the frame, scaled by strength and by "no model here".
+                let keep = 1.0 - w * ra;
+                let oa = aa * keep + w * ra;
+                for k in 0..3 {
+                    let ap = f32::from(px[k]) / 255.0 * aa;
+                    let rp = f32::from(r[k]) / 255.0 * ra;
+                    let op = ap * keep + rp * w;
+                    px[k] = if oa > 0.0 { (op / oa * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
+                }
+                px[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            out.meta.approximations.push(
+                "grid reflection: model re-rendered mirrored about the grid plane and blended under the frame (offscreen only; mirrored surfaces are drawn double sided)".into(),
+            );
+        }
+        Ok(out)
+    }
+}
+
+impl WgpuRenderer {
+    fn render_once(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        options: &RenderOptions,
+    ) -> Result<RenderOutput, RenderError> {
         let t0 = Instant::now();
         let (w, h) = (options.width, options.height);
         if w == 0 || h == 0 {

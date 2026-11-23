@@ -62,6 +62,8 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("render.grid.subdivisions", "grid_subdivisions", Conv::Plain),
     ("render.grid.color", "grid_color", Conv::Srgb3),
     ("render.grid.absolute", "grid_absolute", Conv::Plain),
+    ("render.grid.reflection", "grid_reflection", Conv::Plain),
+    ("render.axes_grid", "axes_grid", Conv::Plain),
     ("ui.axis", "axes", Conv::Plain),
     ("ui.fps", "fps", Conv::Plain),
     ("ui.filename", "filename", Conv::Plain),

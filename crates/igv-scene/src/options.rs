@@ -191,6 +191,12 @@ pub struct RenderOptions {
     /// F3D `--grid-absolute` (`render.grid.absolute`): put the grid on the world origin plane instead of under the
     /// model.
     pub grid_absolute: bool,
+    /// F3D `--grid-reflection` (`render.grid.reflection`, default 0): strength in [0, 1] of the model's reflection in
+    /// the grid plane. Offscreen renders only (the window does not draw it).
+    pub grid_reflection: f32,
+    /// F3D `--axes-grid` (`render.axes_grid`): gridlines on the back faces of the model's bounding box (VTK cube
+    /// axes style, without the labels).
+    pub axes_grid: bool,
     /// F3D `-z`, `--fps` (`ui.fps`): FPS counter overlay (window only).
     pub fps: bool,
     /// F3D `-n`, `--filename` (`ui.filename`): file name overlay (window only).
@@ -317,6 +323,8 @@ impl Default for RenderOptions {
             grid_subdivisions: 10,
             grid_color: None,
             grid_absolute: false,
+            grid_reflection: 0.0,
+            axes_grid: false,
             fps: false,
             filename: false,
             metadata: false,

@@ -237,7 +237,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [ ] App options:
   - [ ] `-h`, `--list-bindings`, `--verbose` with Shift + V, and `--loading-progress`;
   - [ ] `--no-background`, `--no-render` and `--max-size`;
-  - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid`;
+  - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid` (bounding-box lines done; axis labels still todo);
   - [ ] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, and `open_file_dialog`.
 - [ ] Testing options: `--reference` and `--reference-threshold`.
 - [ ] Agent interface leftovers: scene diffs in tool results, and F3D command-script syntax in addition to JSON
@@ -266,7 +266,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [ ] `--checkerboard`;
   - [ ] `--backface-type` and `--light-intensity`.
 - [ ] Translucency modes (`-p`): depth peeling, sorting and stochastic, alongside the existing weighted blended OIT.
-- [ ] Post effects: TAA, `--blur-background` with `--blur-coc`, `--display-depth` and grid reflection.
+- [ ] Post effects: TAA, `--blur-background` with `--blur-coc`, `--display-depth` and grid reflection (done offscreen as a mirrored re-render; the window does not draw it yet).
 - [ ] HDRI: rotate it with Shift + right drag, toggle with F and J, and an on-disk cache like F3D's.
 - [ ] Large models: meshlets, GPU frustum and occlusion culling, LOD, and indirect draws.
 - [ ] RTX:

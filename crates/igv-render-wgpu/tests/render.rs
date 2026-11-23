@@ -1231,6 +1231,63 @@ fn grid_colour_unit_and_subdivisions() {
 }
 
 #[test]
+fn grid_reflection_mirrors_the_model_under_the_grid() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = Camera { eye: [2.0, 3.5, 4.0], target: [0.0; 3], ..Default::default() };
+        let mut o = opts(320, 240);
+        o.anti_aliasing = AntiAliasing::None;
+        o.grid = true;
+        let plain = render(r, &scene, &cam, &o);
+        let mut refl = o.clone();
+        refl.grid_reflection = 0.6;
+        let refl = render(r, &scene, &cam, &refl);
+        save_png("grid_reflection", &refl.image);
+        assert!(diff_pixels(&plain.image, &refl.image) > 300, "reflection had no effect");
+        assert!(refl.meta.approximations.iter().any(|a| a.contains("grid reflection")));
+        // Stronger reflection differs more from the plain frame than a weak one.
+        let mut weak = o.clone();
+        weak.grid_reflection = 0.1;
+        let weak = render(r, &scene, &cam, &weak);
+        let d = |a: &igv_scene::Image, b: &igv_scene::Image| -> u64 {
+            a.rgba8.iter().zip(&b.rgba8).map(|(x, y)| u64::from(x.abs_diff(*y))).sum()
+        };
+        assert!(d(&plain.image, &refl.image) > d(&plain.image, &weak.image));
+        // The sphere itself (centre pixel) is not covered by its reflection.
+        let mid = (120 * 320 + 160) * 4;
+        assert_eq!(plain.image.rgba8[mid..mid + 4], refl.image.rgba8[mid..mid + 4]);
+        // Without the grid there is no reflection; strength 0 is the default image.
+        let mut nogrid = o.clone();
+        nogrid.grid = false;
+        let base = render(r, &scene, &cam, &nogrid);
+        nogrid.grid_reflection = 0.6;
+        assert_eq!(diff_pixels(&base.image, &render(r, &scene, &cam, &nogrid).image), 0);
+    });
+}
+
+#[test]
+fn axes_grid_draws_bounding_box_lines() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = Camera { eye: [2.0, 3.5, 4.0], target: [0.0; 3], ..Default::default() };
+        let mut o = opts(320, 240);
+        o.anti_aliasing = AntiAliasing::None;
+        let plain = render(r, &scene, &cam, &o);
+        let mut ag = o.clone();
+        ag.axes_grid = true;
+        let ag = render(r, &scene, &cam, &ag);
+        save_png("axes_grid", &ag.image);
+        assert!(diff_pixels(&plain.image, &ag.image) > 200, "axes grid not visible");
+        // Another viewpoint picks different back faces.
+        let cam2 = Camera { eye: [-2.0, -3.5, -4.0], target: [0.0; 3], ..Default::default() };
+        let mut ag2 = o.clone();
+        ag2.axes_grid = true;
+        let ag2 = render(r, &scene, &cam2, &ag2);
+        assert!(diff_pixels(&ag.image, &ag2.image) > 200);
+    });
+}
+
+#[test]
 fn component_selection_changes_the_colouring() {
     with_renderer(|r| {
         let cam = camera_at([0.0; 3], 5.0);
