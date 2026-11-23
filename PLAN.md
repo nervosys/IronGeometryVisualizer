@@ -85,7 +85,7 @@ the fallback.
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 75/130, interactions 52/76, commands 31/47, formats 19/52, other features
+Parity (`docs/F3D_PARITY.md`): options 79/130, interactions 52/76, commands 31/47, formats 19/52, other features
 20/35. Some rows are stale; see M1.
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
@@ -222,8 +222,9 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [ ] `--camera-index`: the option is stored, but the converter's `Document` has no cameras to select.
 - [x] Light intensity: `--light-intensity`, L and Shift + L (also scales ambient light, unlike F3D).
 - [x] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
-- [ ] Overlays: FPS, file name, HDRI file name, metadata, scene hierarchy and notifications, plus the font and
-      backdrop options and `--dpi-aware`.
+- [x] Overlays: FPS, file name, HDRI file name, metadata and notifications, plus the font and backdrop options and
+      `--dpi-aware`.
+- [ ] Scene hierarchy overlay (`--scene-hierarchy`).
 - [ ] Rebind the keys where igv differs from F3D:
   - [x] O (point sprite type), T (tone mapping toggle), F (HDRI ambient), Ctrl + P and Shift + P (opacity), plus
         L and Shift + L (light intensity). igv's own bindings moved: fullscreen to F11, screenshot to F12 only,
@@ -235,8 +236,8 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
       `--remove-empty-file-groups`, keep-camera navigation, the down-arrow directory add, and the
       `*_file_group` commands.
 - [ ] App options:
-  - [ ] `-h`, `--list-bindings`, `--verbose` with Shift + V, and `--loading-progress`;
-  - [ ] `--no-background`, `--no-render` and `--max-size`;
+  - [x] `-h`, `--list-bindings`, `--verbose` with Shift + V, and `--loading-progress`;
+  - [x] `--no-background`, `--no-render` and `--max-size`;
   - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid` (bounding-box lines done; axis labels still todo);
   - [ ] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, and `open_file_dialog`.
 - [ ] Testing options: `--reference` and `--reference-threshold`.

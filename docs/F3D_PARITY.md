@@ -22,7 +22,7 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 128 | 75 | 53 |
+| 1. Options (`03-OPTIONS.md`) | 128 | 79 | 49 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 52 | 24 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 31 | 16 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
@@ -31,7 +31,7 @@ Sources (read-only):
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 53 todo options, 3 are plugin options marked `n/a`.
+Of the 49 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -41,17 +41,17 @@ Of the 53 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | `--input=<input file>` | string | `open` (path) | 1 | mapped |
 | `--output=<png file>` | string | `--output` (`render` path with filename templates; `-` writes to stdout; `main.rs:31`, `output.rs`) | 1 | mapped |
-| `--no-background` | bool, false | — | 1 | todo |
+| `--no-background` | bool, false | — | 1 | mapped |
 | `-h`, `--help` | flag | clap built-in `-h` / `--help` (`main.rs:18`, no `disable_help_flag`) | 1 | mapped |
 | `--version` | flag | `describe` (version) | 1 | mapped |
 | `--list-readers` | flag | `describe` (formats) | 1 | mapped |
 | `--force-reader=<reader>` | string | `--force-reader` for a model on stdin (`-`) only (`pipe.rs:77`); a file argument ignores it with a warning | 1 | todo |
-| `--list-bindings` | flag | — | 5 | todo |
+| `--list-bindings` | flag | — | 5 | mapped |
 | `--list-rendering-backends` | flag | `describe` (backends) | 1 | mapped |
 | `--config=<config file path/name/stem>` | string, `config` | `--config` (path, stem or `f3d`; `config.rs:438` `choose_source`) | 2 | mapped |
 | `--no-config` | bool, false | `--no-config` (also drops igv's embedded per-format defaults; `config.rs:438`) | 2 | mapped |
-| `--no-render` | bool, false | — | 1 | todo |
-| `--max-size=<size in MiB>` | int, -1 | — | 1 | todo |
+| `--no-render` | bool, false | — | 1 | mapped |
+| `--max-size=<size in MiB>` | int, -1 | — | 1 | mapped |
 | `--watch` | bool, false | no flag. Window mode always polls loaded files' mtimes every 500 ms and reloads (`app.rs` `poll_files`, `WATCH_PERIOD`); `reload` is the manual form (igv has no off switch, so F3D's `--watch=false` default is not reproduced) | 1 | mapped |
 | `--frame-rate=<fps>` | double, 30.0 | — | 5 | todo |
 | `--load-plugins=<paths or names>` | string | — (no plugin system; readers live in IronGeometryConverter) | n/a | todo |
