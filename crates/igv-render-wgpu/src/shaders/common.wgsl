@@ -27,6 +27,8 @@ struct Frame {
     edge_color: vec4<f32>,
     misc3: vec4<f32>,          // shadow texel (world), shadow bias, ao radius, ao strength
     misc4: vec4<f32>,
+    ov0: vec4<f32>,            // emissive factor rgb, normal scale
+    ov1: vec4<f32>,            // base ior, unused
 };
 
 struct Draw {
@@ -49,6 +51,15 @@ const FLAG_OVERRIDE_ROUGHNESS: u32 = 64u;
 const FLAG_OPACITY: u32 = 128u;
 const FLAG_SCALAR_DIRECT: u32 = 256u;
 const FLAG_MIRROR: u32 = 512u;
+const FLAG_OV_BASE_TEX: u32 = 1024u;
+const FLAG_OV_MR_TEX: u32 = 2048u;
+const FLAG_OV_EMIS_TEX: u32 = 4096u;
+const FLAG_OV_NORMAL_TEX: u32 = 8192u;
+const FLAG_CHECKER: u32 = 16384u;
+const FLAG_MATCAP: u32 = 32768u;
+const FLAG_OV_EMIS_FACTOR: u32 = 65536u;
+const FLAG_OV_NORMAL_SCALE: u32 = 131072u;
+const FLAG_OV_IOR: u32 = 262144u;
 
 fn has_flag(f: u32) -> bool { return (frame.misc2.y & f) != 0u; }
 

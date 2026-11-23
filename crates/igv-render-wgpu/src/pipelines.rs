@@ -142,6 +142,12 @@ impl Layouts {
                     entry(4, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
                     entry(5, S::FRAGMENT, tex2d(true)),
                     entry(6, S::FRAGMENT, tex2d(true)),
+                    // Override textures: base colour, ORM, normal, emissive, matcap.
+                    entry(7, S::FRAGMENT, tex2d(true)),
+                    entry(8, S::FRAGMENT, tex2d(true)),
+                    entry(9, S::FRAGMENT, tex2d(true)),
+                    entry(10, S::FRAGMENT, tex2d(true)),
+                    entry(11, S::FRAGMENT, tex2d(true)),
                 ],
             ),
             material: bgl(
