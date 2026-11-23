@@ -82,9 +82,9 @@ Of the 49 todo options, 3 are plugin options marked `n/a`.
 | `--grid-unit=<length>` | double, auto | `--grid-unit` (`grid_unit`) | 1 | mapped |
 | `--grid-subdivisions=<count>` | int, 10 | `--grid-subdivisions` (`grid_subdivisions`, min 2) | 1 | mapped |
 | `--grid-color=<color>` | color, `0,0,0` | `--grid-color` (`grid_color`; igv default contrasts with the background) | 1 | mapped |
-| `--grid-reflection=<strength>` | double, 0 | `--grid-reflection` (`grid_reflection`, 0 to 1). Offscreen renders re-draw the model mirrored about the grid plane and blend it under the frame where no model covers; the window does not draw it; mirrored surfaces are drawn double sided, shadows off in the mirror | 3 | partial |
+| `--grid-reflection=<strength>` | double, 0 | `--grid-reflection` (`grid_reflection`, 0 to 1). Offscreen renders re-draw the model mirrored about the grid plane and blend it under the frame where no model covers; the window draws it too (same mirrored re-render, blended over the frame by one extra pass, only when the strength is above 0); mirrored surfaces are drawn double sided, shadows off in the mirror | 3 | mapped |
 | `--grid-absolute` | bool, false | `--grid-absolute` (`grid_absolute`) | 1 | mapped |
-| `--axes-grid` | bool, false | `--axes-grid` (`axes_grid`): five-division gridlines on the three back faces of the model's bounds, depth tested; no axis labels or tick values (no text in the render path) | 1 | partial |
+| `--axes-grid` | bool, false | `--axes-grid` (`axes_grid`): five-division gridlines on the three back faces of the model's bounds, depth tested; the window adds tick values and X/Y/Z axis names as an egui overlay (overlay font, colour and backdrop options), anchored on the gridline ends from the same tick positions; offscreen renders have the lines only (the render path has no text) | 1 | partial |
 | `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
 | `--armature` | bool, false | — | 3 | todo |
 | `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key and `scene.camera.index` are wired, but the converter's `Document` has no cameras, so nothing selects a camera yet; partial, see note 17) | 3 | todo |

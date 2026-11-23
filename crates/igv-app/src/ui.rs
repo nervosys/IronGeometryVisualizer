@@ -102,6 +102,28 @@ pub struct ViewInfo {
     pub style: UiStyle,
     /// A file is being loaded (`--loading-progress`): its name, shown with a moving bar.
     pub loading: Option<String>,
+    /// `--axes-grid` tick and axis-name labels, in window pixels (see `igv_render_wgpu::axes_grid`).
+    pub axes_labels: Vec<igv_render_wgpu::axes_grid::ScreenLabel>,
+}
+
+/// Draw the `--axes-grid` labels over the scene, in the overlay font and colours. `labels` are window pixels; egui
+/// positions are points, so they are divided by `pixels_per_point`.
+fn draw_axes_labels(ctx: &egui::Context, v: &ViewInfo) {
+    if v.axes_labels.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point().max(0.1);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("axes_grid_labels")));
+    for l in &v.axes_labels {
+        let (size, gap) = if l.is_name { (15.0, 26.0) } else { (11.0, 11.0) };
+        let anchor = egui::pos2(l.pos[0] / ppp + l.dir[0] * gap, l.pos[1] / ppp + l.dir[1] * gap);
+        let galley = painter.layout_no_wrap(l.text.clone(), egui::FontId::monospace(size), v.style.font);
+        let rect = Align2::CENTER_CENTER.anchor_size(anchor, galley.size());
+        if v.style.backdrop.a() > 0 {
+            painter.rect_filled(rect.expand(2.0), 3.0, v.style.backdrop);
+        }
+        painter.galley(rect.min, galley, v.style.font);
+    }
 }
 
 fn panel_frame(style: &UiStyle) -> egui::Frame {
@@ -142,6 +164,8 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
     if let Some(next) = ui.toasts.iter().map(|t| t.until).min() {
         ctx.request_repaint_after(next.saturating_duration_since(now) + Duration::from_millis(20));
     }
+
+    draw_axes_labels(ctx, v);
 
     if !v.info_lines.is_empty() {
         egui::Area::new(egui::Id::new("info")).anchor(Align2::LEFT_TOP, [8.0, 8.0]).interactable(false).show(
