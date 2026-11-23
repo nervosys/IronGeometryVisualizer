@@ -22,16 +22,16 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 128 | 79 | 49 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 52 | 24 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 31 | 16 |
+| 1. Options (`03-OPTIONS.md`) | 129 | 86 | 43 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 58 | 18 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 35 | 12 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 14 | 10 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 6 | 5 |
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 49 todo options, 3 are plugin options marked `n/a`.
+Of the 43 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
