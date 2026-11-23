@@ -4,7 +4,7 @@
 //! Everything goes through the typed command layer (`igv-command`), the same one agents use via `igv --mcp`.
 
 use clap::Parser;
-use igv_command::{CommandError, Session};
+use igv_command::{CommandError, GroupOptions, Session};
 use igv_scene::RenderBackend;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -64,6 +64,27 @@ struct Cli {
     /// Skip files bigger than this many MiB; a negative value means no limit (F3D --max-size).
     #[arg(long = "max-size", allow_negative_numbers = true)]
     max_size: Option<f64>,
+    /// How several files are shown: `single` (one at a time, Left / Right step), `all` (together) or `dir` (one
+    /// group per directory) (F3D --multi-file-mode; default single).
+    #[arg(long = "multi-file-mode")]
+    multi_file_mode: Option<String>,
+    /// Group files whose paths match this regex, captured groups replaced by `*` (F3D --multi-file-regex).
+    #[arg(long = "multi-file-regex")]
+    multi_file_regex: Option<String>,
+    /// When a directory is opened, add its sub-directories too (F3D --recursive-dir-add).
+    #[arg(long = "recursive-dir-add")]
+    recursive_dir_add: bool,
+    /// When a file group loads nothing, remove it and load the next one (F3D --remove-empty-file-groups).
+    #[arg(long = "remove-empty-file-groups")]
+    remove_empty_file_groups: bool,
+    /// Render and compare with this PNG, exit non-zero when the difference exceeds --reference-threshold. Use
+    /// --output to write the rendering (a missing reference is created there, and the run still fails)
+    /// (F3D --reference).
+    #[arg(long)]
+    reference: Option<PathBuf>,
+    /// Largest image error that still passes --reference (F3D --reference-threshold; default 0.04).
+    #[arg(long = "reference-threshold")]
+    reference_threshold: Option<f64>,
     /// Run an MCP / JSON-RPC server on stdin/stdout for agents.
     #[arg(long)]
     mcp: bool,
@@ -550,7 +571,7 @@ fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
 
 fn build_session(cli: &Cli) -> Session {
     let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
-    let headless = !cli.no_render && (cli.output.is_some() || cli.mcp || cfg!(not(feature = "window")));
+    let headless = !cli.no_render && (cli.output.is_some() || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
     if headless {
         // GPU start-up runs on a thread while files load; the backend is joined on first use.
         let wgpu_thread = std::thread::spawn(igv_render_wgpu::WgpuRenderer::new_headless);
@@ -640,20 +661,38 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     // Imperative (`!`) config options win over the command line.
     config::run_sets(&mut session, &cfg.post);
 
-    let mut opened = 0usize;
+    // File groups: every file (or file of a directory) joins a group; the first group is loaded now and the window
+    // steps through the rest.
+    let (group_opts, warnings) = GroupOptions::from_strings(
+        cli.multi_file_mode.as_deref(),
+        cli.multi_file_regex.as_deref(),
+        cli.recursive_dir_add,
+        cli.remove_empty_file_groups,
+    );
+    for w in warnings {
+        log::warn!("{w}");
+    }
+    session.group_opts = group_opts.clone();
     for f in &cli.files {
-        if !within_max_size(f, cli.max_size) {
-            log::warn!("{} skipped, file is bigger than max size", f.display());
-            continue;
+        let abs = std::path::absolute(f)
+            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", f.display())))?;
+        let files = igv_command::filegroups::expand_path(&abs, group_opts.recursive_dir_add)
+            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", f.display())))?;
+        for file in files {
+            if !within_max_size(&file, cli.max_size) {
+                log::warn!("{} skipped, file is bigger than max size", file.display());
+                continue;
+            }
+            session.groups.add_file(&file, &group_opts);
         }
-        let path = f.to_string_lossy().to_string();
-        let r = session.execute("open", json!({"path": path, "append": opened > 0}))?;
-        opened += 1;
+    }
+    if !session.groups.is_empty() {
+        let r = session.execute("load_file_group", json!({"index": 0}))?;
         emit(cli, "open", &r);
     }
     mark("files loaded");
     if cli.no_render {
-        // F3D loads the first file and quits; igv loads every file given and prints the scene information.
+        // F3D loads the first file group and quits; so does igv, then prints the scene information.
         let stats = session.execute("stats", json!({}))?;
         emit(cli, "stats", &stats);
         if !cli.json {
@@ -710,7 +749,7 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     }
 
     // Window mode (no -o / --mcp): the wgpu backend only exists once the window is up, so the script is deferred.
-    let window_mode = cfg!(feature = "window") && !cli.mcp && cli.output.is_none();
+    let window_mode = cfg!(feature = "window") && !cli.mcp && cli.output.is_none() && cli.reference.is_none();
     if let Some(script) = cli.command_script.as_ref().filter(|_| !window_mode) {
         let text = std::fs::read_to_string(script)
             .map_err(|e| CommandError::new("io_error", format!("{}: {e}", script.display())))?;
@@ -737,6 +776,9 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         return igv_agent::serve_stdio(&mut session).map_err(|e| CommandError::new("io_error", e.to_string()));
     }
 
+    if cli.reference.is_some() {
+        return output::check_reference(&mut session, cli);
+    }
     if cli.output.is_some() {
         return output::write_output(&mut session, cli);
     }

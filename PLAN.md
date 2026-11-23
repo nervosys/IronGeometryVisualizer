@@ -232,7 +232,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [ ] P (blending mode): unbound, because igv has no blending option to cycle.
 - [x] Console: Tab completion, history, the minimal `:` console, `alias`, `exit`, and `clear` with F3D's meaning
       (see `docs/F3D_PARITY.md` note 18).
-- [ ] File groups: `--multi-file-mode`, `--multi-file-regex`, `--recursive-dir-add`,
+- [x] File groups: `--multi-file-mode`, `--multi-file-regex`, `--recursive-dir-add`,
       `--remove-empty-file-groups`, keep-camera navigation, the down-arrow directory add, and the
       `*_file_group` commands.
 - [ ] App options:
@@ -240,7 +240,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] `--no-background`, `--no-render` and `--max-size`;
   - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid` (bounding-box lines done; window tick and axis-name labels done as an egui overlay; offscreen labels still todo, no text in the render path); `--grid-reflection` now also drawn in the window;
   - [ ] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, and `open_file_dialog`.
-- [ ] Testing options: `--reference` and `--reference-threshold`.
+- [x] Testing options: `--reference` and `--reference-threshold`.
 - [ ] Agent interface leftovers: scene diffs in tool results, and F3D command-script syntax in addition to JSON
       replay.
 

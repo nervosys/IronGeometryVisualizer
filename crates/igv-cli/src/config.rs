@@ -660,6 +660,28 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
                     cli.max_size = Some(v);
                 }
             }
+            "multi-file-mode" => put(&mut cli.multi_file_mode, s, force),
+            "multi-file-regex" => put(&mut cli.multi_file_regex, s, force),
+            "recursive-dir-add" => match truthy(&s) {
+                Some(true) => cli.recursive_dir_add = true,
+                Some(false) if force => cli.recursive_dir_add = false,
+                _ => {}
+            },
+            "remove-empty-file-groups" => match truthy(&s) {
+                Some(true) => cli.remove_empty_file_groups = true,
+                Some(false) if force => cli.remove_empty_file_groups = false,
+                _ => {}
+            },
+            "reference" => {
+                if force || cli.reference.is_none() {
+                    cli.reference = Some(PathBuf::from(s));
+                }
+            }
+            "reference-threshold" => {
+                if let (Ok(v), true) = (s.parse::<f64>(), force || cli.reference_threshold.is_none()) {
+                    cli.reference_threshold = Some(v);
+                }
+            }
             "force-reader" => put(&mut cli.force_reader, s, force),
             // As on the command line, a colormap file takes precedence over `colormap`.
             "colormap-file" => push(&mut a, "colormap", format!("file:{s}")),
