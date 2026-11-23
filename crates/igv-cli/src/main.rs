@@ -120,6 +120,12 @@ struct Cli {
     /// Put the grid on the world origin plane instead of under the model (F3D --grid-absolute).
     #[arg(long = "grid-absolute")]
     grid_absolute: bool,
+    /// Strength of the model's reflection in the grid plane, 0 to 1 (F3D --grid-reflection, default 0).
+    #[arg(long = "grid-reflection")]
+    grid_reflection: Option<f32>,
+    /// Gridlines on the back faces of the model's bounding box (F3D --axes-grid; no labels).
+    #[arg(long = "axes-grid")]
+    axes_grid: bool,
     /// Show cell edges (F3D --edges).
     #[arg(long, short = 'e')]
     edges: bool,
@@ -349,6 +355,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.raytracing_denoise, "raytracing_denoise"),
         (cli.deterministic, "deterministic"),
         (cli.grid_absolute, "grid_absolute"),
+        (cli.axes_grid, "axes_grid"),
         (cli.fps, "fps"),
         (cli.filename, "filename"),
         (cli.metadata, "metadata"),
@@ -366,6 +373,12 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
             return Err(CommandError::new("invalid_params", "--grid-unit must be a number > 0"));
         }
         o.insert("grid_unit".into(), json!(v));
+    }
+    if let Some(v) = cli.grid_reflection {
+        if !(v.is_finite() && v >= 0.0) {
+            return Err(CommandError::new("invalid_params", "--grid-reflection must be a number >= 0"));
+        }
+        o.insert("grid_reflection".into(), json!(v.min(1.0)));
     }
     if let Some(v) = cli.grid_subdivisions {
         o.insert("grid_subdivisions".into(), json!(v.max(2)));
@@ -853,6 +866,8 @@ mod tests {
             "--grid-subdivisions=4",
             "--grid-color=1,0,0",
             "--grid-absolute",
+            "--grid-reflection=0.4",
+            "--axes-grid",
             "-z",
             "-n",
             "-m",
@@ -870,6 +885,10 @@ mod tests {
         assert_eq!(p["grid_unit"], json!(2.5));
         assert_eq!(p["grid_subdivisions"], json!(4));
         assert_eq!(p["grid_color"], json!([1.0, 0.0, 0.0]));
+        assert_eq!(p["axes_grid"], json!(true));
+        assert!((p["grid_reflection"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+        assert!(options_patch(&cli(&["--grid-reflection=-1"])).is_err());
+        assert_eq!(options_patch(&cli(&["--grid-reflection=3"])).unwrap()["grid_reflection"], json!(1.0));
         for k in ["grid_absolute", "fps", "filename", "metadata", "hdri_filename", "notifications", "loader_progress", "dpi_aware"] {
             assert_eq!(p[k], json!(true), "{k}");
         }

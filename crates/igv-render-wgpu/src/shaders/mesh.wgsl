@@ -211,7 +211,7 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     if ((in.flags & 1u) == 0u) {
         N = normalize(cross(dpy, dpx));
         if (dot(N, V) < 0.0) { N = -N; }
-    } else if (!front) {
+    } else if (front == has_flag(FLAG_MIRROR)) {
         N = -N;
     }
     if (mat.flags.w != 0u) {

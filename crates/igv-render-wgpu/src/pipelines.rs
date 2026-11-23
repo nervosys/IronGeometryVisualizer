@@ -1,7 +1,7 @@
 //! Bind group layouts, default resources and the lazily built render pipeline cache.
 
 use crate::gpu_types::{
-    DrawUniform, FrameUniform, GridUniform, MaterialUniform, PostParams, instance_layout, vertex_layout,
+    AxesGridUniform, DrawUniform, FrameUniform, GridUniform, MaterialUniform, PostParams, instance_layout, vertex_layout,
 };
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -45,6 +45,7 @@ pub enum PipeKey {
     },
     Lines,
     Grid,
+    AxesGrid,
     Sky,
     Tonemap,
     OitComposite,
@@ -65,6 +66,7 @@ pub struct Layouts {
     pub geom: wgpu::BindGroupLayout,
     pub cmap: wgpu::BindGroupLayout,
     pub grid: wgpu::BindGroupLayout,
+    pub axes_grid: wgpu::BindGroupLayout,
     pub post: wgpu::BindGroupLayout,
     pub skybox: wgpu::BindGroupLayout,
     pub hdr: wgpu::BindGroupLayout,
@@ -163,6 +165,7 @@ impl Layouts {
                 ],
             ),
             grid: bgl("grid", &[entry(0, vf, uniform(size_of::<GridUniform>(), false))]),
+            axes_grid: bgl("axes grid", &[entry(0, vf, uniform(size_of::<AxesGridUniform>(), false))]),
             post: bgl(
                 "post",
                 &[
@@ -338,6 +341,8 @@ fn source(name: &'static str) -> String {
         "points" => [common, include_str!("shaders/points.wgsl")].join("\n"),
         "lines" => [common, include_str!("shaders/lines.wgsl")].join("\n"),
         "grid" => [common, include_str!("shaders/grid.wgsl")].join("\n"),
+        "axesgrid" => [common, include_str!("shaders/axesgrid.wgsl")].join("
+"),
         "sky" => [common, include_str!("shaders/skybox.wgsl")].join("\n"),
         "tonemap" => [common, include_str!("shaders/tonemap.wgsl")].join("\n"),
         "ssao" => [common, include_str!("shaders/ssao.wgsl")].join("\n"),
@@ -646,6 +651,35 @@ impl Pipelines {
                     fragment: Some(wgpu::FragmentState {
                         module: &m,
                         entry_point: Some("fs_grid"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: Some(premult_over),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: tri_list,
+                    depth_stencil: depth_state(false, wgpu::CompareFunction::GreaterEqual),
+                    multisample: ms,
+                    multiview: None,
+                    cache: None,
+                })
+            }
+            PipeKey::AxesGrid => {
+                let m = self.module(device, "axesgrid");
+                let lay = layout("axes grid layout", &[&l.frame, &l.axes_grid]);
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("axes grid"),
+                    layout: Some(&lay),
+                    vertex: wgpu::VertexState {
+                        module: &m,
+                        entry_point: Some("vs_axgrid"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &m,
+                        entry_point: Some("fs_axgrid"),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: HDR_FORMAT,

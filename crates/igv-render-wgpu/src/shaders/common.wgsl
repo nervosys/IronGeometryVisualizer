@@ -48,6 +48,7 @@ const FLAG_OVERRIDE_METALLIC: u32 = 32u;
 const FLAG_OVERRIDE_ROUGHNESS: u32 = 64u;
 const FLAG_OPACITY: u32 = 128u;
 const FLAG_SCALAR_DIRECT: u32 = 256u;
+const FLAG_MIRROR: u32 = 512u;
 
 fn has_flag(f: u32) -> bool { return (frame.misc2.y & f) != 0u; }
 

@@ -526,6 +526,7 @@ const NAMES: &[(&str, &str)] = &[
     ("grid-subdivisions", "render.grid.subdivisions"),
     ("grid-color", "render.grid.color"),
     ("grid-reflection", "render.grid.reflection"),
+    ("axes-grid", "render.axes_grid"),
     ("edges", "render.show_edges"),
     ("point-sprites-size", "point_sprites_size"),
     ("point-sprites-absolute-size", "point_sprites_absolute_size"),

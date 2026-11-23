@@ -1453,6 +1453,47 @@ mod tests {
     }
 
     #[test]
+    fn minimal_screenshot_command_and_new_grid_options() {
+        use std::sync::Mutex;
+        type Log = Arc<Mutex<Vec<(bool, bool, bool, f32)>>>;
+        struct Spy(Log);
+        impl RenderBackend for Spy {
+            fn name(&self) -> &str {
+                "spy"
+            }
+            fn render(&mut self, _s: &Scene, _c: &Camera, o: &RenderOptions) -> Result<RenderOutput, RenderError> {
+                self.0.lock().unwrap().push((o.grid, o.axes, o.axes_grid, o.background[3]));
+                Ok(RenderOutput {
+                    image: Image::new(o.width, o.height),
+                    meta: FrameMeta { backend: "spy".into(), samples: 1, ..Default::default() },
+                })
+            }
+        }
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let mut s = Session::new(Arc::new(CubeLoader));
+        s.add_backend("wgpu", Box::new(Spy(log.clone())));
+        s.execute("open", json!({"path": "x.stl"})).unwrap();
+        s.run_script("set render.grid.enable true
+set ui.axis true
+set render.grid.reflection 0.5
+set render.axes_grid true
+")
+            .unwrap();
+        assert!((s.options.grid_reflection - 0.5).abs() < 1e-6 && s.options.axes_grid);
+        s.run_script("take_screenshot
+take_minimal_screenshot
+take_minimal_screenshot \"\"
+").ok();
+        let l = log.lock().unwrap().clone();
+        assert_eq!(l[0], (true, true, true, 1.0), "plain screenshot keeps the overlays");
+        assert!(!l[1].0 && !l[1].1 && l[1].3 == 0.0, "minimal screenshot: no grid or axes, transparent: {:?}", l[1]);
+        assert!(s.options.grid && s.options.axes && s.options.background[3] == 1.0, "options restored afterwards");
+        let e = s.run_script("take_minimal_screenshot a b
+").unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+    }
+
+    #[test]
     fn script_errors_are_structured_with_line_numbers() {
         let mut s = session();
         let e = s.run_script("toggle ui.axis\n\nfrobnicate 1\n").unwrap_err();
