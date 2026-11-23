@@ -4,7 +4,7 @@ use crate::console::{
     CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, rt_next_spp, screenshot_name_now, step_index, title_for,
 };
 use crate::gfx::{Gfx, SCENE_FORMAT};
-use crate::input::{Action, ArrayInfo, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
+use crate::input::{Action, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
 use crate::ui::{self, Ui, UiStyle, ViewInfo, notification_text};
 use igv_command::{CommandError, Session};
 use igv_scene::{FrameMeta, Projection};
@@ -174,19 +174,6 @@ impl App {
             self.mtimes = self.watched.iter().map(|p| mtime(p)).collect();
             self.title_dirty = true;
         }
-    }
-
-    fn arrays(&self) -> Vec<ArrayInfo> {
-        let mut v: Vec<ArrayInfo> = Vec::new();
-        let scene = &self.session.scene;
-        for s in
-            scene.meshes.iter().flat_map(|m| m.scalars.iter()).chain(scene.points.iter().flat_map(|p| p.scalars.iter()))
-        {
-            if !v.iter().any(|a| a.name == s.name) {
-                v.push(ArrayInfo { name: s.name.clone(), components: s.components });
-            }
-        }
-        v
     }
 
     fn apply(&mut self, a: Action, from_key: bool, el: &ActiveEventLoop, window: &Window) {
@@ -428,14 +415,8 @@ impl App {
             (keys, drops)
         });
         if !keys.is_empty() {
-            let arrays = self.arrays();
             let orthographic = matches!(self.session.camera.projection, Projection::Orthographic { .. });
-            let kc = KeyContext {
-                options: &self.session.options,
-                orthographic,
-                arrays: &arrays,
-                console_open: self.ui.console_open,
-            };
+            let kc = KeyContext { options: &self.session.options, orthographic, console_open: self.ui.console_open };
             for (key, mods) in keys {
                 if wants_kb && key != egui::Key::Escape {
                     continue;
@@ -511,9 +492,10 @@ impl App {
             }
         }
         if let Some(name) = &o.scalar_coloring {
-            let comp = o.scalar_component.map_or("magnitude".to_string(), |c| format!("component {c}"));
+            let comp = igv_scene::ColorComponent::from_option(o.scalar_component).label().to_lowercase();
             let n = if name.is_empty() { "first array" } else { name.as_str() };
-            v.status_lines.push(format!("scalars: {n} ({comp}, {})", o.colormap));
+            let field = if o.coloring_by_cells { "cell" } else { "point" };
+            v.status_lines.push(format!("scalars: {field} {n} ({comp}, {})", o.colormap));
         }
         v.style = UiStyle::from_options(o);
         v.loading = self.ui.loading.clone();

@@ -3,7 +3,7 @@
 use crate::gpu_types::*;
 use crate::mipmap::{MipGen, mip_count};
 use crate::pipelines::{Defaults, Layouts};
-use igv_scene::{AlphaMode, MeshData, PbrMaterial, PointData, RenderError, ScalarLocation, Scene};
+use igv_scene::{AlphaMode, ColorComponent, MeshData, PbrMaterial, PointData, RenderError, ScalarLocation, Scene};
 use std::mem::size_of;
 use wgpu::util::DeviceExt;
 
@@ -571,12 +571,16 @@ pub fn ensure_mesh_bg(ctx: &UploadCtx, g: &mut MeshGpu) {
 }
 
 /// Per-vertex scalar values for one component (or magnitude); invalid values become a large negative sentinel.
-pub fn scalar_values(arr: &igv_scene::ScalarArray, comp: Option<u32>) -> Vec<f32> {
+/// For [`ColorComponent::Direct`] each value is a packed colour, see [`direct_values`].
+pub fn scalar_values(arr: &igv_scene::ScalarArray, comp: ColorComponent) -> Vec<f32> {
+    if comp == ColorComponent::Direct {
+        return direct_values(arr);
+    }
     let n = arr.components.max(1) as usize;
     arr.values
         .chunks_exact(n)
         .map(|t| {
-            let v = match comp {
+            let v = match comp.index() {
                 Some(c) => t[(c as usize).min(n - 1)],
                 None if n == 1 => t[0],
                 None => t.iter().map(|x| x * x).sum::<f32>().sqrt(),
@@ -586,19 +590,53 @@ pub fn scalar_values(arr: &igv_scene::ScalarArray, comp: Option<u32>) -> Vec<f32
         .collect()
 }
 
-pub fn find_array<'a>(arrays: &'a [igv_scene::ScalarArray], name: &str) -> Option<&'a igv_scene::ScalarArray> {
-    if name.is_empty() {
-        // F3D's default colouring uses the first point-data array, and only falls back to cell data.
-        arrays.iter().find(|a| a.location == igv_scene::ScalarLocation::Point).or_else(|| arrays.first())
-    } else {
-        arrays.iter().find(|a| a.name == name)
-    }
+/// Direct scalars (F3D `--coloring-component=-2`): 1 to 4 components are L, LA, RGB and RGBA, and the first
+/// three channels are used (alpha is ignored). VTK takes unsigned-char arrays as 0..255 and floating-point arrays
+/// as 0..1; the scene keeps no element type, so an array whose largest value exceeds 1 counts as 0..255.
+/// Each colour is packed as `0x3F000000 | b << 16 | g << 8 | r` and stored as the bits of an `f32`
+/// (a normal float in [0.5, 2), so the GPU cannot flush or canonicalise it). Invalid tuples get the sentinel.
+pub fn direct_values(arr: &igv_scene::ScalarArray) -> Vec<f32> {
+    let n = arr.components.max(1) as usize;
+    let peak = arr.values.iter().copied().filter(|v| v.is_finite()).fold(0.0f32, f32::max);
+    let scale = if peak > 1.0 { 1.0 } else { 255.0 };
+    let byte = |v: f32| (v * scale).round().clamp(0.0, 255.0) as u32;
+    arr.values
+        .chunks_exact(n)
+        .map(|t| {
+            let (r, g, b) = match n {
+                1 | 2 => (t[0], t[0], t[0]),
+                _ => (t[0], t[1], t[2]),
+            };
+            if !(r.is_finite() && g.is_finite() && b.is_finite()) || n > 4 {
+                return -3.4e38;
+            }
+            f32::from_bits(0x3F00_0000 | byte(b) << 16 | byte(g) << 8 | byte(r))
+        })
+        .collect()
+}
+
+/// The array named `name` on this geometry, on the requested field first and on the other one if it is not there.
+/// The caller resolves default names globally (`igv_scene::coloring::resolve`) so every geometry agrees.
+pub fn find_array<'a>(
+    arrays: &'a [igv_scene::ScalarArray],
+    name: &str,
+    by_cells: bool,
+) -> Option<&'a igv_scene::ScalarArray> {
+    let want = if by_cells { ScalarLocation::Cell } else { ScalarLocation::Point };
+    arrays.iter().find(|a| a.name == name && a.location == want).or_else(|| arrays.iter().find(|a| a.name == name))
 }
 
 /// Upload scalar data for a mesh; returns false if the mesh has no usable array.
-pub fn upload_mesh_scalars(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData, name: &str, comp: Option<u32>) -> bool {
+pub fn upload_mesh_scalars(
+    ctx: &UploadCtx,
+    g: &mut MeshGpu,
+    m: &MeshData,
+    name: &str,
+    by_cells: bool,
+    comp: ColorComponent,
+) -> bool {
     g.scalar = None;
-    let Some(arr) = find_array(&m.scalars, name) else { return false };
+    let Some(arr) = find_array(&m.scalars, name, by_cells) else { return false };
     let vals = scalar_values(arr, comp);
     match arr.location {
         ScalarLocation::Point => {
@@ -661,11 +699,18 @@ pub fn upload_mesh_scalars(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData, name:
     }
 }
 
-pub fn upload_point_scalars(ctx: &UploadCtx, g: &mut PointsGpu, p: &PointData, name: &str, comp: Option<u32>) -> bool {
+pub fn upload_point_scalars(
+    ctx: &UploadCtx,
+    g: &mut PointsGpu,
+    p: &PointData,
+    name: &str,
+    by_cells: bool,
+    comp: ColorComponent,
+) -> bool {
     for c in &mut g.chunks {
         c.scalar = None;
     }
-    let Some(arr) = find_array(&p.scalars, name) else { return false };
+    let Some(arr) = find_array(&p.scalars, name, by_cells) else { return false };
     let vals = scalar_values(arr, comp);
     if vals.len() < p.positions.len() {
         return false;

@@ -82,6 +82,8 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "reset",
     "print",
     "print_config_info",
+    "print_coloring_info",
+    "cycle_coloring",
     "reset_camera",
     "reload_current_file_group",
     "cycle_anti_aliasing",
@@ -146,6 +148,7 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             one(name, json!({"option": args[0]}))
         }
         "print_config_info"
+        | "print_coloring_info"
         | "reset_camera"
         | "reload_current_file_group"
         | "cycle_anti_aliasing"
@@ -184,6 +187,13 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
         "cycle_point_sprites" | "cycle_verbose_level" => {
             argc(name, args, 0, 0).map_err(bad)?;
             one(name, json!({}))
+        }
+        "cycle_coloring" => {
+            argc(name, args, 1, 1).map_err(bad)?;
+            if igv_scene::ColoringTarget::parse(&args[0]).is_none() {
+                return Err(bad(format!("cycle_coloring takes field, array or component, got '{}'", args[0])));
+            }
+            one("cycle_coloring", json!({"target": args[0]}))
         }
         "roll_camera" => {
             argc(name, args, 1, 1).map_err(bad)?;

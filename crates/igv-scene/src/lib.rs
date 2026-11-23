@@ -8,10 +8,12 @@
 //! `view * transform * translate(origin)` in `f64` and only then cast, so large coordinates do not jitter.
 
 pub mod camera;
+pub mod coloring;
 pub mod options;
 pub mod scene;
 
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
+pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
 pub use options::{
     AntiAliasing, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis, step_light_intensity,
 };

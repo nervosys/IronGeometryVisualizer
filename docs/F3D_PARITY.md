@@ -156,8 +156,8 @@ Of the 57 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | `-s`, `--scalar-coloring` | bool, false | `RenderOptions.scalar_coloring` (`Option<String>`) | 6 | mapped |
 | `--coloring-array=<array_name>` | string | `RenderOptions.scalar_coloring` (array name) | 6 | mapped |
-| `-y`, `--coloring-component=<comp_index>` | int, -1 (implicit -2) | `RenderOptions.scalar_component` (no -2 direct-values mode) | 6 | todo |
-| `-c`, `--coloring-by-cells` | bool, false | — | 6 | todo |
+| `-y`, `--coloring-component=<comp_index>` | int, -1 (implicit -2) | `RenderOptions.scalar_component` (`Option<i32>`: -1 magnitude, -2 direct values, n component n; a bare `-y` means -2; see note 20) | 6 | mapped |
+| `-c`, `--coloring-by-cells` | bool, false | `RenderOptions.coloring_by_cells` (CLI `-c`, config `coloring-by-cells`, option `model.scivis.cells`; see note 20) | 6 | mapped |
 | `--coloring-range=<min,max>` | vector of double, auto | `RenderOptions.scalar_range` | 6 | mapped |
 | `-b`, `--coloring-scalar-bar` | bool, false | `RenderOptions.scalar_bar` | 6 | mapped |
 | `--colormap-file=<name>` | string | `--colormap-file` sets `RenderOptions.colormap = "file:<name>"`; path, file name or stem, searched in the current dir, user dir, F3D install dir (`colormap.rs`) | 6 | mapped |
@@ -240,9 +240,9 @@ Of the 57 todo options, 3 are plugin options marked `n/a`.
 | Binding | Action | igv command | Phase | Status |
 |---|---|---|---|---|
 | A | Cycle anti-aliasing mode | key cycles none, FXAA, SSAA (no TAA; `set_options` `anti_aliasing` for other values) | 3 | todo |
-| C | Cycle point data / cell data colouring | key cycles the colouring array (no point/cell switch) | 6 | todo |
-| S | Cycle the array to colour by | key toggles scalar colouring on and off (no array cycle) | 6 | todo |
-| Y | Cycle the colouring component | key cycles the component (no -2 direct values) | 6 | todo |
+| C | Cycle point data / cell data colouring | `cycle_coloring field` (key C) | 6 | mapped |
+| S | Cycle the array to colour by | `cycle_coloring array` (key S; alphabetical, ends in off) | 6 | mapped |
+| Y | Cycle the colouring component | `cycle_coloring component` (key Y; includes direct values) | 6 | mapped |
 | W | Cycle animations | — | 5 | todo |
 | B | Toggle scalar bar (colouring only) | key toggles `scalar_bar` | 6 | mapped |
 | V | Toggle volume rendering (forces colouring) | — | 6 | todo |
@@ -328,7 +328,7 @@ layer); both are listed.
 | `set_reader_option Reader.option value` | Set a reader option | — | 8 | todo |
 | `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa; no taa) | 3 | mapped |
 | `cycle_animation` | Cycle the animation index | — | 5 | todo |
-| `cycle_coloring field/array/component` | Cycle colouring | — | 6 | todo |
+| `cycle_coloring field/array/component` | Cycle colouring | `cycle_coloring` `{target}` (see note 20) | 6 | mapped |
 | `roll_camera value` | Roll the camera by degrees | `roll` | 5 | mapped |
 | `elevation_camera value` | Tilt the camera by degrees | `elevation` | 1 | mapped |
 | `azimuth_camera value` | Rotate the camera by degrees | `azimuth` (`angle`; disabled in the 2d style) | 1 | mapped |
@@ -337,7 +337,7 @@ layer); both are listed.
 | `increase_opacity` | Increase opacity | `increase_opacity` (+0.05, as F3D) | 3 | mapped |
 | `decrease_opacity` | Decrease opacity | `decrease_opacity` (-0.05, as F3D) | 3 | mapped |
 | `print_scene_info` | Print scene information | `stats` (includes `metadata` and `provenance`; values capped at 2000 chars) | 2 | mapped |
-| `print_coloring_info` | Print colouring settings | — | 6 | todo |
+| `print_coloring_info` | Print colouring settings | `print_coloring_info` (F3D-style text) | 6 | mapped |
 | `print_mesh_info` | Print importer mesh information | — (`list_scene` is partial) | 2 | todo |
 | `print_options_info` | Print options that have a value | `get_options` | 2 | mapped |
 | `print_config_info` | Print config file information | `print_config_info` reports "config file: none" and changed options; it does not list the loaded config files (`lib.rs:431`) | 2 | todo |
@@ -512,7 +512,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | dragon.vtu | 7.09 |
 | pointsCloud.vtp | 2.10 |
 
-Notes: Z-up `.usd*` stages (suzanne, small) are rendered Z-up with the same camera direction as `.3ds` in igv, because F3D's USD reader rotates them upright itself. RiggedSimple differs because F3D poses the skeleton while igv reads the bind pose. `.3ds` is rendered Z-up with `--camera-direction=-1,1,-0.5` in both viewers, as F3D's `10_native.json` does (the test mirrors it; igv's default up axis is unchanged). `.vtp`/`.vtu` use `--coloring-mode=scivis`; igv's default colormap is now `f3d` (black, red, yellow, white; F3D's default `--colormap`), and an empty scalar array name picks the first point-data array, falling back to cell data, as F3D does. `dragon.vtu` still differs: its only point array is `Normals` (constant magnitude 1), which F3D colours uniformly red but igv consumes as mesh normals. F3D draws `pointsCloud.vtp` point squares larger than igv.
+Notes: Z-up `.usd*` stages (suzanne, small) are rendered Z-up with the same camera direction as `.3ds` in igv, because F3D's USD reader rotates them upright itself. RiggedSimple differs because F3D poses the skeleton while igv reads the bind pose. `.3ds` is rendered Z-up with `--camera-direction=-1,1,-0.5` in both viewers, as F3D's `10_native.json` does (the test mirrors it; igv's default up axis is unchanged). `.vtp`/`.vtu` use `--coloring-mode=scivis`; igv's default colormap is now `f3d` (black, red, yellow, white; F3D's default `--colormap`), and an empty scalar array name picks the first point-data array, falling back to cell data, as F3D does. `dragon.vtu` still differs: its only point array is `Normals` (constant magnitude 1), which F3D colours uniformly red but the converter (`iron-formats` VTK XML reader) turns into the normal attribute, so igv never sees it as an array. That is a converter item. F3D draws `pointsCloud.vtp` point squares larger than igv.
 
 The regression goldens are 17 wgpu and 3 RTX cases with CIE76 dE thresholds. `IGV_BLESS=1` re-blesses them. The light-kit intensity (key 0.1, head = key, ambient/HDRI 0.9) and the DXF default grey (linear 0.35) are fitted to F3D renders, not derived.
 
@@ -564,3 +564,4 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - Console. Tab completes the command word (igv commands, F3D script commands, `clear`, `exit`, `help`, aliases), the option name after `set`, `toggle`, `reset` and `print`, and `key=` parameter names from the command schema; several matches extend to the common prefix and are listed. Up and Down browse a 500-line history (de-duplicated against the previous line, and the unfinished line is kept as a draft). Lines are either igv syntax (`name`, `name key=value`, `name {json}`) or F3D syntax (`set render.grid.enable true`, `roll_camera 30`; run through `run_script`). `exit` and `stop_interactor` close the window. `help` lists the commands.
     - Deviations. The minimal console closes after Enter and has no scrollback (output is a toast; F3D's behaviour on Enter was not checked). Completion does not complete option values or file names, and does not complete inside a JSON object. `clear` means two things: in the console it is F3D's (clear the console); the igv JSON command `clear` still empties the scene, because agents already call it. An alias applies only to the first word of a line and is not stored across sessions. `alias` with one argument shows that alias and with none lists them (an igv extension). `Ctrl + K` (notifications) stays todo.
 19. **`--light-intensity` and f3d.glb.** `--light-intensity 2` leaves `reference/f3d/testing/data/f3d.glb` unchanged by design: its only material is `KHR_materials_unlit` with no emissive term (`f3d_glb_is_unlit`), so it is drawn from base colour alone and no light, kit or ambient, reaches it. F3D ignores lights for unlit materials the same way. Lit models such as `suzanne.stl` do brighten.
+20. **Colouring arrays, fields and components (`igv-scene/src/coloring.rs`).** Arrays are listed alphabetically, as F3D does; the field defaults to points and `-c` selects cells. A named array that is missing on the requested field falls back to the other field (F3D is strict). An empty array name with no `-c` keeps the earlier point-first, else-cell choice. Component -1 is magnitude, -2 direct values, n >= 0 a component. Direct values are read as RGB (3 or 4 components) or luminance (1 or 2); igv-scene keeps no element type, so values above 1 are taken as 0..255, otherwise 0..1. Alpha is ignored and the values are treated as sRGB display colours. No scalar bar is drawn for direct values. The component cycle skips index 0 for 1-component arrays and skips direct values above 4 components (order inferred from F3D's documentation). The RTX backend ignores scalar colouring.
