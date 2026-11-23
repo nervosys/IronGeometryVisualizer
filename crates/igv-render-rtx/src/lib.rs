@@ -190,7 +190,7 @@ impl RtxRenderer {
     }
 
     fn new_inner() -> Result<Self, RenderError> {
-        let dev = DevShared::create()?;
+        let dev = DevShared::shared()?;
         let pipes = Pipelines::new(&dev)?;
         let dummy_env = EnvMap::dummy(&dev)?;
         let dfg_lut =
