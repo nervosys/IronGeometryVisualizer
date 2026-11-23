@@ -704,7 +704,15 @@ impl App {
             g.window.set_title(&title_for(&self.session.files));
             self.title_dirty = false;
         }
-        let view = self.view_info();
+        let mut view = self.view_info();
+        if self.session.options.axes_grid {
+            view.axes_labels = igv_render_wgpu::axes_grid::axes_grid_screen_labels(
+                &self.session.scene.bounds(),
+                &self.session.camera,
+                g.config.width,
+                g.config.height,
+            );
+        }
         if self.ui.console_open && self.ui.completer.is_none() {
             self.ui.completer = Some(self.build_completer());
         }
