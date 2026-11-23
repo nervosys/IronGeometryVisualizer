@@ -272,7 +272,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [ ] RTX:
   - [ ] rough transmission and volume absorption;
   - [ ] splats lit by and visible to secondary rays;
-  - [ ] the final shader applied to RTX output. Design: `igv-render-rtx` is ash-only and has no wgpu, so do not
+  - [x] the final shader applied to RTX output. Design: `igv-render-rtx` is ash-only and has no wgpu, so do not
         port the pass into it. Instead expose from `igv-render-wgpu` a `apply_final_shader(&Image, src, time) -> Image`
         (upload the RTX RGBA8 image as a texture, run `FinalShaderGpu` with `srgb_out` and `opaque` set as for an
         8-bit target, read back) and call it from the code that dispatches `raytracing: true` renders when
