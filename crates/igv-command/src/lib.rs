@@ -1026,13 +1026,52 @@ impl Session {
         )
     }
 
+    /// `--final-shader` for ray-traced output: the RTX backend has no wgpu, so the finished (display-referred) image is
+    /// run through the first other backend that has a final-shader pass. Without one the pass is skipped with a warning.
+    fn final_shader_over_rtx(&mut self, out: &mut RenderOutput) -> Result<(), CommandError> {
+        let Some(src) = self.options.final_shader.clone().filter(|c| !c.trim().is_empty()) else { return Ok(()) };
+        if !src.contains("pixel") {
+            // As on the raster path, F3D ignores a source without `pixel`.
+            log::warn!("Final shader must define a function named \"pixel\"");
+            return Ok(());
+        }
+        let names: Vec<String> = self.factories.keys().filter(|k| k.as_str() != "rtx").cloned().collect();
+        for n in &names {
+            self.ensure_backend(n);
+        }
+        let time = self.options.final_shader_time;
+        let mut result = None;
+        for (n, b) in self.backends.iter_mut().filter(|(n, _)| n.as_str() != "rtx") {
+            if let Some(r) = b.apply_final_shader(&out.image, &src, time) {
+                result = Some((n.clone(), r));
+                break;
+            }
+        }
+        match result {
+            Some((_, Ok(img))) => {
+                out.image = img;
+                out.meta.approximations.push("final shader applied to the ray-traced image on the GPU".into());
+            }
+            Some((n, Err(e))) => return Err(CommandError::new(e.code(), format!("final shader ({n}): {e}"))),
+            None => {
+                let msg = "final shader skipped for ray-traced output: no wgpu device is available";
+                log::warn!("{msg}");
+                out.meta.approximations.push(msg.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Render with the chosen backend and keep the frame in `last_frame`.
     pub fn render_frame(&mut self, backend: Option<&str>) -> Result<&RenderOutput, CommandError> {
         let name = self.pick_backend(backend)?;
         let b = self.backends.get_mut(&name).expect("checked");
-        let out = b
+        let mut out = b
             .render(&self.scene, &self.camera, &self.options)
             .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+        if name == "rtx" {
+            self.final_shader_over_rtx(&mut out)?;
+        }
         self.last_frame = Some(out);
         Ok(self.last_frame.as_ref().expect("just set"))
     }
@@ -1225,6 +1264,77 @@ mod tests {
         assert!(s.options.edges);
         assert_eq!(s.execute("toggle", json!({"option": "width"})).unwrap_err().code, "invalid_params");
         assert_eq!(s.execute("toggle", json!({"option": "nope"})).unwrap_err().code, "invalid_params");
+    }
+
+    /// Stands in for the RTX backend: a constant image.
+    struct FakeRtx;
+    impl RenderBackend for FakeRtx {
+        fn name(&self) -> &str {
+            "rtx"
+        }
+        fn render(&mut self, _s: &Scene, _c: &Camera, o: &RenderOptions) -> Result<RenderOutput, RenderError> {
+            let mut image = Image::new(o.width, o.height);
+            image.rgba8.iter_mut().for_each(|b| *b = 10);
+            Ok(RenderOutput { image, meta: FrameMeta { backend: "rtx".into(), samples: 1, ..Default::default() } })
+        }
+    }
+
+    /// A raster backend whose final-shader pass inverts the colour channels and records the time it was given.
+    struct Inverting(Arc<std::sync::Mutex<Vec<(String, f32)>>>);
+    impl RenderBackend for Inverting {
+        fn name(&self) -> &str {
+            "wgpu"
+        }
+        fn render(&mut self, s: &Scene, c: &Camera, o: &RenderOptions) -> Result<RenderOutput, RenderError> {
+            Flat.render(s, c, o)
+        }
+        fn apply_final_shader(&mut self, i: &Image, src: &str, t: f32) -> Option<Result<Image, RenderError>> {
+            self.0.lock().unwrap().push((src.to_string(), t));
+            let mut out = i.clone();
+            out.rgba8.iter_mut().for_each(|b| *b = 255 - *b);
+            Some(Ok(out))
+        }
+    }
+
+    #[test]
+    fn final_shader_is_applied_to_rtx_output() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut s = Session::new(Arc::new(CubeLoader));
+        s.add_backend("rtx", Box::new(FakeRtx));
+        s.add_backend("wgpu", Box::new(Inverting(calls.clone())));
+        s.options.raytracing = true;
+        s.options.width = 4;
+        s.options.height = 2;
+
+        // No final shader: the RTX image is untouched and the pass is not called.
+        let out = s.render_frame(None).unwrap();
+        assert_eq!(out.image.rgba8[0], 10);
+        assert!(calls.lock().unwrap().is_empty());
+
+        // With one it goes through the raster backend's pass, with the shader text and time.
+        s.options.final_shader = Some("vec4 pixel(vec2 uv) { return vec4(1.0); }".into());
+        s.options.final_shader_time = 1.5;
+        let out = s.render_frame(None).unwrap();
+        assert_eq!(out.image.rgba8[0], 245);
+        assert!(out.meta.approximations.iter().any(|a| a.contains("final shader")));
+        assert_eq!(calls.lock().unwrap().as_slice(), &[(s.options.final_shader.clone().unwrap(), 1.5)]);
+
+        // A source without `pixel` is ignored, as on the raster path.
+        s.options.final_shader = Some("float x;".into());
+        assert_eq!(s.render_frame(None).unwrap().image.rgba8[0], 10);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn final_shader_without_a_gpu_backend_is_skipped() {
+        let mut s = Session::new(Arc::new(CubeLoader));
+        s.add_backend("rtx", Box::new(FakeRtx));
+        s.add_backend_factory("wgpu", Box::new(|| Err(RenderError::NoAdapter("none".into()))));
+        s.options.raytracing = true;
+        s.options.final_shader = Some("vec4 pixel(vec2 uv) { return vec4(1.0); }".into());
+        let out = s.render_frame(None).unwrap();
+        assert_eq!(out.image.rgba8[0], 10);
+        assert!(out.meta.approximations.iter().any(|a| a.contains("skipped")));
     }
 
     #[test]

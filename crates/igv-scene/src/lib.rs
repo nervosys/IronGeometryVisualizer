@@ -100,6 +100,12 @@ pub trait RenderBackend {
     fn name(&self) -> &str;
     /// Render one frame offscreen. Backends may cache GPU resources keyed on `Scene::revision`.
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError>;
+    /// Run a user final shader (F3D `--final-shader`, GLSL `vec4 pixel(vec2 uv)`) over an already finished,
+    /// display-referred 8-bit image. Backends without a GPU post pass return `None`; this lets a backend that has no
+    /// such pass of its own (ray tracing) borrow another one's.
+    fn apply_final_shader(&mut self, _image: &Image, _source: &str, _time: f32) -> Option<Result<Image, RenderError>> {
+        None
+    }
 }
 
 /// Errors returned when loading files.

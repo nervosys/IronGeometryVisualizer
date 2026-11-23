@@ -1278,3 +1278,28 @@ fn direct_scalars_use_the_values_as_colours() {
         assert_eq!(with_bar.image.hash(), img.image.hash());
     });
 }
+
+/// `apply_final_shader` (used for ray-traced output) runs a user shader over an arbitrary finished image.
+#[test]
+fn apply_final_shader_inverts_an_external_image() {
+    with_renderer(|r| {
+        let (w, h) = (37u32, 9u32); // a width whose rows are not 256-byte aligned
+        let mut img = igv_scene::Image::new(w, h);
+        for (i, px) in img.rgba8.chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8, 200]);
+        }
+        let neg = "vec4 pixel(vec2 uv) { vec4 c = texture(source, uv); return vec4(1.0 - c.rgb, c.a); }";
+        let out = r.apply_final_shader(&img, neg, 0.0).expect("apply");
+        assert_eq!((out.width, out.height), (w, h));
+        for (a, b) in img.rgba8.chunks_exact(4).zip(out.rgba8.chunks_exact(4)) {
+            for c in 0..3 {
+                assert!((255 - i32::from(a[c]) - i32::from(b[c])).abs() <= 1, "{a:?} {b:?}");
+            }
+            assert!((i32::from(a[3]) - i32::from(b[3])).abs() <= 1, "alpha {a:?} {b:?}");
+        }
+        // Identity returns the input; a second source reuses the renderer; a bad one is an error.
+        let id = r.apply_final_shader(&img, "vec4 pixel(vec2 uv) { return texture(source, uv); }", 0.0).unwrap();
+        assert!(diff_pixels(&img, &id) == 0, "identity changed {} px", diff_pixels(&img, &id));
+        assert!(r.apply_final_shader(&img, "vec4 pixel(vec2 uv) { return vec4(nope); }", 0.0).is_err());
+    });
+}

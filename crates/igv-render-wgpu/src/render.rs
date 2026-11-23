@@ -2029,9 +2029,138 @@ fn nice_number(x: f64) -> f64 {
     n * p
 }
 
+impl WgpuRenderer {
+    /// Run the user final shader `source` over a finished display-referred RGBA8 image (for example ray-traced
+    /// output, whose backend has no wgpu) and read the result back. The image is sampled as raw sRGB values and the
+    /// result is written to an `Rgba8Unorm` target with the same `srgb_out` and `opaque` settings as the headless
+    /// raster path, so an identity shader returns the input.
+    pub fn apply_final_shader(&mut self, image: &Image, source: &str, time: f32) -> Result<Image, RenderError> {
+        let (w, h) = (image.width, image.height);
+        if w == 0 || h == 0 || image.rgba8.len() != w as usize * h as usize * 4 {
+            return Err(RenderError::Unsupported("final shader: image is empty or has a wrong pixel count".into()));
+        }
+        if w > self.max_texture_dim || h > self.max_texture_dim {
+            return Err(RenderError::Unsupported(format!("final shader: size {w}x{h} exceeds the device texture limit")));
+        }
+        if self.final_shader.as_ref().map(|f| f.source()) != Some(source) {
+            self.final_shader = Some(FinalShaderGpu::new(&self.device, source).map_err(RenderError::Unsupported)?);
+        }
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let src_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("final shader input"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &src_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.rgba8,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            size,
+        );
+        let src_view = src_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let out_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("final shader output"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let bpr = align_up(u64::from(w) * 4, 256) as u32;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("final shader readback"),
+            size: u64::from(bpr) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let fsg = self.final_shader.as_mut().expect("final shader");
+        // Rgba8Unorm target: no sRGB encode on write; opaque off, as in the headless raster path.
+        let params =
+            FinalParams { resolution: [w as i32, h as i32], time, srgb_out: 0, opaque: 0, _pad: [0; 3] };
+        self.queue.write_buffer(&fsg.params, 0, bytemuck::bytes_of(&params));
+        let bg = fsg.bind_group(&self.device, &src_view);
+        let pipe = fsg.pipeline(&self.device, format);
+        let mut enc =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("final shader") });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("user final shader"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &out_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &out_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) },
+            },
+            size,
+        );
+        self.queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
+            return Err(RenderError::Gpu(format!("wgpu validation error: {e}")));
+        }
+        rx.recv()
+            .map_err(|e| RenderError::Gpu(format!("readback channel closed: {e}")))?
+            .map_err(|e| RenderError::Gpu(format!("readback map failed: {e}")))?;
+        let mut out = Image::new(w, h);
+        {
+            let data = buf.slice(..).get_mapped_range();
+            let row = w as usize * 4;
+            for y in 0..h as usize {
+                out.rgba8[y * row..(y + 1) * row].copy_from_slice(&data[y * bpr as usize..y * bpr as usize + row]);
+            }
+        }
+        buf.unmap();
+        Ok(out)
+    }
+}
+
 impl RenderBackend for WgpuRenderer {
     fn name(&self) -> &str {
         "wgpu"
+    }
+
+    fn apply_final_shader(&mut self, image: &Image, source: &str, time: f32) -> Option<Result<Image, RenderError>> {
+        Some(WgpuRenderer::apply_final_shader(self, image, source, time))
     }
 
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {
