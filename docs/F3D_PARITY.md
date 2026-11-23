@@ -113,23 +113,23 @@ Of the 49 todo options, 3 are plugin options marked `n/a`.
 | `--point-sprites-absolute-size` | bool, false | `RenderOptions.point_sprites_absolute_size` | 1 | mapped |
 | `--point-size=<size>` | double, model-specified | `RenderOptions.point_size` | 1 | mapped |
 | `--line-width=<size>` | double, model-specified | `RenderOptions.line_width` | 1 | mapped |
-| `--backface-type=<visible/hidden>` | string, model-specified | — | 1 | todo |
+| `--backface-type=<visible/hidden>` | string, model-specified | `RenderOptions.backface_type` (`visible` draws back faces of every material, `hidden` culls them; unset keeps each material's double-sided flag; wgpu only, the RTX backend always draws both sides and ignores it) | 1 | mapped |
 | `--color=<color>` | color, model-specified | `RenderOptions.override_color` (replaces; F3D multiplies with texture) | 3 | mapped |
 | `--opacity=<opacity>` | double, model-specified | `RenderOptions.opacity` | 3 | mapped |
 | `--roughness=<roughness>` | double 0-1, model-specified | `RenderOptions.override_roughness` (replaces; F3D multiplies) | 3 | mapped |
 | `--metallic=<metallic>` | double 0-1, model-specified | `RenderOptions.override_metallic` (replaces; F3D multiplies) | 3 | mapped |
-| `--base-ior=<base-ior>` | double 1.0-2.5, model-specified | — | 3 | todo |
+| `--base-ior=<base-ior>` | double 1.0-2.5, model-specified | `RenderOptions.base_ior` (replaces every material's IOR; wgpu only, RTX ignores it) | 3 | mapped |
 | `--hdri-file=<HDRI file>` | path | `RenderOptions.hdri_file` | 3 | mapped |
 | `--hdri-ambient` | flag | `RenderOptions.hdri_ambient` | 3 | mapped |
-| `--texture-matcap=<texture file>` | path, model-specified | — | 3 | todo |
-| `--texture-base-color=<texture file>` | path, model-specified | — | 3 | todo |
-| `--texture-material=<texture file>` | path, model-specified | — | 3 | todo |
-| `--texture-emissive=<texture file>` | path, model-specified | — | 3 | todo |
-| `--emissive-factor=<color>` | color, model-specified | — | 3 | todo |
-| `--texture-normal=<texture file>` | path, model-specified | — | 3 | todo |
-| `--normal-scale=<color>` | double, model-specified | — | 3 | todo |
+| `--texture-matcap=<texture file>` | path, model-specified | `RenderOptions.texture_matcap` (lit only by the image by view-space normal, then tone mapped like other output; unlit materials are not overridden; wgpu only, RTX ignores it) | 3 | mapped |
+| `--texture-base-color=<texture file>` | path, model-specified | `RenderOptions.texture_base_color` (replaces every material's map, raw UVs, still multiplied by the colour factor; wgpu only, RTX ignores it) | 3 | mapped |
+| `--texture-material=<texture file>` | path, model-specified | `RenderOptions.texture_material` (ORM: R occlusion, G roughness, B metallic, multiplied by the material factors; wgpu only, RTX ignores it) | 3 | mapped |
+| `--texture-emissive=<texture file>` | path, model-specified | `RenderOptions.texture_emissive` (factor 1 if the material has none; wgpu only, RTX ignores it) | 3 | mapped |
+| `--emissive-factor=<color>` | color, model-specified | `RenderOptions.emissive_factor` (linear factor as written, replaces the material's; wgpu only, RTX ignores it) | 3 | mapped |
+| `--texture-normal=<texture file>` | path, model-specified | `RenderOptions.texture_normal` (wgpu only, RTX ignores it) | 3 | mapped |
+| `--normal-scale=<color>` | double, model-specified | `RenderOptions.normal_scale` (wgpu only, RTX ignores it) | 3 | mapped |
 | `--textures-transform=<transform2d>` | transform2d, importer default | — | 3 | todo |
-| `--checkerboard` | bool, false | — | 3 | todo |
+| `--checkerboard` | bool, false | `RenderOptions.checkerboard` (8 x 8 grey squares per unit of UV; wgpu only, RTX ignores it) | 3 | mapped |
 | `--unlit` | bool | — (no flag; unlit comes from the file: glTF `KHR_materials_unlit`, OBJ `illum 0`) | 1 | todo |
 
 ### Window options (`03-OPTIONS.md`: Window options)
