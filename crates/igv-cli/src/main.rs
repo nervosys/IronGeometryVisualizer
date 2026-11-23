@@ -200,6 +200,36 @@ struct Cli {
     /// Opacity (F3D --opacity).
     #[arg(long)]
     opacity: Option<f32>,
+    /// Image replacing every material's base colour texture (F3D --texture-base-color).
+    #[arg(long = "texture-base-color")]
+    texture_base_color: Option<String>,
+    /// ORM image (R occlusion, G roughness, B metallic) replacing every material's (F3D --texture-material).
+    #[arg(long = "texture-material")]
+    texture_material: Option<String>,
+    /// Image replacing every material's emissive texture (F3D --texture-emissive).
+    #[arg(long = "texture-emissive")]
+    texture_emissive: Option<String>,
+    /// Tangent-space normal map replacing every material's (F3D --texture-normal).
+    #[arg(long = "texture-normal")]
+    texture_normal: Option<String>,
+    /// Matcap image: shade every surface from it by view-space normal (F3D --texture-matcap).
+    #[arg(long = "texture-matcap")]
+    texture_matcap: Option<String>,
+    /// Emissive factor R,G,B replacing every material's (F3D --emissive-factor).
+    #[arg(long = "emissive-factor")]
+    emissive_factor: Option<String>,
+    /// Normal map scale replacing every material's (F3D --normal-scale).
+    #[arg(long = "normal-scale")]
+    normal_scale: Option<f32>,
+    /// Index of refraction, 1.0 to 2.5, replacing every material's (F3D --base-ior).
+    #[arg(long = "base-ior")]
+    base_ior: Option<f32>,
+    /// Replace the base colour with a UV checkerboard (F3D --checkerboard).
+    #[arg(long)]
+    checkerboard: bool,
+    /// Back faces: visible or hidden, for every material (F3D --backface-type).
+    #[arg(long = "backface-type")]
+    backface_type: Option<String>,
 
     // ---- lighting / post ----
     /// HDRI environment (equirectangular .hdr/.exr) (F3D --hdri-file).
@@ -469,6 +499,45 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     }
     if let Some(v) = cli.opacity {
         o.insert("opacity".into(), json!(v));
+    }
+    for (flag, key) in [
+        (&cli.texture_base_color, "texture_base_color"),
+        (&cli.texture_material, "texture_material"),
+        (&cli.texture_emissive, "texture_emissive"),
+        (&cli.texture_normal, "texture_normal"),
+        (&cli.texture_matcap, "texture_matcap"),
+    ] {
+        if let Some(p) = flag {
+            o.insert(key.into(), json!(p));
+        }
+    }
+    if let Some(c) = &cli.emissive_factor {
+        let v = parse_list(c, 3, "--emissive-factor")?;
+        if v.iter().any(|x| *x < 0.0) {
+            return Err(CommandError::new("invalid_params", "--emissive-factor must be three numbers >= 0"));
+        }
+        o.insert("emissive_factor".into(), json!([v[0], v[1], v[2]]));
+    }
+    if let Some(v) = cli.normal_scale {
+        if !v.is_finite() {
+            return Err(CommandError::new("invalid_params", "--normal-scale must be a number"));
+        }
+        o.insert("normal_scale".into(), json!(v));
+    }
+    if let Some(v) = cli.base_ior {
+        if !(v.is_finite() && (1.0..=2.5).contains(&v)) {
+            return Err(CommandError::new("invalid_params", "--base-ior must be a number in [1, 2.5]"));
+        }
+        o.insert("base_ior".into(), json!(v));
+    }
+    if cli.checkerboard {
+        o.insert("checkerboard".into(), json!(true));
+    }
+    if let Some(t) = &cli.backface_type {
+        let parsed = igv_scene::BackfaceType::parse(t).ok_or_else(|| {
+            CommandError::new("invalid_params", format!("--backface-type: '{t}' is not visible or hidden"))
+        })?;
+        o.insert("backface_type".into(), json!(parsed.name()));
     }
     if let Some(v) = &cli.hdri_file {
         o.insert("hdri_file".into(), json!(v));
@@ -856,6 +925,49 @@ mod tests {
         assert_eq!(c.max_size, Some(2.5));
         assert_eq!(cli(&["--max-size", "-1"]).max_size, Some(-1.0));
         assert!(Cli::try_parse_from(["igv", "--max-size=big"]).is_err());
+    }
+
+    #[test]
+    fn material_override_options_reach_the_options_patch() {
+        let c = cli(&[
+            "--texture-base-color=b.png",
+            "--texture-material=orm.png",
+            "--texture-emissive=e.png",
+            "--texture-normal=n.png",
+            "--texture-matcap=m.png",
+            "--emissive-factor=1,0.5,0",
+            "--normal-scale=0.5",
+            "--base-ior=1.8",
+            "--checkerboard",
+            "--backface-type=Hidden",
+        ]);
+        let p = options_patch(&c).unwrap();
+        assert_eq!(p["texture_base_color"], json!("b.png"));
+        assert_eq!(p["texture_material"], json!("orm.png"));
+        assert_eq!(p["texture_emissive"], json!("e.png"));
+        assert_eq!(p["texture_normal"], json!("n.png"));
+        assert_eq!(p["texture_matcap"], json!("m.png"));
+        assert_eq!(p["emissive_factor"], json!([1.0, 0.5, 0.0]), "a factor, not an sRGB colour");
+        assert_eq!(p["normal_scale"], json!(0.5));
+        assert!((p["base_ior"].as_f64().unwrap() - 1.8).abs() < 1e-6);
+        assert_eq!(p["checkerboard"], json!(true));
+        assert_eq!(p["backface_type"], json!("hidden"));
+        // The patch is accepted by RenderOptions.
+        let mut o = igv_scene::RenderOptions::default();
+        o.apply_json(&p).unwrap();
+        assert_eq!(o.texture_matcap.as_deref(), Some("m.png"));
+        assert_eq!(o.emissive_factor, Some([1.0, 0.5, 0.0]));
+        assert_eq!(o.backface_type, Some(igv_scene::BackfaceType::Hidden));
+        assert!(o.checkerboard);
+        // Absent flags leave the defaults.
+        let d = options_patch(&cli(&[])).unwrap();
+        for k in ["texture_base_color", "emissive_factor", "normal_scale", "base_ior", "checkerboard", "backface_type"] {
+            assert!(d.get(k).is_none(), "{k}");
+        }
+        assert!(options_patch(&cli(&["--backface-type=sideways"])).is_err());
+        assert!(options_patch(&cli(&["--base-ior=3"])).is_err());
+        assert!(options_patch(&cli(&["--base-ior=0.5"])).is_err());
+        assert!(options_patch(&cli(&["--emissive-factor=1,2"])).is_err());
     }
 
     #[test]

@@ -856,6 +856,15 @@ impl Session {
         if !(next.light_intensity.is_finite() && next.light_intensity >= 0.0) {
             return Err(CommandError::params("light_intensity must be a number >= 0"));
         }
+        if next.base_ior.is_some_and(|v| !(v.is_finite() && (1.0..=2.5).contains(&v))) {
+            return Err(CommandError::params("base_ior must be a number in [1, 2.5]"));
+        }
+        if next.normal_scale.is_some_and(|v| !v.is_finite()) {
+            return Err(CommandError::params("normal_scale must be a number"));
+        }
+        if next.emissive_factor.is_some_and(|c| c.iter().any(|v| !v.is_finite() || *v < 0.0)) {
+            return Err(CommandError::params("emissive_factor must be three numbers >= 0"));
+        }
         self.options = next;
         if self.options.up != old_up {
             self.reset_camera();
@@ -1699,6 +1708,29 @@ take_minimal_screenshot \"\"
         s.run_script("set_camera right\nelevation_camera 90\nroll_camera -90\n").unwrap();
         assert!((dir(&s) - DVec3::Z).length() < 1e-9);
         assert_eq!(s.execute("elevation", json!({})).unwrap_err().code, "invalid_params");
+    }
+
+    #[test]
+    fn material_override_options_via_set() {
+        let mut s = session();
+        s.run_script(
+            "set model.material.texture.base_color a.png\nset model.emissive.factor 1,0,0.5\nset model.normal.scale 0.25\n\
+             set model.material.base_ior 2\nset model.checkerboard true\nset render.backface_type hidden\n\
+             set model.matcap.texture m.png\n",
+        )
+        .unwrap();
+        let o = &s.options;
+        assert_eq!(o.texture_base_color.as_deref(), Some("a.png"));
+        assert_eq!(o.texture_matcap.as_deref(), Some("m.png"));
+        assert_eq!(o.emissive_factor, Some([1.0, 0.0, 0.5]));
+        assert_eq!(o.normal_scale, Some(0.25));
+        assert_eq!(o.base_ior, Some(2.0));
+        assert!(o.checkerboard);
+        assert_eq!(o.backface_type, Some(igv_scene::BackfaceType::Hidden));
+        let e = s.execute("set_options", json!({"options": {"base_ior": 3.0}})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+        assert_eq!(s.options.base_ior, Some(2.0), "a rejected patch changes nothing");
+        assert!(s.run_script("set render.backface_type sideways\n").is_err());
     }
 
     #[test]
