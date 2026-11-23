@@ -22,16 +22,16 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 128 | 79 | 49 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 52 | 24 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 31 | 16 |
+| 1. Options (`03-OPTIONS.md`) | 129 | 86 | 43 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 58 | 18 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 35 | 12 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 14 | 10 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 6 | 5 |
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 49 todo options, 3 are plugin options marked `n/a`.
+Of the 43 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -69,10 +69,10 @@ Of the 49 todo options, 3 are plugin options marked `n/a`.
 | `--verbose=<debug/info/warning/error/quiet>` | string, `info` (implicit `debug`) | `--verbose` (`igv-command/src/verbose.rs`; log level, also Shift + V) | 1 | mapped |
 | `--loading-progress` | bool, false | `--loading-progress` (`loader_progress`, window only) | 1 | mapped |
 | `--animation-progress` | bool, false | — | 5 | todo |
-| `--multi-file-mode=<single/all/dir>` | string, `single` | `open` with `append` (covers `all` only) | 1 | todo |
-| `--multi-file-regex=<regex>` | string | — | 1 | todo |
-| `--recursive-dir-add` | bool, false | — | 1 | todo |
-| `--remove-empty-file-groups` | bool, false | — | 1 | todo |
+| `--multi-file-mode=<single/all/dir>` | string, `single` | `--multi-file-mode` (`filegroups.rs`; unknown value warns and means `single`, as in F3D). `single` loads only the first file, so `igv a.stl b.stl -o x.png` now renders `a.stl` only (note 21) | 1 | mapped |
+| `--multi-file-regex=<regex>` | string | `--multi-file-regex` (Rust `regex` syntax, not ECMAScript `std::regex`; same `*` key replacement; invalid regex warns and is ignored) | 1 | mapped |
+| `--recursive-dir-add` | bool, false | `--recursive-dir-add` (directories add their regular files sorted by path; with the flag also their sub-directories) | 1 | mapped |
+| `--remove-empty-file-groups` | bool, false | `--remove-empty-file-groups`. A group "is empty" when a file in it fails to load (igv has no empty-scene result for an unsupported file); it is removed and the next group loads | 1 | mapped |
 | `--up=<direction>` | direction, `+Y` | `RenderOptions.up` | 1 | mapped |
 | `-x`, `--axis` | bool, false | `RenderOptions.axes` | 1 | mapped |
 | `--x-color` | color, `f3d_red` | — | 1 | todo |
@@ -82,9 +82,9 @@ Of the 49 todo options, 3 are plugin options marked `n/a`.
 | `--grid-unit=<length>` | double, auto | `--grid-unit` (`grid_unit`) | 1 | mapped |
 | `--grid-subdivisions=<count>` | int, 10 | `--grid-subdivisions` (`grid_subdivisions`, min 2) | 1 | mapped |
 | `--grid-color=<color>` | color, `0,0,0` | `--grid-color` (`grid_color`; igv default contrasts with the background) | 1 | mapped |
-| `--grid-reflection=<strength>` | double, 0 | `--grid-reflection` (`grid_reflection`, 0 to 1). Offscreen renders re-draw the model mirrored about the grid plane and blend it under the frame where no model covers; the window does not draw it; mirrored surfaces are drawn double sided, shadows off in the mirror | 3 | partial |
+| `--grid-reflection=<strength>` | double, 0 | `--grid-reflection` (`grid_reflection`, 0 to 1). Offscreen renders re-draw the model mirrored about the grid plane and blend it under the frame where no model covers; the window draws it too (same mirrored re-render, blended over the frame by one extra pass, only when the strength is above 0); mirrored surfaces are drawn double sided, shadows off in the mirror | 3 | mapped |
 | `--grid-absolute` | bool, false | `--grid-absolute` (`grid_absolute`) | 1 | mapped |
-| `--axes-grid` | bool, false | `--axes-grid` (`axes_grid`): five-division gridlines on the three back faces of the model's bounds, depth tested; no axis labels or tick values (no text in the render path) | 1 | partial |
+| `--axes-grid` | bool, false | `--axes-grid` (`axes_grid`): five-division gridlines on the three back faces of the model's bounds, depth tested; the window adds tick values and X/Y/Z axis names as an egui overlay (overlay font, colour and backdrop options), anchored on the gridline ends from the same tick positions; offscreen renders have the lines only (the render path has no text) | 1 | partial |
 | `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
 | `--armature` | bool, false | — | 3 | todo |
 | `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key and `scene.camera.index` are wired, but the converter's `Document` has no cameras, so nothing selects a camera yet; partial, see note 17) | 3 | todo |
@@ -205,8 +205,8 @@ Of the 49 todo options, 3 are plugin options marked `n/a`.
 
 | F3D option | Type/default | igv equivalent | Plan phase | Status |
 |---|---|---|---|---|
-| `--reference=<png file>` | string | — | 1 | todo |
-| `--reference-threshold=<threshold>` | double, 0.04 | — | 1 | todo |
+| `--reference=<png file>` | string | `--reference` (`output.rs` `check_reference`, `reference.rs`). Renders offscreen even without `--output`. Missing reference: writes the rendering to `--output` and fails, as F3D. Failing comparison writes `--output` and exits non-zero. F3D's diff image is not written (note 21) | 1 | mapped |
+| `--reference-threshold=<threshold>` | double, 0.04 | `--reference-threshold`. The error is 1 - mean SSIM (11 x 11 Gaussian, sigma 1.5, RGB), like F3D's `vtkImageSSIM`, but not bit-identical to it (note 21) | 1 | mapped |
 | `--interaction-test-record=<log file>` | string | — | 2 | todo |
 | `--interaction-test-play=<log file>` | string | — | 2 | todo |
 
@@ -301,15 +301,15 @@ Of the 49 todo options, 3 are plugin options marked `n/a`.
 | Space | Play/pause the animation | — | 5 | todo |
 | Ctrl + Shift + Space | Play/pause the animation backward | — | 5 | todo |
 | Shift + V | Cycle verbosity levels | — | 1 | todo |
-| Left arrow | Load previous file, reset camera | key loads the previous file and resets the camera (`app.rs` `PrevFile`); single files, not file groups | 1 | todo |
-| Ctrl + Left arrow | Load previous file, keep camera | — | 1 | todo |
-| Right arrow | Load next file, reset camera | key loads the next file and resets the camera (`app.rs` `NextFile`); single files, not file groups | 1 | todo |
-| Ctrl + Right arrow | Load next file, keep camera | — | 1 | todo |
+| Left arrow | Load previous file, reset camera | `Action::StepFile` runs `load_previous_file_group` (wraps around) | 1 | mapped |
+| Ctrl + Left arrow | Load previous file, keep camera | `load_previous_file_group` with `keep_camera` | 1 | mapped |
+| Right arrow | Load next file, reset camera | `Action::StepFile` runs `load_next_file_group` (wraps around) | 1 | mapped |
+| Ctrl + Right arrow | Load next file, keep camera | `load_next_file_group` with `keep_camera` | 1 | mapped |
 | Up arrow | Reload the currently loaded files | `reload` | 1 | mapped |
-| Down arrow | Add parent directories, reload, reset camera | — | 1 | todo |
+| Down arrow | Add parent directories, reload, reset camera | `add_current_directories` command | 1 | mapped |
 | F12 | Take a screenshot | `render` (with `path`) | 1 | mapped |
 | Ctrl + F12 | Minimal screenshot: no grid, no overlays, transparent background | `Action::MinimalScreenshot` (`input.rs`) | 1 | mapped |
-| Drop file, directory or HDRI | Load the dropped item (HDRI detected by `.hdr`/`.exr`) | dropped file goes to `open`; `.hdr`/`.exr` sets `hdri_file` (`app.rs` `drop_file`); directories not handled | 1 | todo |
+| Drop file, directory or HDRI | Load the dropped item (HDRI detected by `.hdr`/`.exr`) | a dropped file or directory joins the file groups and its group loads (`app.rs` `drop_file`, `OpenKind::Drop`); `.hdr`/`.exr` sets `hdri_file` | 1 | mapped |
 | Ctrl + drop file or directory | Load the dropped item | — (no Ctrl handling in `gather`) | 1 | todo |
 | Shift + drop HDRI | Use the HDRI with no extension check | — | 3 | todo |
 
@@ -355,17 +355,17 @@ layer); both are listed.
 | `alias name command` | Create a command alias | `alias` (name, command; scripts and the console expand it on the first word, up to 8 levels) | 2 | mapped |
 | `help [command]` | Print command help | `describe` (returns command schemas) | 2 | mapped |
 | `exit` | Quit the application | `exit` in a command script ends the script and closes the window (`script.rs:130`, `app.rs` deferred-script `exit`) | 5 | mapped |
-| `load_previous_file_group [keep_camera]` | Load previous file or group | — | 1 | todo |
-| `load_next_file_group [keep_camera]` | Load next file or group | — | 1 | todo |
+| `load_previous_file_group [keep_camera]` | Load previous file or group | `load_previous_file_group` (`keep_camera` param; script and console take `true`/`false`) | 1 | mapped |
+| `load_next_file_group [keep_camera]` | Load next file or group | `load_next_file_group` | 1 | mapped |
 | `reload_current_file_group` | Reload the current file group | `reload` | 1 | mapped |
-| `add_current_directories` | Add the current directories' files | — | 1 | todo |
+| `add_current_directories` | Add the current directories' files | `add_current_directories` (adds the files, reloads the current group, resets the camera) | 1 | mapped |
 | `take_screenshot [filename]` | Save a screenshot | `render` (with `path`) | 1 | mapped |
 | `take_minimal_screenshot [filename]` | Screenshot with no grid or overlays, transparent background | `render` with `minimal: true` (same logic as Ctrl + F12; script and console command in `script.rs`) | 1 | mapped |
 | `add_files [file...]` (F3D layer, grouping logic) | Add files according to current grouping | — (`open` has no grouping) | 1 | todo |
 | `set_hdri [file]` | Set and use an HDRI | `set_options` `hdri_file` (or `set render.hdri.file`); `hdri_ambient` defaults on | 3 | mapped |
 | `add_files_or_set_hdri [file...]` | Route each file to HDRI or scene | — | 3 | todo |
-| `remove_current_file_group` | Remove the current group and load the next | — | 1 | todo |
-| `remove_file_groups` | Remove all files | `clear` | 1 | mapped |
+| `remove_current_file_group` | Remove the current group and load the next | `remove_current_file_group` | 1 | mapped |
+| `remove_file_groups` | Remove all files | `clear` (now also drops the file groups) | 1 | mapped |
 | `open_file_dialog` | Open a file dialog | — | 5 | todo |
 
 ## 4. Formats (`02-SUPPORTED_FORMATS.md`)
@@ -537,7 +537,7 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 7. **Final shader language.** Resolved: F3D GLSL runs unchanged (wrapped in a GLSL 450 fragment shader, translated by naga `glsl-in` to WGSL; `texture(source, uv)` is v-flipped to emulate OpenGL's bottom-left origin; `textureLod`/`texelFetch` are not remapped). It runs after the normal final pass on display-referred values, in the wgpu backend and its headless `--output` path. RTX output is read back, run through the same pass on a wgpu device (`WgpuRenderer::apply_final_shader`, called from `Session::render_frame`) and skipped with a warning where there is none. `time` is `RenderOptions.final_shader_time` (0 headless). Compile errors are returned as `RenderError::Unsupported`. Fixtures: `crates/igv-render-wgpu/tests/final_shaders/*.glsl`. Colour map notes: the nine bundled maps are F3D's own 256x1 PNGs embedded in the binary; colour names cover CSS basics and `f3d_*` only, not the full VTK list; only formats the `image` crate decodes are read (no slc/MR/CT/mhd/pic), so the row "Colour map image formats" stays todo.
 8. **igv-only fields** (not in F3D 03): `edge_color`, `shadows`, `exposure`, `max_bounces`, `deterministic`, `seed`.
 9. **igv-only commands** (not in F3D 07): `list_scene`, `set_visibility`, `get_camera`, `fit`, `pick`, `measure`, `history`, `replay`, `describe` (partly). Two names clash with F3D with different meanings: `set_camera` (vectors, not named views) and `clear` (scene, not console).
-10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `--multi-file-mode` (covers `all` only), `--camera-index` (stored, no scene cameras to select; note 17).
+10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `--camera-index` (stored, no scene cameras to select; note 17).
 11. **Replace vs multiply.** `override_color`, `override_roughness` and `override_metallic` replace material values. F3D multiplies them with texture values. Revisit once textures exist in Phase 3.
 12. **Repeated rows.** Ctrl+Y and Ctrl+Z appear under Bindings and Scene Hotkeys, counted once. C/S/Y appear under Bindings and Cycling Coloring, counted once. K appears under 2D Mode and Bindings, counted once. The F3D `add_files` command appears in both layers and is listed twice.
 13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader now reads UsdPreviewSurface materials and loose texture files resolve against the stage's directory. Teapot.usd (textured porcelain) still renders with a flat gold-brown colour instead of F3D's cream with flowers (mean dE 3.66, up from 2.21 when it rendered with a default material). Root cause (diagnosed 2026-11-20, a converter fault, not igv's V flip): the loaded scene has the material bound correctly (base-colour texture 0, metallic-roughness and occlusion texture 1, both 2048x2048) but the mesh has `uvs: None`. `iron_formats::usda::UsdaImporter::read_in` (`IronGeometryConverter/crates/iron-formats/src/usda.rs`, mesh loop ending near line 617) reads only `points`, `faceVertexCounts`, `faceVertexIndices` and the GeomSubset material ids; it never reads `primvars:st` (here a `texCoord2f[]` with `interpolation = "faceVarying"` and `primvars:st:indices = None`). With no UVs every texel lookup is (0,0), which is a gold-brown pixel, and the metallic-roughness texture's value there (metallic 1) adds the metal look. The fix belongs in the converter: set `names::UV` (`"uv"`) as a `Domain::Corner` attribute (igv's `igv-load` already unwelds Corner-domain `uv`; the binary reader does this in `iron-cad/src/usd/mesh.rs` near line 322), expanding `primvars:st:indices` when present and handling `vertex` interpolation. Once the converter supplies UVs, igv's existing V flip (USD `st` is bottom-up) applies and should be re-measured. Repro: load Teapot.usd (or any `.usda` with `texCoord2f[] primvars:st`) with `ConverterLoader` and check `scene.meshes[0].uvs.is_none()`.
@@ -565,3 +565,4 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - Deviations. The minimal console closes after Enter and has no scrollback (output is a toast; F3D's behaviour on Enter was not checked). Completion does not complete option values or file names, and does not complete inside a JSON object. `clear` means two things: in the console it is F3D's (clear the console); the igv JSON command `clear` still empties the scene, because agents already call it. An alias applies only to the first word of a line and is not stored across sessions. `alias` with one argument shows that alias and with none lists them (an igv extension). `Ctrl + K` (notifications) stays todo.
 19. **`--light-intensity` and f3d.glb.** `--light-intensity 2` leaves `reference/f3d/testing/data/f3d.glb` unchanged by design: its only material is `KHR_materials_unlit` with no emissive term (`f3d_glb_is_unlit`), so it is drawn from base colour alone and no light, kit or ambient, reaches it. F3D ignores lights for unlit materials the same way. Lit models such as `suzanne.stl` do brighten.
 20. **Colouring arrays, fields and components (`igv-scene/src/coloring.rs`).** Arrays are listed alphabetically, as F3D does; the field defaults to points and `-c` selects cells. A named array that is missing on the requested field falls back to the other field (F3D is strict). An empty array name with no `-c` keeps the earlier point-first, else-cell choice. Component -1 is magnitude, -2 direct values, n >= 0 a component. Direct values are read as RGB (3 or 4 components) or luminance (1 or 2); igv-scene keeps no element type, so values above 1 are taken as 0..255, otherwise 0..1. Alpha is ignored and the values are treated as sRGB display colours. No scalar bar is drawn for direct values. The component cycle skips index 0 for 1-component arrays and skips direct values above 4 components (order inferred from F3D's documentation). The RTX backend ignores scalar colouring.
+21. **File groups and `--reference` (`igv-command/src/filegroups.rs`, `reference.rs`).** Groups are built by pure functions: `single` makes one group per file, `all` one group, `dir` one per parent directory, and `--multi-file-regex` overrides the mode for files it matches (captures become `*`, so `part(\d+)` joins `foo-part1.xyz` and `foo-part2.xyz`). The first group loads at start-up and Left / Right step through the rest, wrapping. Differences from F3D: with the default `single` mode only the first file loads (as F3D; igv used to merge every file), the regex is Rust `regex` syntax, `--remove-empty-file-groups` treats a failed load as empty, and `add_files` still appends to the current group instead of regrouping. `--reference` uses mean SSIM like F3D's `vtkImageSSIM` but not its exact border and channel handling, so errors are close to, not identical to, F3D's; the 0.04 default keeps its meaning. F3D's `--reference` writes only the rendering on failure, and igv does the same, with no diff image. `igv-regress` keeps its delta-E metric for goldens.

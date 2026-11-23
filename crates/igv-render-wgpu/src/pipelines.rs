@@ -57,6 +57,10 @@ pub enum PipeKey {
         mode: FinalMode,
         format: wgpu::TextureFormat,
     },
+    /// Straight-alpha blend of a post-bind-group texture over the existing target (grid reflection in the window).
+    Over {
+        format: wgpu::TextureFormat,
+    },
 }
 
 pub struct Layouts {
@@ -796,6 +800,28 @@ impl Pipelines {
                     FinalMode::Downsample => "fs_downsample",
                 };
                 fs_pass("final", entry, "vs_fullscreen", &m, &lay, opaque(format))
+            }
+            PipeKey::Over { format } => {
+                let m = self.module(device, "post");
+                let lay = layout("over layout", &[&l.post]);
+                let straight = wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                };
+                let target = Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(straight),
+                    write_mask: wgpu::ColorWrites::ALL,
+                });
+                fs_pass("over", "fs_copy", "vs_fullscreen", &m, &lay, target)
             }
         }
     }

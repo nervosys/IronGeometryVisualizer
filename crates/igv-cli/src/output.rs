@@ -60,10 +60,143 @@ pub fn write_output(session: &mut Session, cli: &Cli) -> Result<(), CommandError
     Ok(())
 }
 
+/// `--reference`: render, compare with the reference PNG and fail when the error exceeds the threshold (F3D
+/// `--reference` / `--reference-threshold`). With `--output` the rendering is written when the reference is missing
+/// or the comparison fails; a passing run writes nothing, as in F3D.
+pub fn check_reference(session: &mut Session, cli: &Cli) -> Result<(), CommandError> {
+    let reference = cli.reference.as_ref().ok_or_else(|| CommandError::new("invalid_params", "no --reference"))?;
+    if session.files.is_empty() {
+        return Err(CommandError::new("invalid_state", "No file loaded, no rendering performed"));
+    }
+    let raw = cli.output.as_ref().map(|o| o.to_string_lossy().to_string()).unwrap_or_default();
+    let target = if raw.is_empty() || raw == "-" { None } else { Some(std::path::PathBuf::from(resolve_output(cli, &raw)?)) };
+    let mut p = json!({});
+    if let Some(b) = &cli.backend {
+        p["backend"] = json!(b);
+    }
+    if cli.no_background {
+        p["no_background"] = json!(true);
+    }
+    // A missing reference needs no comparison, but F3D still renders to write the new reference.
+    session.execute("render", p)?;
+    let img = session
+        .last_frame
+        .as_ref()
+        .map(|f| &f.image)
+        .ok_or_else(|| CommandError::new("render_error", "no frame was rendered"))?;
+    let threshold = cli.reference_threshold.unwrap_or(0.04);
+    let error = igv_command::reference::check_reference(img, reference, threshold, target.as_deref())?;
+    if session.groups.len() > 1 {
+        log::warn!("Image comparison was performed using a single 3D file, other provided 3D files were ignored.");
+    }
+    eprintln!("igv: image comparison success with an error difference of: {error}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
+    use igv_scene::{
+        Camera, FormatInfo, FrameMeta, Image, LoadError, Loader, RenderBackend, RenderError, RenderOptions,
+        RenderOutput, Scene,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct AnyFile;
+    impl Loader for AnyFile {
+        fn load(&self, _path: &std::path::Path) -> Result<Scene, LoadError> {
+            Ok(Scene::new("stub"))
+        }
+        fn formats(&self) -> Vec<FormatInfo> {
+            vec![]
+        }
+    }
+
+    /// Renders a flat colour that the test can change between runs.
+    struct Colour(Arc<Mutex<[u8; 3]>>);
+    impl RenderBackend for Colour {
+        fn name(&self) -> &str {
+            "stub"
+        }
+        fn render(&mut self, _s: &Scene, _c: &Camera, o: &RenderOptions) -> Result<RenderOutput, RenderError> {
+            let c = *self.0.lock().unwrap();
+            let mut image = Image::new(o.width, o.height);
+            for p in image.rgba8.chunks_exact_mut(4) {
+                p.copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+            Ok(RenderOutput { image, meta: FrameMeta { backend: "stub".into(), samples: 1, ..Default::default() } })
+        }
+    }
+
+    #[test]
+    fn reference_comparison_pass_fail_and_missing() {
+        let dir = std::env::temp_dir().join(format!("igv-cli-ref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (reference, out) = (dir.join("ref.png"), dir.join("out.png"));
+        let colour = Arc::new(Mutex::new([200u8, 40, 40]));
+        let mut session = Session::new(Arc::new(AnyFile));
+        session.add_backend("wgpu", Box::new(Colour(colour.clone())));
+        session.options.width = 32;
+        session.options.height = 24;
+        let run = |session: &mut Session, extra: &[&str]| {
+            let mut args = vec!["igv", "model.stl", "--reference", reference.to_str().unwrap()];
+            args.extend_from_slice(extra);
+            let cli = Cli::try_parse_from(args).unwrap();
+            check_reference(session, &cli)
+        };
+        // No file loaded: nothing to render.
+        assert_eq!(run(&mut session, &[]).unwrap_err().code, "invalid_state");
+        session.add_path(std::path::Path::new("model.stl")).unwrap();
+        session.execute("load_file_group", json!({"index": 0})).unwrap();
+
+        // Missing reference, no --output: fails, writes nothing.
+        let e = run(&mut session, &[]).unwrap_err();
+        assert_eq!(e.code, "reference_missing");
+        assert!(!reference.exists() && !out.exists());
+        // Missing reference with --output: the rendering is written there and the run still fails.
+        let e = run(&mut session, &["-o", out.to_str().unwrap()]).unwrap_err();
+        assert_eq!(e.code, "reference_missing");
+        assert!(e.message.contains("outputted"), "{e:?}");
+        std::fs::rename(&out, &reference).unwrap();
+
+        // Same rendering: pass, and a passing run does not write --output.
+        run(&mut session, &["-o", out.to_str().unwrap()]).unwrap();
+        assert!(!out.exists());
+
+        // Different rendering: fail with the error and threshold, write --output.
+        *colour.lock().unwrap() = [20, 200, 220];
+        let e = run(&mut session, &["-o", out.to_str().unwrap()]).unwrap_err();
+        assert_eq!(e.code, "reference_mismatch");
+        assert!(e.message.contains("higher than the threshold of 0.04"), "{e:?}");
+        assert!(out.exists());
+        // A threshold of 1 accepts anything of the same size.
+        run(&mut session, &["--reference-threshold", "1"]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_group_and_reference_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "igv",
+            "a.stl",
+            "--multi-file-mode=dir",
+            "--multi-file-regex",
+            "part(\\d+)",
+            "--recursive-dir-add",
+            "--remove-empty-file-groups",
+            "--reference=r.png",
+            "--reference-threshold=0.1",
+        ])
+        .unwrap();
+        assert_eq!(cli.multi_file_mode.as_deref(), Some("dir"));
+        assert_eq!(cli.multi_file_regex.as_deref(), Some("part(\\d+)"));
+        assert!(cli.recursive_dir_add && cli.remove_empty_file_groups);
+        assert_eq!((cli.reference.as_deref(), cli.reference_threshold), (Some(std::path::Path::new("r.png")), Some(0.1)));
+        let none = Cli::try_parse_from(["igv", "a.stl"]).unwrap();
+        assert!(none.multi_file_mode.is_none() && !none.recursive_dir_add && none.reference.is_none());
+    }
 
     #[test]
     fn output_templates_and_stdout() {

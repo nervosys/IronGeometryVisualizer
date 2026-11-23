@@ -1,5 +1,6 @@
 //! The renderer: device management, per-frame preparation and pass encoding.
 
+use crate::axes_grid::axes_grid_segments;
 use crate::colormap;
 use crate::env::{self, Env, EnvImage, IblGpu};
 use crate::final_shader::{FinalParams, FinalShaderGpu};
@@ -373,8 +374,129 @@ impl WgpuRenderer {
     ) -> Result<FrameMeta, RenderError> {
         let t0 = Instant::now();
         let mut meta = self.render_checked(scene, camera, options, view, format, width, height, true, None)?;
+        if options.grid && options.grid_reflection > 0.0 {
+            // Same mirrored re-render as the offscreen path, blended over the finished frame. Costs nothing at 0.
+            let mut o = options.clone();
+            (o.width, o.height) = (width, height);
+            if let Some((refl, cover, strength)) = self.reflection_images(scene, camera, &o)? {
+                let overlay = Self::reflection_overlay(&refl, &cover, strength);
+                self.draw_overlay(&overlay, view, format);
+            }
+        }
         meta.frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
         Ok(meta)
+    }
+
+    /// The grid reflection inputs shared by the offscreen and window paths: the model re-rendered mirrored about the
+    /// grid plane (`refl`), the unmirrored model's coverage (`cover`) and the clamped strength. `None` when the
+    /// reflection is off (strength 0, no grid or an empty scene), in which case nothing is rendered.
+    fn reflection_images(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        options: &RenderOptions,
+    ) -> Result<Option<(Image, Image, f32)>, RenderError> {
+        let bounds = scene.bounds();
+        if !(options.grid && options.grid_reflection > 0.0 && !bounds.is_empty()) {
+            return Ok(None);
+        }
+        let strength = options.grid_reflection.clamp(0.0, 1.0);
+        let up = DVec3::from(options.up.vector()).normalize();
+        let h = grid_plane_height(&bounds, up, options.grid_absolute);
+        // x' = x - 2 (n.x - h) n
+        let lin = DMat3::IDENTITY - DMat3::from_cols(up * (2.0 * up.x), up * (2.0 * up.y), up * (2.0 * up.z));
+        let m = DMat4::from_cols(
+            lin.x_axis.extend(0.0),
+            lin.y_axis.extend(0.0),
+            lin.z_axis.extend(0.0),
+            (up * (2.0 * h)).extend(1.0),
+        );
+        let mut o = options.clone();
+        o.grid = false;
+        o.axes = false;
+        o.axes_grid = false;
+        o.scalar_bar = false;
+        o.shadows = false;
+        o.hdri_skybox = false;
+        o.background[3] = 0.0;
+        self.mirror = Some(m);
+        let refl = self.render_once(scene, camera, &o);
+        self.mirror = None;
+        let refl = refl?;
+        let cover = self.render_once(scene, camera, &o)?;
+        Ok(Some((refl.image, cover.image, strength)))
+    }
+
+    /// Straight-alpha RGBA overlay equivalent to the offscreen "reflection under the frame" blend for an opaque
+    /// frame: colour = reflection, alpha = strength * reflection alpha * (1 - model coverage).
+    fn reflection_overlay(refl: &Image, cover: &Image, strength: f32) -> Image {
+        let mut out = Image::new(refl.width, refl.height);
+        for ((o, r), c) in
+            out.rgba8.chunks_exact_mut(4).zip(refl.rgba8.chunks_exact(4)).zip(cover.rgba8.chunks_exact(4))
+        {
+            let w = strength * (1.0 - f32::from(c[3]) / 255.0) * (f32::from(r[3]) / 255.0);
+            o[..3].copy_from_slice(&r[..3]);
+            o[3] = (w * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        out
+    }
+
+    /// Alpha-blend `overlay` (straight alpha, same size as the view) over the contents of `view`.
+    fn draw_overlay(&mut self, overlay: &Image, view: &wgpu::TextureView, format: wgpu::TextureFormat) {
+        let (w, h) = (overlay.width, overlay.height);
+        self.pipes.ensure(&self.device, &self.layouts, PipeKey::Over { format });
+        let tex = self.device.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("overlay"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &overlay.rgba8,
+        );
+        let tv = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let srgb = matches!(format, wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let post = PostParams { target_srgb: u32::from(srgb), mode: 0, a: 0, b: 0, texel: [0.0; 4] };
+        let ubuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("overlay params"),
+            contents: bytemuck::bytes_of(&post),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let sampler = &self.defaults.clamp_sampler;
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("overlay bg"),
+            layout: &self.layouts.post,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tv) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&tv) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("overlay") });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("overlay"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(self.pipes.get(PipeKey::Over { format }));
+            pass.set_bind_group(0, &bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
     }
 
     /// Create the pipelines and the default environment a plain headless frame (default options, 8-bit RGBA target)
@@ -2163,45 +2285,6 @@ fn grid_plane_height(bounds: &igv_scene::Aabb, up: DVec3, absolute: bool) -> f64
     h_min
 }
 
-/// Gridlines on the three faces of the bounding box that face away from the camera (VTK cube axes style), as world
-/// space segments: five divisions per face direction.
-fn axes_grid_segments(bounds: &igv_scene::Aabb, eye: DVec3, forward: DVec3, ortho: bool) -> Vec<(DVec3, DVec3)> {
-    const DIV: usize = 5;
-    let lo = DVec3::new(bounds.min[0], bounds.min[1], bounds.min[2]);
-    let hi = DVec3::new(bounds.max[0], bounds.max[1], bounds.max[2]);
-    let centre = (lo + hi) * 0.5;
-    let mut out = Vec::new();
-    for axis in 0..3 {
-        // Of the two faces perpendicular to `axis`, the back one has its outward normal pointing away from the camera.
-        let mut n = DVec3::ZERO;
-        n[axis] = 1.0;
-        let mut face_hi = centre;
-        face_hi[axis] = hi[axis];
-        let dir = if ortho { forward } else { face_hi - eye };
-        let level = if n.dot(dir) > 0.0 { hi[axis] } else { lo[axis] };
-        let (a1, a2) = ((axis + 1) % 3, (axis + 2) % 3);
-        for i in 0..=DIV {
-            let t = i as f64 / DIV as f64;
-            // Lines along a2, stepping along a1, and the other way round.
-            let mut p = lo;
-            p[axis] = level;
-            let mut q = p;
-            p[a1] = lo[a1] + (hi[a1] - lo[a1]) * t;
-            q[a1] = p[a1];
-            q[a2] = hi[a2];
-            out.push((p, q));
-            let mut p = lo;
-            p[axis] = level;
-            let mut q = p;
-            p[a2] = lo[a2] + (hi[a2] - lo[a2]) * t;
-            q[a2] = p[a2];
-            q[a1] = hi[a1];
-            out.push((p, q));
-        }
-    }
-    out
-}
-
 /// Major grid square size and subdivisions per square: `--grid-unit` (else a size picked from the scene diagonal, ten
 /// times the old minor spacing) and `--grid-subdivisions` (default 10, at least 2).
 fn grid_spacing(options: &RenderOptions, diag: f64) -> (f64, f64) {
@@ -2366,38 +2449,13 @@ impl RenderBackend for WgpuRenderer {
 
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {
         let mut out = self.render_once(scene, camera, options)?;
-        let bounds = scene.bounds();
-        if options.grid && options.grid_reflection > 0.0 && !bounds.is_empty() {
-            let strength = options.grid_reflection.clamp(0.0, 1.0);
-            let up = DVec3::from(options.up.vector()).normalize();
-            let h = grid_plane_height(&bounds, up, options.grid_absolute);
-            // x' = x - 2 (n.x - h) n
-            let lin = DMat3::IDENTITY - DMat3::from_cols(up * (2.0 * up.x), up * (2.0 * up.y), up * (2.0 * up.z));
-            let m = DMat4::from_cols(
-                lin.x_axis.extend(0.0),
-                lin.y_axis.extend(0.0),
-                lin.z_axis.extend(0.0),
-                (up * (2.0 * h)).extend(1.0),
-            );
-            let mut o = options.clone();
-            o.grid = false;
-            o.axes = false;
-            o.axes_grid = false;
-            o.scalar_bar = false;
-            o.shadows = false;
-            o.hdri_skybox = false;
-            o.background[3] = 0.0;
-            self.mirror = Some(m);
-            let refl = self.render_once(scene, camera, &o);
-            self.mirror = None;
-            let refl = refl?;
-            let cover = self.render_once(scene, camera, &o)?;
+        if let Some((refl, cover, strength)) = self.reflection_images(scene, camera, options)? {
             for ((px, r), c) in out
                 .image
                 .rgba8
                 .chunks_exact_mut(4)
-                .zip(refl.image.rgba8.chunks_exact(4))
-                .zip(cover.image.rgba8.chunks_exact(4))
+                .zip(refl.rgba8.chunks_exact(4))
+                .zip(cover.rgba8.chunks_exact(4))
             {
                 let w = strength * (1.0 - f32::from(c[3]) / 255.0);
                 let ra = f32::from(r[3]) / 255.0;
@@ -2417,7 +2475,7 @@ impl RenderBackend for WgpuRenderer {
                 px[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
             }
             out.meta.approximations.push(
-                "grid reflection: model re-rendered mirrored about the grid plane and blended under the frame (offscreen only; mirrored surfaces are drawn double sided)".into(),
+                "grid reflection: model re-rendered mirrored about the grid plane and blended under the frame (mirrored surfaces are drawn double sided)".into(),
             );
         }
         Ok(out)

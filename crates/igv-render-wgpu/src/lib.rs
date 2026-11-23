@@ -8,6 +8,7 @@
 //!
 //! Every approximation that affects an image is reported in [`igv_scene::FrameMeta::approximations`].
 
+pub mod axes_grid;
 mod colormap;
 mod env;
 mod final_shader;

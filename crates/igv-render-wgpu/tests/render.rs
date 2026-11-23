@@ -1592,3 +1592,91 @@ fn missing_override_image_is_ignored_with_a_note() {
         assert!(out.meta.approximations.iter().any(|a| a.contains("could not be loaded")));
     });
 }
+
+/// Render through the window path (`render_to_view`) into an Rgba8Unorm texture and read it back.
+fn window_frame(
+    r: &mut igv_render_wgpu::WgpuRenderer,
+    scene: &Scene,
+    cam: &Camera,
+    o: &igv_scene::RenderOptions,
+) -> Vec<u8> {
+    let (w, h) = (o.width, o.height);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let dev = r.device().clone();
+    let q = r.queue().clone();
+    let tex = dev.create_texture(&wgpu::TextureDescriptor {
+        label: Some("window stand-in"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    r.render_to_view(scene, cam, o, &view, format, w, h).expect("render_to_view");
+    let bpr = (w * 4).next_multiple_of(256);
+    let buf = dev.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(bpr * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = dev.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    q.submit([enc.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |res| tx.send(res).unwrap());
+    dev.poll(wgpu::Maintain::Wait);
+    rx.recv().unwrap().unwrap();
+    let data = buf.slice(..).get_mapped_range();
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h as usize {
+        out.extend_from_slice(&data[y * bpr as usize..y * bpr as usize + (w * 4) as usize]);
+    }
+    out
+}
+
+#[test]
+fn window_path_draws_grid_reflection() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = Camera { eye: [2.0, 3.5, 4.0], target: [0.0; 3], ..Default::default() };
+        let mut o = opts(320, 240);
+        o.anti_aliasing = AntiAliasing::None;
+        o.grid = true;
+        let plain = window_frame(r, &scene, &cam, &o);
+        let mut refl = o.clone();
+        refl.grid_reflection = 0.6;
+        let with = window_frame(r, &scene, &cam, &refl);
+        let differing = plain.chunks_exact(4).zip(with.chunks_exact(4)).filter(|(a, b)| a != b).count();
+        assert!(differing > 300, "window reflection had no effect ({differing} pixels)");
+        // The sphere centre is not covered by its own reflection.
+        let mid = (120 * 320 + 160) * 4;
+        assert_eq!(plain[mid..mid + 4], with[mid..mid + 4]);
+        // It matches the offscreen reflection render closely.
+        let off = render(r, &scene, &cam, &refl);
+        let far = with
+            .chunks_exact(4)
+            .zip(off.image.rgba8.chunks_exact(4))
+            .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 10))
+            .count();
+        assert!(far < 320 * 240 / 50, "window and offscreen reflections disagree on {far} pixels");
+        // Strength 0 is exactly the plain window frame.
+        let zero = window_frame(r, &scene, &cam, &o);
+        assert_eq!(plain, zero);
+    });
+}

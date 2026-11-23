@@ -4,8 +4,10 @@
 //! CLI, the agent server (MCP / JSON-RPC), key bindings and the window all go through [`Session::execute`], so
 //! anything a person can do, an agent can do, and the other way round.
 
+pub mod filegroups;
 mod optmap;
 mod pick;
+pub mod reference;
 mod script;
 pub mod template;
 pub mod verbose;
@@ -22,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use filegroups::{FileGroups, GroupOptions, MultiFileMode};
 pub use optmap::option_names;
 pub use pick::{PickHit, pick};
 pub use script::{SCRIPT_COMMANDS, expand_alias_line, tokenize, valid_alias_name};
@@ -81,7 +84,36 @@ pub fn specs() -> Vec<CommandSpec> {
             summary: "Reload every open file (F3D --watch behaviour).",
             params: obj(json!({}), &[]),
         },
-        CommandSpec { name: "clear", summary: "Remove everything from the scene.", params: obj(json!({}), &[]) },
+        CommandSpec {
+            name: "clear",
+            summary: "Remove everything from the scene and all file groups.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "load_file_group",
+            summary: "Load the file group with this index (0-based) and reset the camera. Groups are built from the files given with open, the CLI and dropped files (multi-file-mode).",
+            params: obj(json!({"index": {"type": "integer", "minimum": 0}}), &["index"]),
+        },
+        CommandSpec {
+            name: "load_next_file_group",
+            summary: "Load the next file group (wraps around). With keep_camera the camera is kept, otherwise reset.",
+            params: obj(json!({"keep_camera": {"type": "boolean", "default": false}}), &[]),
+        },
+        CommandSpec {
+            name: "load_previous_file_group",
+            summary: "Load the previous file group (wraps around). With keep_camera the camera is kept, otherwise reset.",
+            params: obj(json!({"keep_camera": {"type": "boolean", "default": false}}), &[]),
+        },
+        CommandSpec {
+            name: "remove_current_file_group",
+            summary: "Remove the current file group and load the next one, if any.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "add_current_directories",
+            summary: "Add every file in the directories of the loaded files to the file groups, then reload the current group and reset the camera.",
+            params: obj(json!({}), &[]),
+        },
         CommandSpec {
             name: "stats",
             summary: "Counts, bounds and units of the current scene, plus `metadata` (string map: format, import_cad_loss, cad_support_level, brep_skipped_faces...) and `provenance` (list of import notes); values capped at 2000 chars. `open` returns the same fields.",
@@ -324,6 +356,9 @@ pub struct Session {
     pub camera: Camera,
     pub options: RenderOptions,
     pub files: Vec<PathBuf>,
+    /// File groups (`--multi-file-mode`): the loaded files are the current group.
+    pub groups: FileGroups,
+    pub group_opts: GroupOptions,
     pub last_frame: Option<RenderOutput>,
     loader: Arc<dyn Loader>,
     backends: BTreeMap<String, Box<dyn RenderBackend>>,
@@ -345,6 +380,8 @@ impl Session {
             camera: Camera::default(),
             options: RenderOptions::default(),
             files: Vec::new(),
+            groups: FileGroups::default(),
+            group_opts: GroupOptions::default(),
             last_frame: None,
             loader,
             backends: BTreeMap::new(),
@@ -414,6 +451,26 @@ impl Session {
             return Err(CommandError::params("params must be a JSON object"));
         }
         let result = self.dispatch(name, &params);
+        // Group navigation depends on state a replay does not have, so it is recorded as the `open` commands that
+        // rebuild the scene it produced.
+        if result.is_ok()
+            && matches!(
+                name,
+                "load_file_group"
+                    | "load_next_file_group"
+                    | "load_previous_file_group"
+                    | "remove_current_file_group"
+                    | "add_current_directories"
+            )
+        {
+            if self.files.is_empty() {
+                self.history.push(json!({"name": "clear", "params": {}}));
+            }
+            for (i, f) in self.files.iter().enumerate() {
+                self.history.push(json!({"name": "open", "params": {"path": f, "append": i > 0}}));
+            }
+            return result;
+        }
         if result.is_ok()
             && !matches!(
                 name,
@@ -461,7 +518,47 @@ impl Session {
             "clear" => {
                 self.scene = Scene::new("empty");
                 self.files.clear();
+                self.groups.clear();
                 Ok(json!({"cleared": true}))
+            }
+            "load_file_group" => {
+                let i = p
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| CommandError::params("index is required and must be a non-negative integer"))?;
+                if i as usize >= self.groups.len() {
+                    return Err(CommandError::new(
+                        "not_found",
+                        format!("file group {i} does not exist ({} groups)", self.groups.len()),
+                    ));
+                }
+                self.load_file_group(Some(i as usize), false)
+            }
+            "load_next_file_group" | "load_previous_file_group" => {
+                let keep = p.get("keep_camera").and_then(Value::as_bool).unwrap_or(false);
+                let delta = if name == "load_next_file_group" { 1 } else { -1 };
+                let target = self.groups.relative(delta);
+                self.load_file_group(target, keep)
+            }
+            "remove_current_file_group" => {
+                self.groups.remove_current();
+                let target = self.groups.current();
+                self.load_file_group(target, false)
+            }
+            "add_current_directories" => {
+                if self.files.is_empty() {
+                    return Ok(json!({"added_directories": 0, "groups": self.groups.len()}));
+                }
+                let mut added = 0usize;
+                for dir in filegroups::parent_dirs(&self.files) {
+                    if let Ok(Some(_)) = self.groups.add_path(&dir, &self.group_opts) {
+                        added += 1;
+                    }
+                }
+                let target = self.groups.current();
+                let mut r = self.load_file_group(target, false)?;
+                r["added_directories"] = json!(added);
+                Ok(r)
             }
             "stats" => Ok(self.scene.stats()),
             "list_scene" => {
@@ -955,12 +1052,90 @@ impl Session {
             self.files.clear();
         }
         self.files.push(path.to_path_buf());
+        self.register_open(path, append);
         if !append {
             self.reset_camera();
         }
         let mut stats = self.scene.stats();
         stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
         Ok(stats)
+    }
+
+    /// Keep the file groups in step with `open`: a plain open is a group of its own, an append joins the current one.
+    fn register_open(&mut self, path: &Path, append: bool) {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        if !append {
+            self.groups.clear();
+        }
+        match self.groups.current() {
+            Some(c) if append => self.groups.add_to_group(c, &abs),
+            _ => {
+                let i = self.groups.add_file(&abs, &GroupOptions::default());
+                self.groups.set_current(Some(i));
+            }
+        }
+    }
+
+    /// Add a file or directory to the file groups (see `--multi-file-mode`) without loading it. Returns the index
+    /// of the last group touched, `None` for an empty directory.
+    pub fn add_path(&mut self, path: &Path) -> Result<Option<usize>, CommandError> {
+        self.groups
+            .add_path(path, &self.group_opts)
+            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", path.display())))
+    }
+
+    /// Load file group `index` (`None`: nothing left, so the scene is emptied), keeping or resetting the camera. A
+    /// group that fails to load is an error, or with `--remove-empty-file-groups` is dropped and the next group
+    /// is tried.
+    pub fn load_file_group(&mut self, index: Option<usize>, keep_camera: bool) -> Result<Value, CommandError> {
+        self.groups.set_current(index);
+        loop {
+            let Some(cur) = self.groups.current() else {
+                self.scene = Scene::new("empty");
+                self.files.clear();
+                return Ok(json!({"cleared": true, "groups": self.groups.len()}));
+            };
+            let paths = self.groups.paths(cur).map(<[PathBuf]>::to_vec).unwrap_or_default();
+            let t = Instant::now();
+            let mut scene: Option<Scene> = None;
+            let mut failure = None;
+            for f in &paths {
+                match self.loader.load(f) {
+                    Ok(s) => match scene.as_mut() {
+                        Some(acc) => acc.merge(s),
+                        None => scene = Some(s),
+                    },
+                    Err(e) => {
+                        failure = Some(CommandError::new(e.code(), format!("{}: {e}", f.display())));
+                        break;
+                    }
+                }
+            }
+            match (failure, scene) {
+                (None, Some(scene)) => {
+                    let cam = self.camera;
+                    self.scene = scene;
+                    self.files = paths;
+                    if keep_camera {
+                        self.camera = cam;
+                    } else {
+                        self.reset_camera();
+                    }
+                    let mut stats = self.scene.stats();
+                    stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
+                    stats["file_group"] = json!({"index": cur, "count": self.groups.len()});
+                    return Ok(stats);
+                }
+                (failure, _) => {
+                    if self.group_opts.remove_empty {
+                        log::warn!("file group {} is empty, removing it", cur + 1);
+                        self.groups.remove_current();
+                        continue;
+                    }
+                    return Err(failure.unwrap_or_else(|| CommandError::new("not_found", "the file group is empty")));
+                }
+            }
+        }
     }
 
     /// Content hash of the current scene, cached per revision.
@@ -1185,7 +1360,7 @@ mod tests {
     struct CubeLoader;
     impl Loader for CubeLoader {
         fn load(&self, path: &Path) -> Result<Scene, LoadError> {
-            if path.to_str() == Some("missing") {
+            if path.to_str() == Some("missing") || path.file_name().is_some_and(|n| n == "bad.stl") {
                 return Err(LoadError::NotFound("missing".into()));
             }
             let mut s = Scene::new("tri");
@@ -1241,6 +1416,138 @@ mod tests {
         let hit = s.execute("pick", json!({"u": 0.5, "v": 0.5})).unwrap();
         assert_eq!(hit["hit"], true);
         assert!((hit["distance"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+    }
+
+    fn group_session(mode: &str, remove_empty: bool) -> Session {
+        let mut s = session();
+        s.group_opts = GroupOptions::from_strings(Some(mode), None, false, remove_empty).0;
+        s
+    }
+
+    fn names(s: &Session) -> Vec<String> {
+        s.files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn file_groups_step_wrap_and_keep_camera() {
+        let mut s = group_session("single", false);
+        for f in ["a.stl", "b.stl", "c.stl"] {
+            s.add_path(Path::new(f)).unwrap();
+        }
+        let r = s.execute("load_file_group", json!({"index": 0})).unwrap();
+        assert_eq!(r["file_group"], json!({"index": 0, "count": 3}));
+        assert_eq!(names(&s), ["a.stl"]);
+        s.execute("load_next_file_group", json!({})).unwrap();
+        assert_eq!(names(&s), ["b.stl"]);
+        s.execute("load_previous_file_group", json!({})).unwrap();
+        s.execute("load_previous_file_group", json!({})).unwrap();
+        assert_eq!(names(&s), ["c.stl"], "previous wraps to the last group");
+        // Next resets the camera, keep_camera does not.
+        s.execute("set_camera", json!({"eye": [0, 0, 9], "target": [0, 0, 0], "up": [0, 1, 0]})).unwrap();
+        s.execute("load_next_file_group", json!({"keep_camera": true})).unwrap();
+        assert_eq!(s.camera.eye[2], 9.0);
+        s.execute("load_next_file_group", json!({})).unwrap();
+        assert_ne!(s.camera.eye[2], 9.0);
+        let e = s.execute("load_file_group", json!({"index": 7})).unwrap_err();
+        assert_eq!(e.code, "not_found");
+    }
+
+    #[test]
+    fn all_mode_loads_one_group_with_every_file() {
+        let mut s = group_session("all", false);
+        for f in ["a.stl", "b.stl"] {
+            s.add_path(Path::new(f)).unwrap();
+        }
+        let r = s.execute("load_next_file_group", json!({})).unwrap();
+        assert_eq!(r["triangles"], 2);
+        assert_eq!(names(&s), ["a.stl", "b.stl"]);
+    }
+
+    #[test]
+    fn remove_current_group_and_remove_empty_groups() {
+        let mut s = group_session("single", false);
+        for f in ["a.stl", "b.stl", "c.stl"] {
+            s.add_path(Path::new(f)).unwrap();
+        }
+        s.execute("load_file_group", json!({"index": 1})).unwrap();
+        s.execute("remove_current_file_group", json!({})).unwrap();
+        assert_eq!((s.groups.len(), names(&s)), (2, vec!["c.stl".to_string()]));
+        s.execute("remove_current_file_group", json!({})).unwrap();
+        s.execute("remove_current_file_group", json!({})).unwrap();
+        assert!(s.files.is_empty() && s.groups.is_empty(), "removing the last group empties the scene");
+
+        // A bad group is an error by default, and is skipped and removed with remove_empty.
+        let mut s = group_session("single", false);
+        for f in ["bad.stl", "ok.stl"] {
+            s.add_path(Path::new(f)).unwrap();
+        }
+        assert_eq!(s.execute("load_file_group", json!({"index": 0})).unwrap_err().code, "not_found");
+        let mut s = group_session("single", true);
+        for f in ["bad.stl", "ok.stl"] {
+            s.add_path(Path::new(f)).unwrap();
+        }
+        s.execute("load_file_group", json!({"index": 0})).unwrap();
+        assert_eq!((s.groups.len(), names(&s)), (1, vec!["ok.stl".to_string()]));
+        // Only bad groups: everything is removed and the scene is empty rather than an error.
+        let mut s = group_session("single", true);
+        s.add_path(Path::new("bad.stl")).unwrap();
+        let r = s.execute("load_file_group", json!({"index": 0})).unwrap();
+        assert_eq!(r["cleared"], true);
+    }
+
+    #[test]
+    fn add_current_directories_adds_siblings_and_clear_drops_groups() {
+        let d = std::env::temp_dir().join(format!("igv-fg-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["a.stl", "b.stl", "c.stl"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let mut s = group_session("single", false);
+        s.execute("open", json!({"path": d.join("b.stl").to_string_lossy()})).unwrap();
+        assert_eq!(s.groups.len(), 1);
+        let r = s.execute("add_current_directories", json!({})).unwrap();
+        assert_eq!(r["added_directories"], 1);
+        assert_eq!(s.groups.len(), 3, "the open file is not added twice");
+        assert_eq!(names(&s), ["b.stl"]);
+        s.execute("load_next_file_group", json!({})).unwrap();
+        assert_eq!(names(&s), ["a.stl"], "added files follow the opened one");
+        s.execute("clear", json!({})).unwrap();
+        assert!(s.groups.is_empty());
+        assert_eq!(s.execute("add_current_directories", json!({})).unwrap()["added_directories"], 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn group_commands_are_recorded_as_opens() {
+        let mut s = group_session("all", false);
+        for f in ["a.stl", "b.stl"] {
+            s.add_path(Path::new(f)).unwrap();
+        }
+        s.execute("load_file_group", json!({"index": 0})).unwrap();
+        let h = s.execute("history", json!({})).unwrap();
+        let cmds = h["commands"].as_array().unwrap();
+        assert_eq!(cmds.len(), 2);
+        assert!(cmds.iter().all(|c| c["name"] == "open"));
+        assert_eq!((cmds[0]["params"]["append"].clone(), cmds[1]["params"]["append"].clone()), (json!(false), json!(true)));
+        let mut fresh = session();
+        fresh.execute("replay", json!({"commands": cmds})).unwrap();
+        assert_eq!(fresh.scene.stats()["triangles"], 2);
+    }
+
+    #[test]
+    fn file_group_script_commands() {
+        let mut s = group_session("single", false);
+        for f in ["a.stl", "b.stl"] {
+            s.add_path(Path::new(f)).unwrap();
+        }
+        s.run_script("load_next_file_group\nload_next_file_group true\nload_previous_file_group false\n").unwrap();
+        assert_eq!(names(&s), ["a.stl"]);
+        s.run_script("remove_current_file_group\n").unwrap();
+        assert_eq!((s.groups.len(), names(&s)), (1, vec!["b.stl".to_string()]));
+        assert!(s.run_script("load_next_file_group maybe\n").is_err());
+        s.run_script("remove_file_groups\n").unwrap();
+        assert!(s.groups.is_empty());
     }
 
     #[test]
