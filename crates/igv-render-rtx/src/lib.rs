@@ -166,6 +166,7 @@ pub struct RtxRenderer {
 
 impl Drop for RtxRenderer {
     fn drop(&mut self) {
+        let _g = self.dev.exclusive.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let _ = self.dev.device.device_wait_idle();
         }
@@ -191,6 +192,8 @@ impl RtxRenderer {
 
     fn new_inner() -> Result<Self, RenderError> {
         let dev = DevShared::shared()?;
+        let lock_dev = dev.clone();
+        let _g = lock_dev.exclusive.lock().unwrap_or_else(|e| e.into_inner());
         let pipes = Pipelines::new(&dev)?;
         let dummy_env = EnvMap::dummy(&dev)?;
         let dfg_lut =
@@ -371,6 +374,8 @@ impl RenderBackend for RtxRenderer {
     }
 
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {
+        let dev = self.dev.clone();
+        let _g = dev.exclusive.lock().unwrap_or_else(|e| e.into_inner());
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.render_inner(scene, camera, options))) {
             Ok(r) => r,
             Err(p) => Err(RenderError::Gpu(format!("internal panic in RTX renderer: {}", panic_text(p)))),

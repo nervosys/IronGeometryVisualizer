@@ -84,6 +84,10 @@ pub struct DevShared {
     pub accel_fn: khr::acceleration_structure::Device,
     pub rt_fn: khr::ray_tracing_pipeline::Device,
     pub cmd_pool: vk::CommandPool,
+    /// The device, queue and command pool are shared by every renderer in the process, and Vulkan requires external
+    /// synchronisation for queue submission, command-pool use and `vkDeviceWaitIdle`. Renderers hold this for the
+    /// whole of construction, each render and drop.
+    pub exclusive: Mutex<()>,
     pub info: DeviceInfo,
     debug: Option<(ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
     // Keep the loader alive for as long as the instance.
@@ -419,6 +423,7 @@ impl DevShared {
             qfam: cand.qfam,
             allocator: Mutex::new(Some(allocator)),
             cmd_pool: pool,
+            exclusive: Mutex::new(()),
             info,
             debug,
             _entry: entry.clone(),
