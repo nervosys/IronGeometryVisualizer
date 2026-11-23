@@ -84,6 +84,10 @@ pub struct DevShared {
     pub accel_fn: khr::acceleration_structure::Device,
     pub rt_fn: khr::ray_tracing_pipeline::Device,
     pub cmd_pool: vk::CommandPool,
+    /// The device, queue and command pool are shared by every renderer in the process, and Vulkan requires external
+    /// synchronisation for queue submission, command-pool use and `vkDeviceWaitIdle`. Renderers hold this for the
+    /// whole of construction, each render and drop.
+    pub exclusive: Mutex<()>,
     pub info: DeviceInfo,
     debug: Option<(ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
     // Keep the loader alive for as long as the instance.
@@ -121,8 +125,23 @@ fn version_str(v: u32) -> String {
     format!("{}.{}.{}", vk::api_version_major(v), vk::api_version_minor(v), vk::api_version_patch(v))
 }
 
+static SHARED: Mutex<Option<Arc<DevShared>>> = Mutex::new(None);
+
 impl DevShared {
-    pub fn create() -> Result<Arc<DevShared>, RenderError> {
+    /// The process-wide instance and device, created on first use and then held for the life of the process.
+    /// Creating and destroying Vulkan instances and devices repeatedly across threads crashed the NVIDIA driver.
+    /// A failed creation is not cached, so a later call retries.
+    pub fn shared() -> Result<Arc<DevShared>, RenderError> {
+        let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = slot.as_ref() {
+            return Ok(d.clone());
+        }
+        let d = Self::create()?;
+        *slot = Some(d.clone());
+        Ok(d)
+    }
+
+    fn create() -> Result<Arc<DevShared>, RenderError> {
         let entry = unsafe { ash::Entry::load() }.map_err(|e| {
             RenderError::Unavailable(format!("Vulkan loader (vulkan-1.dll / libvulkan) could not be loaded: {e}"))
         })?;
@@ -404,6 +423,7 @@ impl DevShared {
             qfam: cand.qfam,
             allocator: Mutex::new(Some(allocator)),
             cmd_pool: pool,
+            exclusive: Mutex::new(()),
             info,
             debug,
             _entry: entry.clone(),

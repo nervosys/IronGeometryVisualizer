@@ -282,8 +282,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         Not an uninitialised buffer (poisoning every buffer with 0xCD changed nothing) and not the adaptive batch size
         (the image is identical for batch sizes 1, 2 and the default). With parallel test threads, 8 of 50 full-suite runs
         failed (5 driver segfaults, 1 image mismatch, 2 others); with one test thread, 0 of 20 did, so `.cargo/config.toml`
-        now sets `RUST_TEST_THREADS=1`. Root cause (Vulkan device create/destroy across threads in one process) is not
-        pinned down; a shared per-process device would be the real fix.
+        was worked around with `RUST_TEST_THREADS=1`. Fixed: `DevShared::shared()` (vkctx.rs) creates the Vulkan instance
+        and device once per process and holds it for the process lifetime; `RtxRenderer::new()` reuses it and each
+        renderer keeps its own pipelines, buffers and acceleration structures. 0 of 50 parallel runs of the rtx test
+        exe failed, so the workaround is removed. Caveat: renderers now share one queue and command pool, so
+        concurrent use of several renderers in one process needs external synchronisation (the tests serialise).
 - [ ] Denoisers: Intel OIDN as an optional feature (check licence and redistribution), then OptiX and DLSS-RR as
       separately shipped options.
 - [ ] Confirm the hybrid ray-query shadows and AO on the raster path, or drop them from scope.
