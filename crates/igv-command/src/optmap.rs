@@ -32,6 +32,16 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("model.color.rgb", "override_color", Conv::Srgb3),
     ("model.material.metallic", "override_metallic", Conv::Plain),
     ("model.material.roughness", "override_roughness", Conv::Plain),
+    ("model.material.texture.base_color", "texture_base_color", Conv::Plain),
+    ("model.material.texture.material", "texture_material", Conv::Plain),
+    ("model.emissive.texture", "texture_emissive", Conv::Plain),
+    ("model.emissive.factor", "emissive_factor", Conv::Plain),
+    ("model.normal.texture", "texture_normal", Conv::Plain),
+    ("model.normal.scale", "normal_scale", Conv::Plain),
+    ("model.matcap.texture", "texture_matcap", Conv::Plain),
+    ("model.material.base_ior", "base_ior", Conv::Plain),
+    ("model.checkerboard", "checkerboard", Conv::Plain),
+    ("render.backface_type", "backface_type", Conv::Plain),
     ("model.scivis.enable", "scalar_coloring", Conv::SciVisBool),
     ("model.scivis.array_name", "scalar_coloring", Conv::Plain),
     ("model.scivis.component", "scalar_component", Conv::ColorComponent),
@@ -178,7 +188,19 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
             }
             Value::String(_) => Ok(json!(value)),
             // Optional options hold null until set: string-typed ones stay strings, the rest are inferred.
-            _ if matches!(key, "hdri_file" | "scalar_coloring" | "final_shader" | "font_file") => Ok(json!(value)),
+            _ if matches!(
+                key,
+                "hdri_file"
+                    | "scalar_coloring"
+                    | "final_shader"
+                    | "font_file"
+                    | "texture_base_color"
+                    | "texture_material"
+                    | "texture_emissive"
+                    | "texture_normal"
+                    | "texture_matcap"
+                    | "backface_type"
+            ) => Ok(json!(value)),
             _ => {
                 if !matches!(value, "0" | "1") {
                     if let Ok(b) = parse_bool(value) {

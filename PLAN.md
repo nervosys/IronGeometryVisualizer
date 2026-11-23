@@ -261,11 +261,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 ### M7: rendering completeness (phases 3 and 4)
 
 - [ ] `KHR_texture_transform` and `--textures-transform`.
-- [ ] Material overrides:
-  - [ ] the `--texture-base-color`, `-material`, `-emissive`, `-normal` and `-matcap` maps;
-  - [ ] `--emissive-factor`, `--normal-scale` and `--base-ior`;
-  - [ ] `--checkerboard`;
-  - [ ] `--backface-type` and `--light-intensity`.
+- [x] Material overrides:
+  - [x] the `--texture-base-color`, `-material`, `-emissive`, `-normal` and `-matcap` maps;
+  - [x] `--emissive-factor`, `--normal-scale` and `--base-ior`;
+  - [x] `--checkerboard`;
+  - [x] `--backface-type` and `--light-intensity`.
 - [ ] Translucency modes (`-p`): depth peeling, sorting and stochastic, alongside the existing weighted blended OIT.
 - [ ] Post effects: TAA, `--blur-background` with `--blur-coc`, `--display-depth` and grid reflection (done offscreen as a mirrored re-render; the window does not draw it yet).
 - [ ] HDRI: rotate it with Shift + right drag, toggle with F and J, and an on-disk cache like F3D's.

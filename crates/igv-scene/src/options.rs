@@ -168,6 +168,31 @@ impl InteractionStyle {
     }
 }
 
+/// F3D `--backface-type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackfaceType {
+    Visible,
+    Hidden,
+}
+
+impl BackfaceType {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "visible" => Some(Self::Visible),
+            "hidden" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Visible => "visible",
+            Self::Hidden => "hidden",
+        }
+    }
+}
+
 /// Everything that affects how a frame looks, apart from the scene and camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -275,6 +300,34 @@ pub struct RenderOptions {
     pub override_roughness: Option<f32>,
     /// F3D `--opacity`.
     pub opacity: Option<f32>,
+    /// F3D `--texture-base-color` (`model.material.texture.base_color`): image file that replaces every material's
+    /// base colour texture (still multiplied by the colour factor).
+    pub texture_base_color: Option<String>,
+    /// F3D `--texture-material` (`model.material.texture.material`): ORM image (R occlusion, G roughness, B
+    /// metallic) that replaces every material's occlusion and metallic-roughness textures.
+    pub texture_material: Option<String>,
+    /// F3D `--texture-emissive` (`model.emissive.texture`): image file that replaces every material's emissive
+    /// texture.
+    pub texture_emissive: Option<String>,
+    /// F3D `--texture-normal` (`model.normal.texture`): tangent-space normal map that replaces every material's.
+    pub texture_normal: Option<String>,
+    /// F3D `--texture-matcap` (`model.matcap.texture`): matcap image. Surfaces are shaded only from it, by view-space
+    /// normal; lights, IBL, shadows and AO are skipped.
+    pub texture_matcap: Option<String>,
+    /// F3D `--emissive-factor` (`model.emissive.factor`): linear RGB that replaces every material's emissive factor
+    /// (it multiplies the emissive texture).
+    pub emissive_factor: Option<[f32; 3]>,
+    /// F3D `--normal-scale` (`model.normal.scale`): normal-map strength that replaces every material's.
+    pub normal_scale: Option<f32>,
+    /// F3D `--base-ior` (`model.material.base_ior`): index of refraction, 1.0 to 2.5, that replaces every material's
+    /// (sets the dielectric specular reflectance).
+    pub base_ior: Option<f32>,
+    /// F3D `--checkerboard` (`model.checkerboard`): replace the base colour with a checkerboard in UV space (8 x 8
+    /// squares per unit square), to inspect UVs.
+    pub checkerboard: bool,
+    /// F3D `--backface-type` (`render.backface_type`): `visible` draws back faces of every material, `hidden` culls
+    /// them. `None` leaves each material's own double-sided setting.
+    pub backface_type: Option<BackfaceType>,
     /// F3D `--scalar-coloring` + `--coloring-array`: colour by the named array (`None` = off). Empty string = first array.
     pub scalar_coloring: Option<String>,
     /// F3D `--coloring-component`: `None` (F3D's -1) = magnitude, `Some(n >= 0)` = that component, `Some(-2)` =
@@ -365,6 +418,16 @@ impl Default for RenderOptions {
             override_metallic: None,
             override_roughness: None,
             opacity: None,
+            texture_base_color: None,
+            texture_material: None,
+            texture_emissive: None,
+            texture_normal: None,
+            texture_matcap: None,
+            emissive_factor: None,
+            normal_scale: None,
+            base_ior: None,
+            checkerboard: false,
+            backface_type: None,
             scalar_coloring: None,
             scalar_component: None,
             coloring_by_cells: false,

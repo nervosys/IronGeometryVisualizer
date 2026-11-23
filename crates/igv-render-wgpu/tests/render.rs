@@ -1361,6 +1361,238 @@ fn apply_final_shader_inverts_an_external_image() {
     });
 }
 
+// ---- material overrides (--texture-*, --emissive-factor, --normal-scale, --base-ior, --checkerboard,
+// --backface-type) ----
+
+/// Write a 4x4 PNG whose pixel colour is `f(x, y)` and return its path.
+fn override_png(name: &str, f: impl Fn(u32, u32) -> [u8; 4]) -> String {
+    let dir = std::path::PathBuf::from(out_dir()).join("overrides");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.png"));
+    let mut buf = Vec::new();
+    for y in 0..4 {
+        for x in 0..4 {
+            buf.extend_from_slice(&f(x, y));
+        }
+    }
+    image::save_buffer(&path, &buf, 4, 4, image::ColorType::Rgba8).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn solid_png(name: &str, c: [u8; 3]) -> String {
+    override_png(name, |_, _| [c[0], c[1], c[2], 255])
+}
+
+/// Options for override tests: no AA, no tone mapping, so pixel values are predictable.
+fn override_opts() -> igv_scene::RenderOptions {
+    let mut o = opts(128, 128);
+    o.anti_aliasing = AntiAliasing::None;
+    o.tone_mapping = ToneMapping::None;
+    o
+}
+
+fn mean_rgb(img: &igv_scene::Image) -> [f32; 3] {
+    let n = (img.rgba8.len() / 4) as f32;
+    let mut s = [0.0f32; 3];
+    for p in img.rgba8.chunks_exact(4) {
+        for c in 0..3 {
+            s[c] += f32::from(p[c]);
+        }
+    }
+    [s[0] / n, s[1] / n, s[2] / n]
+}
+
+/// A unit sphere with the cap facing the camera (+Z) cut away: through the hole one sees its far inside surface.
+fn open_sphere() -> MeshData {
+    let mut m = uv_sphere(1.0, 32, 64, [0.0; 3]);
+    let keep: Vec<u32> = m
+        .indices
+        .chunks_exact(3)
+        .filter(|t| t.iter().map(|&i| m.positions[i as usize][2]).sum::<f32>() / 3.0 < 0.3)
+        .flatten()
+        .copied()
+        .collect();
+    m.indices = keep;
+    m
+}
+
+#[test]
+fn checkerboard_replaces_base_colour_with_alternating_squares() {
+    with_renderer(|r| {
+        let scene = split_texture_quad(None);
+        let cam = camera_at([0.0; 3], 3.0);
+        let mut o = override_opts();
+        let base = render(r, &scene, &cam, &o);
+        // Off is the default and changes nothing.
+        o.checkerboard = false;
+        assert_eq!(base.image.hash(), render(r, &scene, &cam, &o).image.hash());
+        o.checkerboard = true;
+        let chk = render(r, &scene, &cam, &o);
+        save_png("override_checkerboard", &chk.image);
+        assert!(diff_pixels(&base.image, &chk.image) > 2000);
+        // Scan the middle row: the luma flips between bright and dark squares (8 squares per unit of UV).
+        let mut flips = 0;
+        let mut prev: Option<bool> = None;
+        for x in 0..128 {
+            let p = pixel(&chk.image, x, 64);
+            if p[..3] == [0, 0, 0] {
+                continue; // background around the quad
+            }
+            let bright = p[0] > 128;
+            if prev.is_some_and(|b| b != bright) {
+                flips += 1;
+            }
+            prev = Some(bright);
+        }
+        assert!(flips >= 6, "expected alternating squares, got {flips} flips");
+        // The squares are neutral grey: no red / green texture is left.
+        let p = pixel(&chk.image, 64, 64);
+        assert!(p[0].abs_diff(p[1]) < 4 && p[1].abs_diff(p[2]) < 4, "{p:?}");
+    });
+}
+
+#[test]
+fn backface_type_hidden_removes_the_inside_of_an_open_mesh() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut scene = Scene::new("open");
+        scene.add_mesh(open_sphere(), None); // the default material is double-sided
+        let mut o = override_opts();
+        let base = render(r, &scene, &cam, &o);
+        assert!(pixel(&base.image, 64, 64)[..3] != [0, 0, 0], "inside is visible by default");
+        // `visible` equals the material's own double-sided setting here.
+        o.backface_type = Some(igv_scene::BackfaceType::Visible);
+        assert_eq!(base.image.hash(), render(r, &scene, &cam, &o).image.hash());
+        o.backface_type = Some(igv_scene::BackfaceType::Hidden);
+        let hidden = render(r, &scene, &cam, &o);
+        save_png("override_backface_hidden", &hidden.image);
+        assert_eq!(pixel(&hidden.image, 64, 64)[..3], [0, 0, 0], "the inside is culled");
+        assert!(coverage(&hidden.image, BG) < coverage(&base.image, BG));
+        assert!(diff_pixels(&base.image, &hidden.image) > 500);
+
+        // `visible` forces back faces on for single-sided materials; the default respects the material.
+        let mut single = Scene::new("single");
+        single.materials.push(PbrMaterial { double_sided: false, ..Default::default() });
+        single.add_mesh(open_sphere(), Some(0));
+        let mut o = override_opts();
+        let culled = render(r, &single, &cam, &o);
+        assert_eq!(pixel(&culled.image, 64, 64)[..3], [0, 0, 0], "single-sided inside is culled by default");
+        o.backface_type = Some(igv_scene::BackfaceType::Visible);
+        let shown = render(r, &single, &cam, &o);
+        assert!(pixel(&shown.image, 64, 64)[..3] != [0, 0, 0], "visible forces the inside to draw");
+    });
+}
+
+#[test]
+fn texture_overrides_change_the_image() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let o = override_opts();
+        let base = render(r, &scene, &cam, &o);
+        let b = mean_rgb(&base.image);
+
+        // Base colour: a red image tints the white sphere red.
+        let mut oo = o.clone();
+        oo.texture_base_color = Some(solid_png("base_red", [255, 0, 0]));
+        let red = render(r, &scene, &cam, &oo);
+        let c = pixel(&red.image, 64, 64);
+        assert!(c[0] > c[1] + 60 && c[1].abs_diff(c[2]) < 6, "{c:?}");
+        let again = render(r, &scene, &cam, &oo);
+        assert_eq!(red.image.hash(), again.image.hash(), "the cached upload renders identically");
+
+        // ORM: zero occlusion in R darkens the ambient light.
+        let mut oo = o.clone();
+        oo.texture_material = Some(solid_png("orm_dark", [0, 77, 0]));
+        let orm = render(r, &scene, &cam, &oo);
+        assert!(mean_luma(&orm.image) < mean_luma(&base.image) * 0.95, "occlusion darkens");
+        assert!(diff_pixels(&base.image, &orm.image) > 1000);
+
+        // Emissive: a green image adds green only.
+        let mut oo = o.clone();
+        oo.texture_emissive = Some(solid_png("emis_green", [0, 255, 0]));
+        let emis = render(r, &scene, &cam, &oo);
+        let m = mean_rgb(&emis.image);
+        assert!(m[1] > b[1] + 30.0 && (m[0] - b[0]).abs() < 1.0, "{b:?} -> {m:?}");
+        // The emissive factor multiplies the texture: a black factor cancels it.
+        oo.emissive_factor = Some([0.0, 0.0, 0.0]);
+        assert_eq!(base.image.hash(), render(r, &scene, &cam, &oo).image.hash());
+        // Alone, the factor replaces the material's (absent) emission.
+        let mut oo = o.clone();
+        oo.emissive_factor = Some([0.5, 0.0, 0.0]);
+        let m = mean_rgb(&render(r, &scene, &cam, &oo).image);
+        assert!(m[0] > b[0] + 20.0 && (m[1] - b[1]).abs() < 1.0, "{b:?} -> {m:?}");
+
+        // Normal map: a tilted normal changes the shading; `normal_scale` 0 removes the effect again.
+        let mut oo = o.clone();
+        oo.texture_normal = Some(solid_png("normal_tilt", [230, 128, 200]));
+        let nrm = render(r, &scene, &cam, &oo);
+        assert!(diff_pixels(&base.image, &nrm.image) > 1000, "normal map has no effect");
+        oo.normal_scale = Some(0.0);
+        let flat = render(r, &scene, &cam, &oo);
+        let left = diff_pixels(&base.image, &flat.image);
+        assert!(left < 200, "scale 0 leaves {left} px different");
+    });
+}
+
+#[test]
+fn base_ior_changes_dielectric_specular() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = override_opts();
+        let base = render(r, &scene, &cam, &o);
+        // 1.5 is the material default: an explicit value renders identically.
+        o.base_ior = Some(1.5);
+        assert_eq!(base.image.hash(), render(r, &scene, &cam, &o).image.hash());
+        o.base_ior = Some(1.0);
+        let low = render(r, &scene, &cam, &o);
+        o.base_ior = Some(2.5);
+        let high = render(r, &scene, &cam, &o);
+        let (l, h) = (mean_luma(&low.image), mean_luma(&high.image));
+        eprintln!("ior 1.0 -> {l:.2}, 2.5 -> {h:.2}");
+        assert!(h > l, "{l} < {h} expected");
+        assert!(diff_pixels(&low.image, &high.image) > 500);
+    });
+}
+
+#[test]
+fn matcap_shades_by_view_normal_and_ignores_lights() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = override_opts();
+        let base = render(r, &scene, &cam, &o);
+        // Left half blue, right half red.
+        o.texture_matcap =
+            Some(override_png("matcap_split", |x, _| if x < 2 { [0, 0, 255, 255] } else { [255, 0, 0, 255] }));
+        let m = render(r, &scene, &cam, &o);
+        save_png("override_matcap", &m.image);
+        let (l, rt) = (pixel(&m.image, 40, 64), pixel(&m.image, 88, 64));
+        assert!(l[2] > 100 && l[0] < 20, "left is blue {l:?}");
+        assert!(rt[0] > 100 && rt[2] < 20, "right is red {rt:?}");
+        assert!(diff_pixels(&base.image, &m.image) > 2000);
+        // No lighting at all: the light intensity does not matter.
+        o.light_intensity = 0.0;
+        let dark = render(r, &scene, &cam, &o);
+        assert_eq!(m.image.hash(), dark.image.hash());
+    });
+}
+
+#[test]
+fn missing_override_image_is_ignored_with_a_note() {
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = override_opts();
+        let base = render(r, &scene, &cam, &o);
+        o.texture_base_color = Some("definitely/not/here.png".into());
+        let out = render(r, &scene, &cam, &o);
+        assert_eq!(base.image.hash(), out.image.hash());
+        assert!(out.meta.approximations.iter().any(|a| a.contains("could not be loaded")));
+    });
+}
+
 /// Render through the window path (`render_to_view`) into an Rgba8Unorm texture and read it back.
 fn window_frame(
     r: &mut igv_render_wgpu::WgpuRenderer,

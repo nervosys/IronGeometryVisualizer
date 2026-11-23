@@ -107,6 +107,16 @@ pub const FLAG_OPACITY: u32 = 128;
 pub const FLAG_SCALAR_DIRECT: u32 = 256;
 /// Mirrored (grid reflection) pass: triangle winding is inverted.
 pub const FLAG_MIRROR: u32 = 512;
+/// Override textures (`--texture-*`), `--emissive-factor`, `--normal-scale`, `--base-ior`, `--checkerboard`.
+pub const FLAG_OV_BASE_TEX: u32 = 1024;
+pub const FLAG_OV_MR_TEX: u32 = 2048;
+pub const FLAG_OV_EMIS_TEX: u32 = 4096;
+pub const FLAG_OV_NORMAL_TEX: u32 = 8192;
+pub const FLAG_CHECKER: u32 = 16384;
+pub const FLAG_MATCAP: u32 = 32768;
+pub const FLAG_OV_EMIS_FACTOR: u32 = 65536;
+pub const FLAG_OV_NORMAL_SCALE: u32 = 131072;
+pub const FLAG_OV_IOR: u32 = 262144;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -135,6 +145,10 @@ pub struct FrameUniform {
     pub misc3: [f32; 4],
     /// scalar bar rect (px): x, y, w, h ; unused otherwise
     pub misc4: [f32; 4],
+    /// emissive factor rgb override, normal scale override
+    pub ov0: [f32; 4],
+    /// base ior override, unused
+    pub ov1: [f32; 4],
 }
 
 #[repr(C)]

@@ -15,7 +15,8 @@ pub mod scene;
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
 pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
 pub use options::{
-    AntiAliasing, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis, step_light_intensity,
+    AntiAliasing, BackfaceType, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
+    step_light_intensity,
 };
 pub use scene::{
     Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,

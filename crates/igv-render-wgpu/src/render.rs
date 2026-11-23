@@ -11,7 +11,7 @@ use crate::scene_gpu::*;
 use crate::splats::{self, SplatRenderer};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use igv_scene::{
-    AntiAliasing, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind, PointSprites, RenderBackend,
+    AntiAliasing, BackfaceType, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind, PointSprites, RenderBackend,
     RenderError, RenderOptions, RenderOutput, Scene, ToneMapping,
 };
 use std::collections::HashMap;
@@ -134,6 +134,8 @@ pub struct WgpuRenderer {
     cmap_errors: HashMap<String, String>,
     /// Key in `cmaps` of the map used by the current frame.
     cmap_key: String,
+    /// Images of the `--texture-*` overrides, by `path|srgb` (`None`: failed to load).
+    override_tex: HashMap<String, Option<(wgpu::Texture, wgpu::TextureView)>>,
     scalar_cache: Option<(u64, Option<(f32, f32)>)>,
     targets: Option<Targets>,
     shadow: Option<Tex>,
@@ -306,6 +308,7 @@ impl WgpuRenderer {
             cmaps: HashMap::new(),
             cmap_errors: HashMap::new(),
             cmap_key: String::new(),
+            override_tex: HashMap::new(),
             scalar_cache: None,
             targets: None,
             shadow: None,
@@ -603,6 +606,62 @@ impl WgpuRenderer {
             eprintln!("igv timing: gpu upload (host side) {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
         }
         Ok(())
+    }
+
+    /// Load the `--texture-*` override images that are not cached yet. Unreadable files are logged, noted in
+    /// `approx` and replaced by the neutral default (as if the option were not given).
+    fn ensure_override_textures(&mut self, options: &RenderOptions, approx: &mut Vec<String>) {
+        let wanted = [
+            (&options.texture_base_color, true),
+            (&options.texture_material, false),
+            (&options.texture_emissive, true),
+            (&options.texture_normal, false),
+            (&options.texture_matcap, true),
+        ];
+        for (path, srgb) in wanted {
+            let Some(path) = path.as_deref().filter(|p| !p.trim().is_empty()) else { continue };
+            let key = format!("{path}|{srgb}");
+            if !self.override_tex.contains_key(&key) {
+                let loaded = image::open(path).map_err(|e| e.to_string()).and_then(|img| {
+                    let img = img.into_rgba8();
+                    let t = igv_scene::Texture {
+                        name: path.to_string(),
+                        width: img.width(),
+                        height: img.height(),
+                        srgb,
+                        rgba8: img.into_raw(),
+                    };
+                    let mut ctx = UploadCtx {
+                        device: &self.device,
+                        queue: &self.queue,
+                        layouts: &self.layouts,
+                        defaults: &self.defaults,
+                        mipgen: &mut self.mipgen,
+                        max_buffer: self.max_buffer,
+                        max_storage_binding: self.max_storage_binding,
+                        max_texture: self.max_texture_dim,
+                    };
+                    upload_texture(&mut ctx, &t).ok_or_else(|| "unusable image".to_string())
+                });
+                if let Err(e) = &loaded {
+                    log::warn!("texture override '{path}': {e}");
+                }
+                self.override_tex.insert(key.clone(), loaded.ok());
+            }
+            if self.override_tex.get(&key).is_some_and(Option::is_none) {
+                approx.push(format!("texture override '{path}' could not be loaded and was ignored"));
+            }
+        }
+    }
+
+    /// Whether the override image for `path` is loaded.
+    fn override_view<'a>(
+        map: &'a HashMap<String, Option<(wgpu::Texture, wgpu::TextureView)>>,
+        path: &Option<String>,
+        srgb: bool,
+    ) -> Option<&'a wgpu::TextureView> {
+        let p = path.as_deref().filter(|p| !p.trim().is_empty())?;
+        map.get(&format!("{p}|{srgb}"))?.as_ref().map(|t| &t.1)
     }
 
     /// Make the colour map of `options` available and remember its key. As F3D does, a map that cannot be loaded is
@@ -928,6 +987,7 @@ impl WgpuRenderer {
         // Scene, scalars, environment.
         self.ensure_scene(scene)?;
         tm("scene resident", t0);
+        self.ensure_override_textures(options, &mut approx);
         let scalar_range = self.prepare_scalars(scene, options, &mut approx)?;
         let (default_env, hdri_env) = self.get_env(options)?;
         tm("environment", t0);
@@ -1181,7 +1241,11 @@ impl WgpuRenderer {
                             geom: mi,
                             mat: mat_idx,
                             translucent: mat.translucent || opacity_override.is_some(),
-                            double_sided: mat.double_sided || mirror.is_some(),
+                            double_sided: match options.backface_type {
+                                Some(BackfaceType::Visible) => true,
+                                Some(BackfaceType::Hidden) => mirror.is_some(),
+                                None => mat.double_sided || mirror.is_some(),
+                            },
                             data: InstanceData { mv: mat4_to_f32(&mv), nrm, misc: [flags, 0, 0, 0] },
                             shadow_mv: mat4_to_f32(&smv),
                         });
@@ -1514,6 +1578,35 @@ impl WgpuRenderer {
         if self.mirror.is_some() {
             flags |= FLAG_MIRROR;
         }
+        let ov_base = Self::override_view(&self.override_tex, &options.texture_base_color, true);
+        let ov_mr = Self::override_view(&self.override_tex, &options.texture_material, false);
+        let ov_normal = Self::override_view(&self.override_tex, &options.texture_normal, false);
+        let ov_emis = Self::override_view(&self.override_tex, &options.texture_emissive, true);
+        let ov_matcap = Self::override_view(&self.override_tex, &options.texture_matcap, true);
+        for (view, flag) in [
+            (ov_base, FLAG_OV_BASE_TEX),
+            (ov_mr, FLAG_OV_MR_TEX),
+            (ov_normal, FLAG_OV_NORMAL_TEX),
+            (ov_emis, FLAG_OV_EMIS_TEX),
+            (ov_matcap, FLAG_MATCAP),
+        ] {
+            if view.is_some() {
+                flags |= flag;
+            }
+        }
+        if options.checkerboard {
+            flags |= FLAG_CHECKER;
+        }
+        if options.emissive_factor.is_some() {
+            flags |= FLAG_OV_EMIS_FACTOR;
+        }
+        if options.normal_scale.is_some() {
+            flags |= FLAG_OV_NORMAL_SCALE;
+        }
+        if options.base_ior.is_some() {
+            flags |= FLAG_OV_IOR;
+        }
+        let ef = options.emissive_factor.unwrap_or([0.0; 3]);
         let oc = options.override_color.unwrap_or([1.0; 3]);
         let mut light_arr = [GpuLight::default(); MAX_LIGHTS];
         for (i, l) in lights.iter().enumerate().take(MAX_LIGHTS) {
@@ -1551,6 +1644,8 @@ impl WgpuRenderer {
                 options.line_width.max(0.5),
             ],
             edge_color: [options.edge_color[0], options.edge_color[1], options.edge_color[2], 1.0],
+            ov0: [ef[0], ef[1], ef[2], options.normal_scale.unwrap_or(1.0)],
+            ov1: [options.base_ior.unwrap_or(1.5), 0.0, 0.0, 0.0],
             misc3: [shadow_texel, 0.0008, (diag * 0.05) as f32, 1.5],
             misc4: if scalar_bar {
                 let bw = 22.0 * ps;
@@ -1682,6 +1777,17 @@ impl WgpuRenderer {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&d.shadow_sampler) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(ao_view) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(cmap_view) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(ov_base.unwrap_or(&d.white)) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ov_mr.unwrap_or(&d.white)) },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(ov_normal.unwrap_or(&d.flat_normal)),
+                },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(ov_emis.unwrap_or(&d.white)) },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(ov_matcap.unwrap_or(&d.white)),
+                },
             ],
         });
         let cmap_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {

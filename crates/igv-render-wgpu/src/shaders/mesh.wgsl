@@ -24,6 +24,11 @@ fn xf_uv(slot: u32, uv: vec2<f32>) -> vec2<f32> {
 @group(1) @binding(4) var shadow_samp: sampler_comparison;
 @group(1) @binding(5) var ao_tex: texture_2d<f32>;
 @group(1) @binding(6) var cmap_lut: texture_2d<f32>;
+@group(1) @binding(7) var ov_base: texture_2d<f32>;
+@group(1) @binding(8) var ov_mr: texture_2d<f32>;
+@group(1) @binding(9) var ov_normal: texture_2d<f32>;
+@group(1) @binding(10) var ov_emis: texture_2d<f32>;
+@group(1) @binding(11) var ov_matcap: texture_2d<f32>;
 
 @group(2) @binding(0) var<uniform> mat: Material;
 @group(2) @binding(1) var t_base: texture_2d<f32>;
@@ -148,22 +153,38 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     let dpy = dpdy(in.vpos);
     // Normal-map UV derivatives (after the normal slot's texture transform) for the derived tangent frame.
     let nuv = xf_uv(2u, in.uv);
-    let uvx = dpdx(nuv);
-    let uvy = dpdy(nuv);
+    var uvx = dpdx(nuv);
+    var uvy = dpdy(nuv);
+    if (has_flag(FLAG_OV_NORMAL_TEX)) {
+        // Override normal map: raw UVs (no texture transform).
+        uvx = dpdx(in.uv);
+        uvy = dpdy(in.uv);
+    }
 
     let t_base_s = textureSample(t_base, samp, xf_uv(0u, in.uv));
     let t_mr_s = textureSample(t_mr, samp, xf_uv(1u, in.uv));
     let t_nrm_s = textureSample(t_normal, samp, xf_uv(2u, in.uv));
     let t_occ_s = textureSample(t_occ, samp, xf_uv(3u, in.uv));
     let t_emis_s = textureSample(t_emis, samp, xf_uv(4u, in.uv));
+    // Override textures (`--texture-*`); sampled with raw UVs.
+    let o_base_s = textureSample(ov_base, samp, in.uv);
+    let o_mr_s = textureSample(ov_mr, samp, in.uv);
+    let o_nrm_s = textureSample(ov_normal, samp, in.uv);
+    let o_emis_s = textureSample(ov_emis, samp, in.uv);
 
     let ortho = has_flag(FLAG_ORTHO);
     var V = normalize(-in.vpos);
     if (ortho) { V = vec3<f32>(0.0, 0.0, 1.0); }
 
     // Base colour.
+    var base_s = t_base_s;
+    var has_base = mat.flags.y != 0u;
+    if (has_flag(FLAG_OV_BASE_TEX)) {
+        base_s = o_base_s;
+        has_base = true;
+    }
     var base = mat.base_color * in.color;
-    if (mat.flags.y != 0u) { base = base * t_base_s; }
+    if (has_base) { base = base * base_s; }
     var alpha = base.a;
     if (mat.flags.x == 0u) { alpha = 1.0; }
     if (mat.flags.x == 1u) {
@@ -176,16 +197,33 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
         // F3D/VTK treat the unlit colour (factor x vertex colour) as display-referred: it is written to the
         // framebuffer as-is, so it must be sRGB-decoded here to survive the final sRGB encode.
         var c = srgb_decode(clamp(mat.base_color.rgb * in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-        if (mat.flags.y != 0u) { c = c * t_base_s.rgb; }
+        if (has_base) { c = c * base_s.rgb; }
         albedo = c;
     }
     if (has_flag(FLAG_OVERRIDE_COLOR)) { albedo = frame.override_color.rgb; }
+    if (has_flag(FLAG_CHECKER)) {
+        // 8 x 8 squares per unit of UV space.
+        let cell = floor(in.uv * 8.0);
+        let k = (cell.x + cell.y) - 2.0 * floor((cell.x + cell.y) * 0.5);
+        albedo = mix(vec3<f32>(0.8), vec3<f32>(0.1), k);
+    }
 
     var metallic = mat.params.x;
     var roughness = mat.params.y;
-    if (mat.flags.z != 0u) {
-        roughness = roughness * t_mr_s.g;
-        metallic = metallic * t_mr_s.b;
+    var mr_s = t_mr_s;
+    var has_mr = mat.flags.z != 0u;
+    var occ_s = t_occ_s.r;
+    var has_occ = mat.flags2.x != 0u;
+    if (has_flag(FLAG_OV_MR_TEX)) {
+        // ORM: R occlusion, G roughness, B metallic.
+        mr_s = o_mr_s;
+        has_mr = true;
+        occ_s = o_mr_s.r;
+        has_occ = true;
+    }
+    if (has_mr) {
+        roughness = roughness * mr_s.g;
+        metallic = metallic * mr_s.b;
     }
     if (has_flag(FLAG_OVERRIDE_METALLIC)) { metallic = frame.override_mr.x; }
     if (has_flag(FLAG_OVERRIDE_ROUGHNESS)) { roughness = frame.override_mr.y; }
@@ -214,7 +252,8 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     } else if (front == has_flag(FLAG_MIRROR)) {
         N = -N;
     }
-    if (mat.flags.w != 0u) {
+    let ov_normal_on = has_flag(FLAG_OV_NORMAL_TEX);
+    if (mat.flags.w != 0u || ov_normal_on) {
         var T: vec3<f32>;
         var B: vec3<f32>;
         if (in.tangent.w != 0.0) {
@@ -228,11 +267,21 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
             T = normalize(t_ - N * dot(N, t_));
             B = cross(N, T);
         }
-        let nm = t_nrm_s.xyz * 2.0 - 1.0;
-        N = normalize(mat3x3<f32>(T, B, N) * vec3<f32>(nm.xy * mat.params.w, nm.z));
+        var nm = t_nrm_s.xyz * 2.0 - 1.0;
+        if (ov_normal_on) { nm = o_nrm_s.xyz * 2.0 - 1.0; }
+        var nscale = mat.params.w;
+        if (has_flag(FLAG_OV_NORMAL_SCALE)) { nscale = frame.ov0.w; }
+        N = normalize(mat3x3<f32>(T, B, N) * vec3<f32>(nm.xy * nscale, nm.z));
+    }
+    // Matcap: lit only by the matcap image, looked up by the view-space normal.
+    if (has_flag(FLAG_MATCAP)) {
+        let muv = vec2<f32>(N.x * 0.5 + 0.5, 0.5 - N.y * 0.5);
+        return vec4<f32>(textureSampleLevel(ov_matcap, samp, muv, 0.0).rgb, alpha);
     }
 
-    let ior = max(mat.extra.w, 1.0);
+    var ior_v = mat.extra.w;
+    if (has_flag(FLAG_OV_IOR)) { ior_v = frame.ov1.x; }
+    let ior = max(ior_v, 1.0);
     let f0_d = pow((ior - 1.0) / (ior + 1.0), 2.0);
     let f0 = mix(vec3<f32>(f0_d), albedo, metallic);
     let diffuse_color = albedo * (1.0 - metallic);
@@ -283,7 +332,7 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
 
     // Ambient / image-based lighting.
     var occlusion = 1.0;
-    if (mat.flags2.x != 0u) { occlusion = 1.0 + mat.extra.z * (t_occ_s.r - 1.0); }
+    if (has_occ) { occlusion = 1.0 + mat.extra.z * (occ_s - 1.0); }
     if (has_flag(FLAG_AO)) {
         let ao = textureLoad(ao_tex, vec2<i32>(i32(fragpos.x), i32(fragpos.y)), 0).r;
         occlusion = occlusion * ao;
@@ -304,7 +353,16 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     }
 
     var emissive = mat.emissive.rgb;
-    if (mat.flags2.y != 0u) { emissive = emissive * t_emis_s.rgb; }
+    var emis_tex = mat.flags2.y != 0u;
+    var emis_s = t_emis_s.rgb;
+    if (has_flag(FLAG_OV_EMIS_TEX)) {
+        emis_tex = true;
+        emis_s = o_emis_s.rgb;
+        // Materials usually have no emissive factor of their own; the glTF default factor with a texture is 1.
+        if (all(emissive == vec3<f32>(0.0))) { emissive = vec3<f32>(1.0); }
+    }
+    if (has_flag(FLAG_OV_EMIS_FACTOR)) { emissive = frame.ov0.rgb; }
+    if (emis_tex) { emissive = emissive * emis_s; }
     return vec4<f32>(lo + ambient + emissive, alpha);
 }
 
