@@ -1,7 +1,7 @@
 //! The winit application: input to commands, rendering policy, watch mode.
 
 use crate::console::{
-    CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, rt_next_spp, screenshot_name_now, step_index, title_for,
+    CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, rt_next_spp, screenshot_name_now, title_for,
 };
 use crate::gfx::{Gfx, SCENE_FORMAT};
 use crate::input::{Action, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
@@ -62,13 +62,19 @@ pub fn run_deferred(session: &mut Session, script: &DeferredScript) -> ScriptOut
     }
 }
 
+/// Where a held-back open came from.
+enum OpenKind {
+    /// Left / Right: another file group.
+    Step { forward: bool, keep_camera: bool },
+    /// A drop: the file or directory joins the file groups, and its group loads.
+    Drop,
+}
+
 /// A file open held back one frame so the loading bar can be drawn first (`--loading-progress`).
 struct PendingOpen {
+    /// The first file of the target group, or the dropped path (for the loading bar and `--max-size`).
     path: PathBuf,
-    /// Index in the file list when the open came from Left / Right.
-    step: Option<usize>,
-    /// Open came from a drop (the file joins the list).
-    dropped: bool,
+    kind: OpenKind,
     /// The loading overlay has been drawn once.
     drawn: bool,
 }
@@ -89,8 +95,6 @@ pub struct App {
     title_dirty: bool,
     first_frame_done: bool,
     // files
-    file_list: Vec<PathBuf>,
-    cur_file: Option<usize>,
     watched: Vec<PathBuf>,
     mtimes: Vec<Option<SystemTime>>,
     next_poll: Instant,
@@ -117,7 +121,6 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 
 impl App {
     fn new(session: Session, pending_script: Option<DeferredScript>) -> Self {
-        let file_list = session.files.clone();
         let watched = session.files.clone();
         let mtimes = watched.iter().map(|p| mtime(p)).collect();
         let now = Instant::now();
@@ -135,8 +138,6 @@ impl App {
             dirty: true,
             title_dirty: true,
             first_frame_done: false,
-            file_list,
-            cur_file: None,
             watched,
             mtimes,
             next_poll: now + WATCH_PERIOD,
@@ -236,14 +237,14 @@ impl App {
                 self.dirty = true;
                 self.sync_files();
             }
-            Action::PrevFile | Action::NextFile => {
-                let forward = a == Action::NextFile;
-                match step_index(self.cur_file, self.file_list.len(), forward) {
-                    Some(i) => {
-                        let path = self.file_list[i].clone();
-                        self.begin_open(PendingOpen { path, step: Some(i), dropped: false, drawn: false });
+            Action::StepFile { forward, keep_camera } => {
+                let target = self.session.groups.relative(if forward { 1 } else { -1 });
+                match target.and_then(|t| self.session.groups.paths(t)).and_then(|p| p.first()) {
+                    Some(path) => {
+                        let path = path.clone();
+                        self.begin_open(PendingOpen { path, kind: OpenKind::Step { forward, keep_camera }, drawn: false });
                     }
-                    None => self.ui.toast("only one file loaded", false),
+                    None => self.ui.toast("no file loaded", false),
                 }
             }
             Action::Quit => el.exit(),
@@ -267,16 +268,18 @@ impl App {
 
     fn finish_open(&mut self, p: PendingOpen) {
         self.ui.loading = None;
-        let path_str = p.path.to_string_lossy().to_string();
-        if self.exec("open", json!({"path": path_str, "append": false}), true).is_ok() {
-            if let Some(i) = p.step {
-                self.cur_file = Some(i);
-            } else if p.dropped {
-                if !self.file_list.contains(&p.path) {
-                    self.file_list.push(p.path.clone());
-                }
-                self.cur_file = self.file_list.iter().position(|f| *f == p.path);
+        match p.kind {
+            OpenKind::Step { forward, keep_camera } => {
+                let name = if forward { "load_next_file_group" } else { "load_previous_file_group" };
+                let _ = self.exec(name, json!({"keep_camera": keep_camera}), true);
             }
+            OpenKind::Drop => match self.session.add_path(&p.path) {
+                Ok(Some(i)) => {
+                    let _ = self.exec("load_file_group", json!({"index": i}), true);
+                }
+                Ok(None) => self.ui.toast(format!("{} has no files", p.path.display()), true),
+                Err(e) => self.ui.toast(format!("{}: {}", e.code, e.message), true),
+            },
         }
     }
 
@@ -289,7 +292,7 @@ impl App {
             let _ = self.exec("set_options", json!({"options": {"hdri_file": p}}), true);
             return;
         }
-        self.begin_open(PendingOpen { path, step: None, dropped: true, drawn: false });
+        self.begin_open(PendingOpen { path, kind: OpenKind::Drop, drawn: false });
     }
 
     /// Tab completion data from the session: igv commands and their parameters, F3D script commands, aliases and

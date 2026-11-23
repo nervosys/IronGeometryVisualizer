@@ -98,6 +98,10 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "print_scene_info",
     "print_options_info",
     "remove_file_groups",
+    "remove_current_file_group",
+    "load_previous_file_group",
+    "load_next_file_group",
+    "add_current_directories",
     "help",
     "clear",
     "alias",
@@ -169,6 +173,20 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
                 n => n,
             };
             one(target, json!({}))
+        }
+        "remove_current_file_group" | "add_current_directories" => {
+            argc(name, args, 0, 0).map_err(bad)?;
+            one(name, json!({}))
+        }
+        "load_previous_file_group" | "load_next_file_group" => {
+            argc(name, args, 0, 1).map_err(bad)?;
+            let keep = match args.first().map(|a| a.to_ascii_lowercase()) {
+                None => false,
+                Some(a) if matches!(a.as_str(), "true" | "1" | "yes" | "on") => true,
+                Some(a) if matches!(a.as_str(), "false" | "0" | "no" | "off") => false,
+                Some(a) => return Err(bad(format!("{name}: '{a}' is not a boolean (keep_camera)"))),
+            };
+            one(name, json!({"keep_camera": keep}))
         }
         "help" => one("describe", json!({})),
         // F3D's `clear` clears the console. A script has no console, so it does nothing here; the app's console

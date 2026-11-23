@@ -75,19 +75,6 @@ pub fn file_name(p: &std::path::Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
 }
 
-/// Next/previous index in a file list. `cur == None` means "all files merged" (the start-up state).
-pub fn step_index(cur: Option<usize>, n: usize, forward: bool) -> Option<usize> {
-    if n <= 1 {
-        return None;
-    }
-    Some(match (cur, forward) {
-        (None, true) => 0,
-        (None, false) => n - 1,
-        (Some(i), true) => (i + 1) % n,
-        (Some(i), false) => (i + n - 1) % n,
-    })
-}
-
 /// Ray-tracing progressive refinement: the sample count to render next, or `None` when converged.
 ///
 /// While the view changes (`dirty`) render `interactive` spp; when it is still, double until `max`.
@@ -354,15 +341,6 @@ mod tests {
         assert_eq!(title_for(&[]), "igv");
         assert_eq!(title_for(&[PathBuf::from("a/b/dragon.stl")]), "igv - dragon.stl");
         assert_eq!(title_for(&[PathBuf::from("x.obj"), PathBuf::from("y.obj")]), "igv - x.obj (+1)");
-    }
-
-    #[test]
-    fn file_stepping() {
-        assert_eq!(step_index(None, 1, true), None);
-        assert_eq!(step_index(None, 3, true), Some(0));
-        assert_eq!(step_index(None, 3, false), Some(2));
-        assert_eq!(step_index(Some(2), 3, true), Some(0));
-        assert_eq!(step_index(Some(0), 3, false), Some(2));
     }
 
     #[test]

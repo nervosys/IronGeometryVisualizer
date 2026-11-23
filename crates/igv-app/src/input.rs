@@ -27,8 +27,8 @@ pub enum Action {
     MinimalScreenshot,
     /// Command-script lines from a user key binding in a config file.
     UserScript(Vec<String>),
-    PrevFile,
-    NextFile,
+    /// F3D Left / Right (Ctrl keeps the camera): load the previous or next file group.
+    StepFile { forward: bool, keep_camera: bool },
     Quit,
 }
 
@@ -95,6 +95,8 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
             Key::Q => Some(Action::Quit),
             Key::K => set(json!({"notifications": !o.notifications})),
             Key::F12 => Some(Action::MinimalScreenshot),
+            Key::ArrowLeft => Some(Action::StepFile { forward: false, keep_camera: true }),
+            Key::ArrowRight => Some(Action::StepFile { forward: true, keep_camera: true }),
             _ => None,
         };
     }
@@ -134,9 +136,10 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::I => Some(Action::ToggleInfo),
         Key::Z => set(json!({"fps": !o.fps})),
         Key::V if mods.shift => cmd("cycle_verbose_level", json!({})),
-        Key::ArrowLeft => Some(Action::PrevFile),
-        Key::ArrowRight => Some(Action::NextFile),
+        Key::ArrowLeft => Some(Action::StepFile { forward: false, keep_camera: false }),
+        Key::ArrowRight => Some(Action::StepFile { forward: true, keep_camera: false }),
         Key::ArrowUp => cmd("reload", json!({})),
+        Key::ArrowDown => cmd("add_current_directories", json!({})),
         Key::F12 => Some(Action::Screenshot),
         _ => None,
     }
@@ -306,8 +309,9 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Z", "FPS counter"),
     ("Ctrl+K", "Notifications"),
     ("Shift+V", "Cycle verbosity"),
-    ("Left / Right", "Previous / next file"),
+    ("Left / Right", "Previous / next file group (Ctrl keeps the camera)"),
     ("Up", "Reload"),
+    ("Down", "Add the directories of the loaded files, reload"),
     ("F12", "Screenshot (PNG in the pictures folder)"),
     ("Ctrl+F12", "Minimal screenshot: no grid or axes, transparent background"),
     ("Ctrl+Y / Ctrl+Z", "Up axis +Y / +Z"),
@@ -362,9 +366,12 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Others", "Ctrl+K", "Toggle notifications"),
     ("Others", "Ctrl+Q", "Stop the interactor"),
     ("Others", "Return", "Reset the camera to its initial parameters"),
-    ("Others", "Left", "Load the previous file"),
-    ("Others", "Right", "Load the next file"),
-    ("Others", "Up", "Reload the current file"),
+    ("Others", "Left", "Load the previous file group"),
+    ("Others", "Right", "Load the next file group"),
+    ("Others", "Ctrl+Left", "Load the previous file group, keeping the camera"),
+    ("Others", "Ctrl+Right", "Load the next file group, keeping the camera"),
+    ("Others", "Up", "Reload the current file group"),
+    ("Others", "Down", "Add the directories of the loaded files and reload"),
     ("Others", "F11", "Toggle full screen"),
     ("Others", "F12", "Take a screenshot"),
     ("Others", "Ctrl+F12", "Take a minimal screenshot"),
@@ -464,7 +471,15 @@ mod tests {
         let n = Modifiers::NONE;
         assert_eq!(act(Key::Enter, n, &o), Some(Action::Command { name: "reset_camera", params: json!({}) }));
         assert_eq!(act(Key::ArrowUp, n, &o), Some(Action::Command { name: "reload", params: json!({}) }));
-        assert_eq!(act(Key::ArrowLeft, n, &o), Some(Action::PrevFile));
+        assert_eq!(act(Key::ArrowLeft, n, &o), Some(Action::StepFile { forward: false, keep_camera: false }));
+        assert_eq!(act(Key::ArrowRight, n, &o), Some(Action::StepFile { forward: true, keep_camera: false }));
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
+        assert_eq!(act(Key::ArrowLeft, ctrl, &o), Some(Action::StepFile { forward: false, keep_camera: true }));
+        assert_eq!(act(Key::ArrowRight, ctrl, &o), Some(Action::StepFile { forward: true, keep_camera: true }));
+        assert_eq!(
+            act(Key::ArrowDown, n, &o),
+            Some(Action::Command { name: "add_current_directories", params: json!({}) })
+        );
         assert_eq!(act(Key::F12, n, &o), Some(Action::Screenshot));
         assert_eq!(act(Key::F11, n, &o), Some(Action::Fullscreen));
         assert_eq!(act(Key::F, n, &o).map(|a| matches!(a, Action::Fullscreen)), Some(false), "F is HDRI ambient now");
