@@ -299,7 +299,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [ ] dragon.vtu (dE 7.1): colour by the Normals array, as F3D does. Blocked on the converter, whose VTK XML reader turns `Normals` into the normal attribute.
 - [ ] Volume rendering (`-v`, `-i`, opacity map and file, V and I): GPU ray marching, with the same transfer
       functions on RTX. This needs image volumes in the converter (`.vti`, `.mhd`, NRRD, DICOM).
-- [ ] Normal glyphs (`--normal-glyphs`).
+- [x] Normal glyphs (`--normal-glyphs`, `--normal-glyphs-scale`): the CLI adds them once after loading, through the `glyphs` command with `normals`. Not a live render toggle.
 - [ ] CFD post-processing, with the feature list taken from stokes-cfd (github.com/dhanninacs/stokes-cfd) as a spec
       and visual reference only. Its code is PolyForm Noncommercial and must not be copied or ported into igv
       (MIT OR Apache-2.0). Each item is a pass over the scalar and vector arrays igv already loads, scriptable as a
@@ -315,10 +315,10 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         on `Document`, filled by the legacy and XML VTK readers alongside the boundary surface. Then map it in
         igv-load with `VolumeMesh::add_cell` (repeat each cell value for the tets it produces) and add a VTU
         golden for slice, clip and iso;
-  - [ ] vector glyphs (arrows scaled and coloured by a vector field);
+  - [x] vector glyphs (arrows scaled and coloured by a vector field): `igv_scene::glyphs` (`glyphs_mesh`, `glyphs_volume`, `glyphs_normals`) and the `glyphs` command;
   - [ ] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), including
         ones that follow walls, coloured by a field;
-  - [ ] probes (the field value at a point) and line plots (values along a segment);
+  - [x] probes (the field value at a point) and line plots (values along a segment): `igv_scene::probe` and the `probe` and `line_plot` commands (they return data and add nothing to the scene; linear scan, no spatial index yet);
   - [ ] a per-patch report (area-weighted mean, flux, pressure drop between patches) and a field calculator.
 - [ ] OpenFOAM results: start from `foamToVTK` output (VTU and VTM, which already load). A native case reader
       (polyMesh and time directories) belongs to the converter session. Add a small case (lid-driven cavity or a

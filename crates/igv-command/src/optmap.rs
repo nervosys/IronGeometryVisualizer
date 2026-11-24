@@ -51,6 +51,8 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("model.scivis.discretization", "colormap_discretization", Conv::Component),
     ("render.line_width", "line_width", Conv::Plain),
     ("render.point_size", "point_size", Conv::Plain),
+    ("model.normal_glyphs.enable", "normal_glyphs", Conv::Plain),
+    ("model.normal_glyphs.scale", "normal_glyphs_scale", Conv::Plain),
     ("render.show_edges", "edges", Conv::Plain),
     ("render.grid.enable", "grid", Conv::Plain),
     ("render.raytracing.enable", "raytracing", Conv::Plain),

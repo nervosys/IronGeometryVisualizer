@@ -166,6 +166,12 @@ struct Cli {
     /// Point sprite size is in world units (F3D --point-sprites-absolute-size).
     #[arg(long = "point-sprites-absolute-size")]
     point_sprites_absolute_size: bool,
+    /// Add arrow glyphs along the vertex normals of every loaded mesh (F3D --normal-glyphs).
+    #[arg(long = "normal-glyphs")]
+    normal_glyphs: bool,
+    /// Normal glyph size, a multiplier on the default of 5% of the mesh bounds diagonal (F3D --normal-glyphs-scale).
+    #[arg(long = "normal-glyphs-scale")]
+    normal_glyphs_scale: Option<f32>,
     /// Line width in pixels (F3D --line-width).
     #[arg(long = "line-width")]
     line_width: Option<f32>,
@@ -401,6 +407,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.ambient_occlusion, "ambient_occlusion"),
         (cli.shadows, "shadows"),
         (cli.point_sprites_absolute_size, "point_sprites_absolute_size"),
+        (cli.normal_glyphs, "normal_glyphs"),
         (cli.bar, "scalar_bar"),
         (cli.raytracing, "raytracing"),
         (cli.raytracing_denoise, "raytracing_denoise"),
@@ -504,6 +511,9 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     }
     if let Some(v) = cli.point_sprites_size {
         o.insert("point_sprites_size".into(), json!(v));
+    }
+    if let Some(v) = cli.normal_glyphs_scale {
+        o.insert("normal_glyphs_scale".into(), json!(v));
     }
     if let Some(v) = cli.line_width {
         o.insert("line_width".into(), json!(v));
@@ -697,6 +707,26 @@ fn bindings_text() -> Result<String, CommandError> {
     }
 }
 
+/// `--normal-glyphs`: add arrow glyphs along the vertex normals of every mesh that is loaded now. This is a scene
+/// change made once after loading (the `glyphs` command with `normals`), not a render-time effect, so toggling the
+/// option later in a window does not add or remove them.
+fn add_normal_glyphs(session: &mut igv_command::Session) -> Result<(), CommandError> {
+    if !session.options.normal_glyphs {
+        return Ok(());
+    }
+    let scale = f64::from(session.options.normal_glyphs_scale);
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(CommandError::new("invalid_params", "--normal-glyphs-scale must be a positive number"));
+    }
+    for mesh in 0..session.scene.meshes.len() {
+        if session.scene.meshes[mesh].indices.is_empty() {
+            continue;
+        }
+        session.execute("glyphs", json!({"mesh": mesh, "normals": true, "relative_scale": scale}))?;
+    }
+    Ok(())
+}
+
 fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     mark("start");
     if cli.list_bindings {
@@ -760,6 +790,7 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         emit(cli, "open", &r);
     }
     mark("files loaded");
+    add_normal_glyphs(&mut session)?;
     if cli.no_render {
         // F3D loads the first file group and quits; so does igv, then prints the scene information.
         let stats = session.execute("stats", json!({}))?;
@@ -967,6 +998,31 @@ mod tests {
         assert_eq!(c.max_size, Some(2.5));
         assert_eq!(cli(&["--max-size", "-1"]).max_size, Some(-1.0));
         assert!(Cli::try_parse_from(["igv", "--max-size=big"]).is_err());
+    }
+
+    #[test]
+    fn normal_glyph_options_reach_the_session() {
+        let p = options_patch(&cli(&["--normal-glyphs", "--normal-glyphs-scale=2.5"])).unwrap();
+        assert_eq!(p["normal_glyphs"], json!(true));
+        assert_eq!(p["normal_glyphs_scale"], json!(2.5));
+        assert!(options_patch(&cli(&[])).unwrap().get("normal_glyphs").is_none());
+        let mut s = Session::new(Arc::new(igv_load::ConverterLoader::new()));
+        s.scene.add_mesh(
+            igv_scene::MeshData {
+                name: "tri".into(),
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                indices: vec![0, 1, 2],
+                ..Default::default()
+            },
+            None,
+        );
+        add_normal_glyphs(&mut s).unwrap();
+        assert_eq!(s.scene.meshes.len(), 1, "off by default");
+        s.execute("set", json!({"option": "model.normal_glyphs.enable", "value": "true"})).unwrap();
+        s.execute("set", json!({"option": "normal_glyphs_scale", "value": "2"})).unwrap();
+        add_normal_glyphs(&mut s).unwrap();
+        assert_eq!(s.scene.meshes.len(), 2);
+        assert_eq!(s.scene.meshes[1].name, "tri normals");
     }
 
     #[test]

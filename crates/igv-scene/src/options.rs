@@ -264,6 +264,12 @@ pub struct RenderOptions {
     pub point_sprites_size: f32,
     /// F3D `--point-sprites-absolute-size`: `point_sprites_size` is a radius in world units.
     pub point_sprites_absolute_size: bool,
+    /// F3D `--normal-glyphs`: the CLI adds arrow glyphs along the vertex normals of every mesh it loads (the
+    /// `glyphs` command with `normals`). Renderers ignore it.
+    pub normal_glyphs: bool,
+    /// F3D `--normal-glyphs-scale`: multiplier on the default glyph size (longest arrow = 5% of the mesh bounds
+    /// diagonal).
+    pub normal_glyphs_scale: f32,
     /// F3D `--up`.
     pub up: UpAxis,
     /// F3D `--ambient-occlusion`.
@@ -400,6 +406,8 @@ impl Default for RenderOptions {
             point_sprites: PointSprites::None,
             point_sprites_size: 10.0,
             point_sprites_absolute_size: false,
+            normal_glyphs: false,
+            normal_glyphs_scale: 1.0,
             up: UpAxis::PosY,
             ambient_occlusion: false,
             light_intensity: 1.0,
