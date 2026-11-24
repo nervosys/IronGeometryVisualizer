@@ -106,8 +106,8 @@ Of the 33 todo options, 3 are plugin options marked `n/a`.
 
 | F3D option | Type/default | igv equivalent | Plan phase | Status |
 |---|---|---|---|---|
-| `--normal-glyphs` | bool, false | — | 6 | todo |
-| `--normal-glyphs-scale` | ratio, 1.0 | — | 6 | todo |
+| `--normal-glyphs` | bool, false | `RenderOptions.normal_glyphs`; CLI `--normal-glyphs` (config `normal-glyphs`; `set model.normal_glyphs.enable`). After loading, the CLI adds one arrow-glyph mesh per loaded mesh along its vertex normals (the `glyphs` command with `normals: true`). It is a one-off scene addition, not a render-time effect, so toggling it later in a window changes nothing | 6 | mapped |
+| `--normal-glyphs-scale` | ratio, 1.0 | `RenderOptions.normal_glyphs_scale`; CLI `--normal-glyphs-scale` (`set model.normal_glyphs.scale`). A multiplier on the default arrow length of 5% of the mesh bounds diagonal | 6 | mapped |
 | `-o`, `--point-sprites=<none/sphere/gaussian/circle/stddev/bound/cross>` | string, `none` (implicit `sphere`) | `RenderOptions.point_sprites` (`none` = legacy flat disc, `points_mode` kept; wgpu only, RTX keeps spheres and notes it); CLI `--point-sprites[=type]` (no `-o` short: it is `--output` here) | 1 | mapped |
 | `--point-sprites-size=<size>` | double, 10.0 | `RenderOptions.point_sprites_size` | 1 | mapped |
 | `--point-sprites-absolute-size` | bool, false | `RenderOptions.point_sprites_absolute_size` | 1 | mapped |

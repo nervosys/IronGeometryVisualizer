@@ -9,6 +9,7 @@
 
 pub mod camera;
 pub mod coloring;
+pub mod glyphs;
 pub mod options;
 pub mod scene;
 pub mod volume;
@@ -19,6 +20,7 @@ pub use options::{
     AntiAliasing, BackfaceType, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
     step_light_intensity,
 };
+pub use glyphs::{GlyphOptions, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use volume::{Plane, VolumeMesh, clip_mesh, clip_volume, iso_surface, slice_mesh, slice_volume};
 pub use scene::{
     Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,

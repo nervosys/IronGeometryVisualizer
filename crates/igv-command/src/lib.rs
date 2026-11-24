@@ -893,7 +893,7 @@ impl Session {
                 let b = vec3_param(p, "b")?.ok_or_else(|| CommandError::params("give a and b, or instance"))?;
                 Ok(json!({"distance": (DVec3::from(a) - DVec3::from(b)).length(), "units": self.scene.units}))
             }
-            "slice" | "clip" | "iso_surface" => self.cfd_command(name, p),
+            "slice" | "clip" | "iso_surface" | "glyphs" => self.cfd_command(name, p),
             "history" => Ok(json!({"commands": self.history})),
             "replay" => {
                 let cmds = p
