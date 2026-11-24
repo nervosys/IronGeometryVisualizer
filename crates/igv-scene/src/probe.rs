@@ -122,7 +122,7 @@ fn fields_at(
 }
 
 /// Barycentric coordinates of `p` in the tetrahedron `v`, or `None` for a degenerate one.
-fn tet_bary(p: DVec3, v: [DVec3; 4]) -> Option<[f64; 4]> {
+pub(crate) fn tet_bary(p: DVec3, v: [DVec3; 4]) -> Option<[f64; 4]> {
     let m = DMat3::from_cols(v[0] - v[3], v[1] - v[3], v[2] - v[3]);
     let det = m.determinant();
     if !det.is_finite() || det == 0.0 {
@@ -134,7 +134,7 @@ fn tet_bary(p: DVec3, v: [DVec3; 4]) -> Option<[f64; 4]> {
 }
 
 /// Find the tetrahedron containing a point (local coordinates): `(cell, corner weights)`.
-fn locate(vol: &VolumeMesh, p: DVec3) -> Option<(usize, [f64; 4])> {
+pub(crate) fn locate(vol: &VolumeMesh, p: DVec3) -> Option<(usize, [f64; 4])> {
     const TOL: f64 = 1e-9;
     'cells: for (ci, t) in vol.tets.iter().enumerate() {
         let mut v = [DVec3::ZERO; 4];

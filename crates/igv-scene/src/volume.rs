@@ -388,33 +388,168 @@ pub fn iso_surface(vol: &VolumeMesh, field: &str, value: f64) -> Result<MeshData
     if !value.is_finite() {
         return Err("iso value must be a finite number".into());
     }
-    let a = vol
-        .scalars
-        .iter()
-        .find(|a| a.name == field && a.location == ScalarLocation::Point)
-        .ok_or_else(|| format!("volume has no point array named '{field}'"))?;
-    let k = stride(a);
-    if a.values.len() != vol.positions.len() * k {
-        return Err(format!("point array '{field}' does not have one tuple per vertex"));
-    }
-    let d: Vec<f64> = a
-        .values
-        .chunks_exact(k)
-        .map(|t| {
-            if k == 1 {
-                f64::from(t[0]) - value
-            } else {
-                t.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>().sqrt() - value
-            }
-        })
-        .collect();
+    let (_, f) = field_values(&vol.scalars, vol.positions.len(), field, "volume")?;
+    let d: Vec<f64> = f.iter().map(|v| v - value).collect();
     let mut out = volume_out(vol);
     march_into(&mut out, vol, &d, false);
     Ok(finish_volume(out.finish(format!("{} iso {field}={value}", vol.name), vol.origin)))
 }
 
+/// The point array `field` and its value per vertex (the magnitude for a vector array).
+fn field_values<'a>(
+    scalars: &'a [ScalarArray],
+    n: usize,
+    field: &str,
+    what: &str,
+) -> Result<(&'a ScalarArray, Vec<f64>), String> {
+    let a = scalars
+        .iter()
+        .find(|a| a.name == field && a.location == ScalarLocation::Point)
+        .ok_or_else(|| format!("{what} has no point array named '{field}'"))?;
+    let k = stride(a);
+    if a.values.len() != n * k {
+        return Err(format!("point array '{field}' does not have one tuple per vertex"));
+    }
+    let v = a
+        .values
+        .chunks_exact(k)
+        .map(|t| {
+            if k == 1 { f64::from(t[0]) } else { t.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>().sqrt() }
+        })
+        .collect();
+    Ok((a, v))
+}
+
+/// The contour levels to extract: explicit values, or `count` levels evenly spaced strictly inside the field's range
+/// (the ends excluded), so a field running 0 to 1 with a count of 3 gives 0.25, 0.5 and 0.75.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Levels {
+    Values(Vec<f64>),
+    Count(usize),
+}
+
+/// The most levels one call produces.
+pub const MAX_LEVELS: usize = 1000;
+
+impl Levels {
+    /// The level values for a field spanning `lo..=hi`.
+    pub fn resolve(&self, lo: f64, hi: f64) -> Result<Vec<f64>, String> {
+        match self {
+            Levels::Values(v) => {
+                if v.is_empty() {
+                    return Err("give at least one contour level".into());
+                }
+                if v.len() > MAX_LEVELS {
+                    return Err(format!("too many contour levels (limit {MAX_LEVELS})"));
+                }
+                if v.iter().any(|x| !x.is_finite()) {
+                    return Err("contour levels must be finite numbers".into());
+                }
+                Ok(v.clone())
+            }
+            Levels::Count(n) => {
+                if *n == 0 || *n > MAX_LEVELS {
+                    return Err(format!("count must be between 1 and {MAX_LEVELS}"));
+                }
+                if !(lo.is_finite() && hi.is_finite()) {
+                    return Err("the field has no finite values to take a range from".into());
+                }
+                Ok((1..=*n).map(|i| lo + (hi - lo) * i as f64 / (*n + 1) as f64).collect())
+            }
+        }
+    }
+}
+
+/// Several contours in one mesh.
+#[derive(Debug, Clone)]
+pub struct Contours {
+    /// All levels in one mesh, with a point array `level` (the level each vertex lies on) for colouring.
+    pub mesh: MeshData,
+    /// The levels that were extracted, including those that hit nothing.
+    pub levels: Vec<f64>,
+}
+
+fn range_of(values: &[f64]) -> (f64, f64) {
+    values.iter().filter(|v| v.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+}
+
+/// Add `src` to `dst`: vertices, triangles, segments and the arrays (same set and order in both).
+fn append(dst: &mut MeshData, src: MeshData) {
+    if src.positions.is_empty() {
+        return;
+    }
+    if dst.positions.is_empty() {
+        let (name, origin) = (std::mem::take(&mut dst.name), dst.origin);
+        *dst = MeshData { name, origin, ..src };
+        return;
+    }
+    let base = dst.positions.len() as u32;
+    dst.positions.extend(src.positions);
+    dst.indices.extend(src.indices.iter().map(|i| i + base));
+    dst.lines.extend(src.lines.iter().map(|i| i + base));
+    match (&mut dst.normals, src.normals) {
+        (Some(d), Some(s)) => d.extend(s),
+        (d, _) => *d = None,
+    }
+    for (d, s) in dst.scalars.iter_mut().zip(src.scalars) {
+        d.values.extend(s.values);
+    }
+}
+
+fn with_level(mut m: MeshData, level: f64, units: &Option<String>) -> MeshData {
+    let n = m.positions.len();
+    m.scalars.push(ScalarArray {
+        name: "level".into(),
+        location: ScalarLocation::Point,
+        components: 1,
+        values: vec![level as f32; n],
+        units: units.clone(),
+    });
+    m
+}
+
+/// Several iso-surfaces of a point array in one mesh (see [`Levels`]), each vertex tagged with its level in the
+/// `level` array. A multi-component array is contoured by its magnitude. Levels that hit nothing add nothing.
+pub fn contours(vol: &VolumeMesh, field: &str, levels: &Levels) -> Result<Contours, String> {
+    let (a, f) = field_values(&vol.scalars, vol.positions.len(), field, "volume")?;
+    let (lo, hi) = range_of(&f);
+    let levels = levels.resolve(lo, hi)?;
+    let mut mesh = MeshData { name: format!("{} contours {field}", vol.name), origin: vol.origin, ..Default::default() };
+    for &level in &levels {
+        let d: Vec<f64> = f.iter().map(|v| v - level).collect();
+        let mut out = volume_out(vol);
+        march_into(&mut out, vol, &d, false);
+        let m = finish_volume(out.finish(String::new(), vol.origin));
+        append(&mut mesh, with_level(m, level, &a.units));
+    }
+    if mesh.positions.is_empty() {
+        // keep the array layout of an empty result predictable
+        mesh.scalars.clear();
+    }
+    Ok(Contours { mesh, levels })
+}
+
+/// Iso-lines of a point array on a triangle mesh, as line segments in one mesh with a `level` array. A
+/// multi-component array is contoured by its magnitude. Point arrays are interpolated; cell arrays are dropped.
+pub fn contour_lines(mesh: &MeshData, field: &str, levels: &Levels) -> Result<Contours, String> {
+    let (a, f) = field_values(&mesh.scalars, mesh.positions.len(), field, "mesh")?;
+    let (lo, hi) = range_of(&f);
+    let levels = levels.resolve(lo, hi)?;
+    let mut out = MeshData { name: format!("{} contour lines {field}", mesh.name), origin: mesh.origin, ..Default::default() };
+    for &level in &levels {
+        let d: Vec<f64> = f.iter().map(|v| v - level).collect();
+        let m = cut_mesh(mesh, &d, String::new());
+        append(&mut out, with_level(m, level, &a.units));
+    }
+    if out.positions.is_empty() {
+        out.scalars.clear();
+    }
+    out.line_color = mesh.line_color;
+    Ok(Contours { mesh: out, levels })
+}
+
 /// The outer surface of the volume: tetrahedron faces owned by exactly one tetrahedron, wound outward.
-fn boundary_faces(vol: &VolumeMesh) -> Vec<([u32; 3], usize)> {
+pub(crate) fn boundary_faces(vol: &VolumeMesh) -> Vec<([u32; 3], usize)> {
     let mut index: HashMap<[u32; 3], usize> = HashMap::new();
     let mut faces: Vec<(u32, [u32; 3], usize, u32)> = Vec::new();
     for (ci, t) in vol.tets.iter().enumerate() {
@@ -506,6 +641,11 @@ fn mesh_out(m: &MeshData, with_extras: bool) -> Out<'_> {
 /// interpolated and cell arrays are dropped, since a segment has no source cell in `MeshData`.
 pub fn slice_mesh(mesh: &MeshData, plane: &Plane) -> MeshData {
     let d = plane.distances(&mesh.positions, mesh.origin);
+    cut_mesh(mesh, &d, format!("{} slice", mesh.name))
+}
+
+/// Line segments where the per-vertex values `d` cross zero (positive against non-positive) on each triangle.
+fn cut_mesh(mesh: &MeshData, d: &[f64], name: String) -> MeshData {
     let mut out = mesh_out(mesh, false);
     for t in mesh.indices.chunks_exact(3) {
         if t.iter().any(|&i| i as usize >= d.len()) {
@@ -527,7 +667,7 @@ pub fn slice_mesh(mesh: &MeshData, plane: &Plane) -> MeshData {
             out.lines.extend_from_slice(&pts);
         }
     }
-    let mut m = out.finish(format!("{} slice", mesh.name), mesh.origin);
+    let mut m = out.finish(name, mesh.origin);
     m.line_color = mesh.line_color;
     m
 }
@@ -688,6 +828,123 @@ mod tests {
             assert_eq!(cell.location, ScalarLocation::Cell);
             assert_eq!(cell.values.len(), m.triangle_count());
         }
+    }
+
+    #[test]
+    fn contours_at_count_are_planes_inside_the_range() {
+        let v = grid(3);
+        let c = contours(&v, "x", &Levels::Count(3)).unwrap();
+        assert_eq!(c.levels, vec![0.25, 0.5, 0.75]);
+        let m = &c.mesh;
+        assert!((area(m) - 3.0).abs() < 1e-4, "area {}", area(m));
+        let level = point(m, "level");
+        assert_eq!(level.values.len(), m.positions.len());
+        for (p, l) in m.positions.iter().zip(&level.values) {
+            assert!([0.25, 0.5, 0.75].contains(l), "level {l}");
+            assert!((p[0] - l).abs() < 1e-6);
+        }
+        for l in [0.25f32, 0.5, 0.75] {
+            assert!(level.values.contains(&l));
+        }
+        // other point arrays are interpolated and cell arrays kept, in step with the merged triangles
+        for (name, c) in [("y", 1), ("z", 2)] {
+            for (p, f) in m.positions.iter().zip(&point(m, name).values) {
+                assert!((p[c] - f).abs() < 1e-6);
+            }
+        }
+        let cell = m.scalars.iter().find(|a| a.name == "cell").unwrap();
+        assert_eq!(cell.values.len(), m.triangle_count());
+        // triangles face increasing x, and the indices stay in range after merging
+        assert!(m.normals.as_ref().unwrap().iter().all(|n| n[0] > 0.99));
+        assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
+        assert_eq!(m.normals.as_ref().unwrap().len(), m.positions.len());
+        assert!(m.name.contains("contours"));
+
+        // explicit values: a level outside the range adds nothing but is still reported
+        let c = contours(&v, "x", &Levels::Values(vec![0.5, 5.0])).unwrap();
+        assert_eq!(c.levels, vec![0.5, 5.0]);
+        assert!((area(&c.mesh) - 1.0).abs() < 1e-5);
+        assert!(point(&c.mesh, "level").values.iter().all(|l| *l == 0.5));
+        let none = contours(&v, "x", &Levels::Values(vec![5.0])).unwrap();
+        assert!(none.mesh.positions.is_empty() && none.mesh.indices.is_empty());
+
+        // one level equals iso_surface
+        let one = contours(&v, "x", &Levels::Values(vec![0.4])).unwrap();
+        let iso = iso_surface(&v, "x", 0.4).unwrap();
+        assert_eq!(one.mesh.positions, iso.positions);
+        assert_eq!(one.mesh.indices, iso.indices);
+    }
+
+    #[test]
+    fn contour_levels_and_errors() {
+        assert_eq!(Levels::Count(1).resolve(0.0, 10.0).unwrap(), vec![5.0]);
+        let l = Levels::Count(4).resolve(-1.0, 1.0).unwrap();
+        assert!(l.iter().zip([-0.6, -0.2, 0.2, 0.6]).all(|(a, b)| (a - b).abs() < 1e-12));
+        assert!(Levels::Count(0).resolve(0.0, 1.0).is_err());
+        assert!(Levels::Count(MAX_LEVELS + 1).resolve(0.0, 1.0).is_err());
+        assert!(Levels::Values(vec![]).resolve(0.0, 1.0).is_err());
+        assert!(Levels::Values(vec![f64::NAN]).resolve(0.0, 1.0).is_err());
+        let v = grid(2);
+        assert!(contours(&v, "nope", &Levels::Count(2)).is_err());
+        assert!(contours(&v, "cell", &Levels::Count(2)).is_err());
+        assert!(contours(&v, "x", &Levels::Count(0)).is_err());
+        assert!(contour_lines(&tri_mesh(), "c", &Levels::Count(2)).is_err());
+    }
+
+    #[test]
+    fn contour_lines_on_a_flat_mesh() {
+        // 3x3 quads on the unit square in z = 0, point array f = x
+        let n = 3usize;
+        let mut m = MeshData { name: "flat".into(), ..Default::default() };
+        for j in 0..=n {
+            for i in 0..=n {
+                m.positions.push([i as f32 / n as f32, j as f32 / n as f32, 0.0]);
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let a = (i + (n + 1) * j) as u32;
+                let (b, c, d) = (a + 1, a + 1 + (n as u32 + 1), a + (n as u32 + 1));
+                m.indices.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        m.scalars.push(ScalarArray {
+            name: "f".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: m.positions.iter().map(|p| p[0]).collect(),
+            units: Some("m".into()),
+        });
+        let c = contour_lines(&m, "f", &Levels::Count(3)).unwrap();
+        assert_eq!(c.levels, vec![0.25, 0.5, 0.75]);
+        let l = &c.mesh;
+        assert!(l.indices.is_empty());
+        assert!(l.name.contains("contour lines"));
+        let level = point(l, "level");
+        assert_eq!(level.units.as_deref(), Some("m"));
+        let mut total = [0.0f64; 3];
+        for s in l.lines.chunks_exact(2) {
+            let (a, b) = (l.positions[s[0] as usize], l.positions[s[1] as usize]);
+            // every segment is vertical, on one level
+            assert!((a[0] - b[0]).abs() < 1e-6);
+            assert_eq!(level.values[s[0] as usize], level.values[s[1] as usize]);
+            assert!((a[0] - level.values[s[0] as usize]).abs() < 1e-6);
+            let k = [0.25f32, 0.5, 0.75].iter().position(|v| *v == level.values[s[0] as usize]).unwrap();
+            total[k] += f64::from((a[1] - b[1]).abs());
+        }
+        for t in total {
+            assert!((t - 1.0).abs() < 1e-5, "length {t}");
+        }
+        // the segments are indexed into one mesh with a per-vertex value in step with the positions
+        assert_eq!(point(l, "f").values.len(), l.positions.len());
+        assert!(l.lines.iter().all(|&i| (i as usize) < l.positions.len()));
+
+        // a level through a vertex still gives a segment, and a level outside the range gives none
+        let c = contour_lines(&tri_mesh(), "f", &Levels::Count(1)).unwrap();
+        assert_eq!(c.levels, vec![10.0]);
+        assert_eq!(c.mesh.lines.len(), 2);
+        let c = contour_lines(&tri_mesh(), "f", &Levels::Values(vec![99.0])).unwrap();
+        assert!(c.mesh.lines.is_empty() && c.mesh.positions.is_empty());
     }
 
     #[test]

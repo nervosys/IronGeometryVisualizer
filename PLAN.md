@@ -307,8 +307,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] slices (planes through the volume, coloured by a field) and clips (half-space cut of the model):
         `igv_scene::volume` (`VolumeMesh` of tets on `Scene::volumes`, `slice_volume`, `clip_volume`, `slice_mesh`,
         `clip_mesh`) and the `slice` and `clip` commands. Surface meshes work now; volumes need the converter (below);
-  - [~] iso-surfaces of a point field (marching tetrahedra over the cells): done (`iso_surface` function and command).
-        3-D contours (several levels in one call) are not;
+  - [x] iso-surfaces of a point field (marching tetrahedra over the cells): `iso_surface` function and command.
+        Multi-level contours: `contours` (several iso-surfaces in one mesh) and `contour_lines` (iso-lines on a
+        surface mesh), levels explicit or `count` evenly spaced inside the range, a `level` array for colouring, and
+        one `contour` command for both (a volume gives surfaces, a mesh gives lines; `iso_surface` stays the
+        single-level volume command);
   - [ ] converter dependency for all three: `iron-formats` `vtk.rs` keeps only boundary faces of volume cells and
         `iron_geom::Document` has no volume entity, so igv-load cannot fill `Scene::volumes` from a VTU yet. The
         converter needs a volume entity (positions, VTK cell types and connectivity, point and cell attribute sets)
@@ -316,8 +319,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         igv-load with `VolumeMesh::add_cell` (repeat each cell value for the tets it produces) and add a VTU
         golden for slice, clip and iso;
   - [x] vector glyphs (arrows scaled and coloured by a vector field): `igv_scene::glyphs` (`glyphs_mesh`, `glyphs_volume`, `glyphs_normals`) and the `glyphs` command;
-  - [ ] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), including
-        ones that follow walls, coloured by a field;
+  - [~] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), coloured by a
+        field: done (`igv_scene::streamlines`: `streamlines`, `Seeds` for points, line, disc, rectangle and an inlet
+        stand-in of inward-flowing boundary faces; line segments or tubes; forward, backward or both; the `streamlines`
+        command). Walls are not followed (todo), the inlet seeds do not know the boundary patches, and point location
+        walks tet adjacency with a linear-scan fallback (no spatial index);
   - [x] probes (the field value at a point) and line plots (values along a segment): `igv_scene::probe` and the `probe` and `line_plot` commands (they return data and add nothing to the scene; linear scan, no spatial index yet);
   - [ ] a per-patch report (area-weighted mean, flux, pressure drop between patches) and a field calculator.
 - [ ] OpenFOAM results: start from `foamToVTK` output (VTU and VTM, which already load). A native case reader
