@@ -299,7 +299,21 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [ ] dragon.vtu (dE 7.1): colour by the Normals array, as F3D does. Blocked on the converter, whose VTK XML reader turns `Normals` into the normal attribute.
 - [ ] Volume rendering (`-v`, `-i`, opacity map and file, V and I): GPU ray marching, with the same transfer
       functions on RTX. This needs image volumes in the converter (`.vti`, `.mhd`, NRRD, DICOM).
-- [ ] Normal glyphs (`--normal-glyphs`), then streamlines, iso-surfaces and slices as GPU passes.
+- [ ] Normal glyphs (`--normal-glyphs`).
+- [ ] CFD post-processing, with the feature list taken from stokes-cfd (github.com/dhanninacs/stokes-cfd) as a spec
+      and visual reference only. Its code is PolyForm Noncommercial and must not be copied or ported into igv
+      (MIT OR Apache-2.0). Each item is a pass over the scalar and vector arrays igv already loads, scriptable as a
+      command, with results as ordinary scene meshes so colouring, export and the agent tools apply:
+  - [ ] slices (planes through the volume, coloured by a field) and clips (half-space cut of the model);
+  - [ ] iso-surfaces and 3-D contours of a point field (marching tetrahedra over the cells);
+  - [ ] vector glyphs (arrows scaled and coloured by a vector field);
+  - [ ] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), including
+        ones that follow walls, coloured by a field;
+  - [ ] probes (the field value at a point) and line plots (values along a segment);
+  - [ ] a per-patch report (area-weighted mean, flux, pressure drop between patches) and a field calculator.
+- [ ] OpenFOAM results: start from `foamToVTK` output (VTU and VTM, which already load). A native case reader
+      (polyMesh and time directories) belongs to the converter session. Add a small case (lid-driven cavity or a
+      mixing elbow) with goldens.
 - [ ] Rendering precedence: ray tracing over volume over point sprites.
 - [ ] Physicality field status: hatch or dim fields that are not certified.
 
