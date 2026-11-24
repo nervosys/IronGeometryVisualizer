@@ -4,6 +4,7 @@
 //! CLI, the agent server (MCP / JSON-RPC), key bindings and the window all go through [`Session::execute`], so
 //! anything a person can do, an agent can do, and the other way round.
 
+mod cfd;
 pub mod filegroups;
 mod optmap;
 mod pick;
@@ -65,7 +66,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 /// All commands, in a stable order.
 pub fn specs() -> Vec<CommandSpec> {
     let vec3 = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
-    vec![
+    let mut all = vec![
         CommandSpec {
             name: "describe",
             summary: "Viewer capabilities: version, formats, backends, commands.",
@@ -347,7 +348,9 @@ pub fn specs() -> Vec<CommandSpec> {
             summary: "Execute a list of {name, params} commands in order.",
             params: obj(json!({"commands": {"type": "array", "items": {"type": "object"}}}), &["commands"]),
         },
-    ]
+    ];
+    all.extend(cfd::specs());
+    all
 }
 
 /// Viewer state plus the command interpreter.
@@ -890,6 +893,7 @@ impl Session {
                 let b = vec3_param(p, "b")?.ok_or_else(|| CommandError::params("give a and b, or instance"))?;
                 Ok(json!({"distance": (DVec3::from(a) - DVec3::from(b)).length(), "units": self.scene.units}))
             }
+            "slice" | "clip" | "iso_surface" => self.cfd_command(name, p),
             "history" => Ok(json!({"commands": self.history})),
             "replay" => {
                 let cmds = p
@@ -1393,7 +1397,7 @@ mod tests {
         }
     }
 
-    fn session() -> Session {
+    pub(crate) fn session() -> Session {
         let mut s = Session::new(Arc::new(CubeLoader));
         s.add_backend("wgpu", Box::new(Flat));
         s.mark_unavailable("rtx", "no RTX GPU in test");
