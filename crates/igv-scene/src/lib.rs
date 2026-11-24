@@ -11,6 +11,7 @@ pub mod camera;
 pub mod coloring;
 pub mod options;
 pub mod scene;
+pub mod volume;
 
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
 pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
@@ -18,6 +19,7 @@ pub use options::{
     AntiAliasing, BackfaceType, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
     step_light_intensity,
 };
+pub use volume::{Plane, VolumeMesh, clip_mesh, clip_volume, iso_surface, slice_mesh, slice_volume};
 pub use scene::{
     Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
     ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform,

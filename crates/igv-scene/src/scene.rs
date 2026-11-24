@@ -465,6 +465,9 @@ pub struct Scene {
     pub points: Vec<PointData>,
     #[serde(default)]
     pub splats: Vec<SplatData>,
+    /// Volume cells (CFD and FE results). Not rendered; slices, clips and iso-surfaces turn them into meshes.
+    #[serde(default)]
+    pub volumes: Vec<crate::volume::VolumeMesh>,
     pub materials: Vec<PbrMaterial>,
     pub textures: Vec<Texture>,
     pub instances: Vec<Instance>,
@@ -487,6 +490,7 @@ impl Default for Scene {
             meshes: Vec::new(),
             points: Vec::new(),
             splats: Vec::new(),
+            volumes: Vec::new(),
             materials: Vec::new(),
             textures: Vec::new(),
             instances: Vec::new(),
@@ -580,6 +584,7 @@ impl Scene {
         self.meshes.extend(other.meshes);
         self.points.extend(other.points);
         self.splats.extend(other.splats);
+        self.volumes.extend(other.volumes);
         self.textures.extend(other.textures);
         for mut m in other.materials {
             for t in [
@@ -624,7 +629,7 @@ impl Scene {
         let verts: usize = self.meshes.iter().map(|m| m.positions.len()).sum();
         let pts: usize = self.points.iter().map(|p| p.positions.len()).sum();
         let b = self.bounds();
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "name": self.name,
             "meshes": self.meshes.len(),
             "point_sets": self.points.len(),
@@ -642,7 +647,12 @@ impl Scene {
             "revision": self.revision,
             "metadata": self.metadata.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(truncate_note(v)))).collect::<serde_json::Map<_, _>>(),
             "provenance": self.provenance.iter().map(|v| truncate_note(v)).collect::<Vec<_>>(),
-        })
+        });
+        if !self.volumes.is_empty() {
+            out["volumes"] = serde_json::json!(self.volumes.len());
+            out["volume_cells"] = serde_json::json!(self.volumes.iter().map(|v| v.tets.len()).sum::<usize>());
+        }
+        out
     }
 
     /// Stable content hash (geometry, materials, transforms). Equal scenes give equal hashes.
