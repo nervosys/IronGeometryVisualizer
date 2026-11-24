@@ -316,8 +316,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         igv-load with `VolumeMesh::add_cell` (repeat each cell value for the tets it produces) and add a VTU
         golden for slice, clip and iso;
   - [x] vector glyphs (arrows scaled and coloured by a vector field): `igv_scene::glyphs` (`glyphs_mesh`, `glyphs_volume`, `glyphs_normals`) and the `glyphs` command;
-  - [ ] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), including
-        ones that follow walls, coloured by a field;
+  - [~] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), coloured by a
+        field: done (`igv_scene::streamlines`: `streamlines`, `Seeds` for points, line, disc, rectangle and an inlet
+        stand-in of inward-flowing boundary faces; line segments or tubes; forward, backward or both; the `streamlines`
+        command). Walls are not followed (todo), the inlet seeds do not know the boundary patches, and point location
+        walks tet adjacency with a linear-scan fallback (no spatial index);
   - [x] probes (the field value at a point) and line plots (values along a segment): `igv_scene::probe` and the `probe` and `line_plot` commands (they return data and add nothing to the scene; linear scan, no spatial index yet);
   - [ ] a per-patch report (area-weighted mean, flux, pressure drop between patches) and a field calculator.
 - [ ] OpenFOAM results: start from `foamToVTK` output (VTU and VTM, which already load). A native case reader

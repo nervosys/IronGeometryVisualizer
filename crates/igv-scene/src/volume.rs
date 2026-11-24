@@ -414,7 +414,7 @@ pub fn iso_surface(vol: &VolumeMesh, field: &str, value: f64) -> Result<MeshData
 }
 
 /// The outer surface of the volume: tetrahedron faces owned by exactly one tetrahedron, wound outward.
-fn boundary_faces(vol: &VolumeMesh) -> Vec<([u32; 3], usize)> {
+pub(crate) fn boundary_faces(vol: &VolumeMesh) -> Vec<([u32; 3], usize)> {
     let mut index: HashMap<[u32; 3], usize> = HashMap::new();
     let mut faces: Vec<(u32, [u32; 3], usize, u32)> = Vec::new();
     for (ci, t) in vol.tets.iter().enumerate() {

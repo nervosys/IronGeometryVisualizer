@@ -13,6 +13,7 @@ pub mod glyphs;
 pub mod options;
 pub mod probe;
 pub mod scene;
+pub mod streamlines;
 pub mod volume;
 
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
@@ -23,6 +24,7 @@ pub use options::{
 };
 pub use glyphs::{GlyphOptions, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use probe::{FieldValue, LineSample, Probe, ProbeMethod, line_plot_mesh, line_plot_volume, probe_mesh, probe_volume};
+pub use streamlines::{Seeds, StopReason, StreamDirection, StreamInfo, StreamOptions, Streamlines, streamlines};
 pub use volume::{Plane, VolumeMesh, clip_mesh, clip_volume, iso_surface, slice_mesh, slice_volume};
 pub use scene::{
     Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,

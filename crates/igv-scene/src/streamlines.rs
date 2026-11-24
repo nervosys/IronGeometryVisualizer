@@ -1,0 +1,633 @@
+//! Streamlines: integral curves of a point vector field through a tetrahedral volume (CFD post-processing).
+//!
+//! Method: classical fourth-order Runge-Kutta in `f64` on the piecewise-linear field (barycentric interpolation in
+//! the containing tetrahedron). The step is a fixed arc length, `step_fraction` times the size of the current
+//! tetrahedron (the cube root of its volume), so the integration adapts to the local mesh without error control.
+//! A trace ends when it leaves the volume (the last step is shortened by bisection so the curve reaches the
+//! boundary), when the local speed falls below `min_speed`, or at the length or step caps.
+//!
+//! Point location: tetrahedron face adjacency is built once, and each query walks from the previous cell towards the
+//! point across the face with the most negative barycentric weight. When the walk reaches the boundary or fails it
+//! falls back to the linear scan of [`crate::probe`], which also decides whether the point is outside.
+//!
+//! The result is one [`MeshData`] of line segments (or tubes). Every vertex carries every point array of the volume
+//! interpolated there, the field magnitude (`<field> magnitude`), the integration time (`integration time`, signed:
+//! negative on the backward part, 0 at the seed) and the streamline number (`streamline`), so colouring works.
+//!
+//! Todo: following walls (sliding along no-slip boundaries) is not done; a trace simply ends where it leaves the
+//! volume. Point location has no spatial index, so a point outside the volume costs a full scan.
+
+use crate::probe::{locate, tet_bary};
+use crate::scene::{MeshData, ScalarArray, ScalarLocation};
+use crate::volume::{VolumeMesh, boundary_faces};
+use glam::{DMat3, DVec3};
+use std::collections::HashMap;
+
+const NONE: u32 = u32::MAX;
+const TOL: f64 = 1e-9;
+const MAX_SEEDS: usize = 100_000;
+
+/// Which way to integrate from a seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamDirection {
+    Forward,
+    Backward,
+    Both,
+}
+
+impl StreamDirection {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "forward" => Some(Self::Forward),
+            "backward" => Some(Self::Backward),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+}
+
+/// Why a trace ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    LeftVolume,
+    ZeroSpeed,
+    MaxLength,
+    MaxSteps,
+}
+
+impl StopReason {
+    pub fn name(self) -> &'static str {
+        match self {
+            StopReason::LeftVolume => "left_volume",
+            StopReason::ZeroSpeed => "zero_speed",
+            StopReason::MaxLength => "max_length",
+            StopReason::MaxSteps => "max_steps",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamOptions {
+    pub direction: StreamDirection,
+    /// Step length as a fraction of the local tetrahedron size. Default 0.25.
+    pub step_fraction: f64,
+    /// Cap on the arc length of each direction, in source units. `None`: 10 times the bounds diagonal.
+    pub max_length: Option<f64>,
+    /// Cap on the steps of each direction. Default 10 000.
+    pub max_steps: usize,
+    /// Stop below this speed. `None`: 1e-6 of the largest magnitude of the field.
+    pub min_speed: Option<f64>,
+    /// Build tubes of this radius instead of line segments.
+    pub tube_radius: Option<f64>,
+    /// Sides of a tube (at least 3). Default 8.
+    pub tube_sides: usize,
+}
+
+impl Default for StreamOptions {
+    fn default() -> Self {
+        StreamOptions {
+            direction: StreamDirection::Forward,
+            step_fraction: 0.25,
+            max_length: None,
+            max_steps: 10_000,
+            min_speed: None,
+            tube_radius: None,
+            tube_sides: 8,
+        }
+    }
+}
+
+/// Where streamlines start. Points are in the volume's own coordinates including its `origin`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seeds {
+    Points(Vec<[f64; 3]>),
+    /// `count` points from `a` to `b`, both included (one point: the midpoint).
+    Line { a: [f64; 3], b: [f64; 3], count: usize },
+    /// `count` points on a disc (a sunflower spiral, so the density is even).
+    Disc { center: [f64; 3], normal: [f64; 3], radius: f64, count: usize },
+    /// `nu` x `nv` points on a rectangle centred at `center`, spanned by the full edge vectors `u` and `v`.
+    Rect { center: [f64; 3], u: [f64; 3], v: [f64; 3], nu: usize, nv: usize },
+    /// Centroids of boundary faces whose field points into the volume, at most `max_count` (even stride). A simple
+    /// stand-in for an inlet patch: it does not know the patches, so every inward-flowing wall face counts too.
+    Inlet { max_count: usize },
+}
+
+fn unit(v: DVec3) -> Option<DVec3> {
+    let l = v.length();
+    (l.is_finite() && l > 0.0).then(|| v / l)
+}
+
+/// Two unit vectors perpendicular to `n` (unit) and to each other.
+fn basis(n: DVec3) -> (DVec3, DVec3) {
+    let a = if n.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
+    let u = n.cross(a).normalize();
+    (u, n.cross(u))
+}
+
+impl Seeds {
+    pub fn generate(&self, vol: &VolumeMesh, field: &str) -> Result<Vec<[f64; 3]>, String> {
+        let finite = |v: [f64; 3]| v.iter().all(|x| x.is_finite());
+        let pts: Vec<[f64; 3]> = match self {
+            Seeds::Points(p) => {
+                if p.iter().any(|q| !finite(*q)) {
+                    return Err("seed points must be finite".into());
+                }
+                p.clone()
+            }
+            Seeds::Line { a, b, count } => {
+                if !finite(*a) || !finite(*b) {
+                    return Err("line seed ends must be finite".into());
+                }
+                if *count == 0 || *count > MAX_SEEDS {
+                    return Err(format!("line seeds need count between 1 and {MAX_SEEDS}"));
+                }
+                let (a, b) = (DVec3::from(*a), DVec3::from(*b));
+                (0..*count)
+                    .map(|i| {
+                        let t = if *count == 1 { 0.5 } else { i as f64 / (*count - 1) as f64 };
+                        a.lerp(b, t).to_array()
+                    })
+                    .collect()
+            }
+            Seeds::Disc { center, normal, radius, count } => {
+                if !finite(*center) || !radius.is_finite() || *radius < 0.0 {
+                    return Err("disc seeds need a finite centre and a non-negative radius".into());
+                }
+                let n = unit(DVec3::from(*normal)).ok_or("disc normal must be a non-zero vector")?;
+                if *count == 0 || *count > MAX_SEEDS {
+                    return Err(format!("disc seeds need count between 1 and {MAX_SEEDS}"));
+                }
+                let (u, v) = basis(n);
+                let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
+                (0..*count)
+                    .map(|i| {
+                        let r = radius * ((i as f64 + 0.5) / *count as f64).sqrt();
+                        let th = i as f64 * golden;
+                        (DVec3::from(*center) + u * (r * th.cos()) + v * (r * th.sin())).to_array()
+                    })
+                    .collect()
+            }
+            Seeds::Rect { center, u, v, nu, nv } => {
+                if !finite(*center) || !finite(*u) || !finite(*v) {
+                    return Err("rectangle seeds must be finite".into());
+                }
+                if *nu == 0 || *nv == 0 || nu.saturating_mul(*nv) > MAX_SEEDS {
+                    return Err(format!("rectangle seeds need nu and nv of at least 1 and at most {MAX_SEEDS} in total"));
+                }
+                let frac = |i: usize, n: usize| if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 - 0.5 };
+                let (c, u, v) = (DVec3::from(*center), DVec3::from(*u), DVec3::from(*v));
+                let mut out = Vec::with_capacity(nu * nv);
+                for j in 0..*nv {
+                    for i in 0..*nu {
+                        out.push((c + u * frac(i, *nu) + v * frac(j, *nv)).to_array());
+                    }
+                }
+                out
+            }
+            Seeds::Inlet { max_count } => {
+                if *max_count == 0 {
+                    return Err("inlet seeds need max_count of at least 1".into());
+                }
+                let vecs = vector_field(vol, field)?;
+                let mut found = Vec::new();
+                for (ids, _) in boundary_faces(vol) {
+                    let p = ids.map(|i| DVec3::from(vol.positions[i as usize].map(f64::from)));
+                    let cross = (p[1] - p[0]).cross(p[2] - p[0]);
+                    let Some(n) = unit(cross) else { continue };
+                    let f: DVec3 = ids
+                        .iter()
+                        .map(|&i| {
+                            let s = &vecs[i as usize * 3..i as usize * 3 + 3];
+                            DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2]))
+                        })
+                        .sum::<DVec3>()
+                        / 3.0;
+                    if f.length() > 0.0 && f.dot(n) < -1e-12 * f.length() {
+                        // nudge inward so the seed is not on the face itself
+                        let nudge = 1e-4 * (cross.length() * 0.5).sqrt();
+                        found.push(((p[0] + p[1] + p[2]) / 3.0 - n * nudge + DVec3::from(vol.origin)).to_array());
+                    }
+                }
+                if found.len() > *max_count {
+                    let stride = found.len().div_ceil(*max_count);
+                    found = found.into_iter().step_by(stride).collect();
+                }
+                found
+            }
+        };
+        if pts.len() > MAX_SEEDS {
+            return Err(format!("too many seeds (limit {MAX_SEEDS})"));
+        }
+        Ok(pts)
+    }
+}
+
+/// The values of the 3-component point array `field`.
+fn vector_field<'a>(vol: &'a VolumeMesh, field: &str) -> Result<&'a [f32], String> {
+    let a = vol
+        .scalars
+        .iter()
+        .find(|a| a.name == field && a.location == ScalarLocation::Point)
+        .ok_or_else(|| format!("volume has no point array named '{field}'"))?;
+    if a.components != 3 {
+        return Err(format!("'{field}' has {} components; streamlines need a 3-component vector", a.components));
+    }
+    if a.values.len() != vol.positions.len() * 3 {
+        return Err(format!("point array '{field}' does not have one tuple per vertex"));
+    }
+    Ok(&a.values)
+}
+
+/// A sample on a streamline: local position, containing cell, corner weights and signed time.
+#[derive(Clone, Copy)]
+struct Sample {
+    x: DVec3,
+    cell: usize,
+    w: [f64; 4],
+    t: f64,
+}
+
+struct Tracer<'a> {
+    vol: &'a VolumeMesh,
+    vecs: &'a [f32],
+    adj: Vec<[u32; 4]>,
+}
+
+fn corners(vol: &VolumeMesh, c: usize) -> Option<[DVec3; 4]> {
+    let t = vol.tets.get(c)?;
+    let mut v = [DVec3::ZERO; 4];
+    for (k, &i) in t.iter().enumerate() {
+        v[k] = DVec3::from(vol.positions.get(i as usize)?.map(f64::from));
+    }
+    Some(v)
+}
+
+/// Neighbour across the face opposite each vertex of every tetrahedron.
+fn adjacency(vol: &VolumeMesh) -> Vec<[u32; 4]> {
+    let mut adj = vec![[NONE; 4]; vol.tets.len()];
+    let mut open: HashMap<[u32; 3], (u32, usize)> = HashMap::new();
+    for (ci, t) in vol.tets.iter().enumerate() {
+        for f in 0..4 {
+            let mut key = [0u32; 3];
+            let mut n = 0;
+            for (k, &i) in t.iter().enumerate() {
+                if k != f {
+                    key[n] = i;
+                    n += 1;
+                }
+            }
+            key.sort_unstable();
+            match open.remove(&key) {
+                Some((other, of)) => {
+                    adj[ci][f] = other;
+                    adj[other as usize][of] = ci as u32;
+                }
+                None => {
+                    open.insert(key, (ci as u32, f));
+                }
+            }
+        }
+    }
+    adj
+}
+
+impl Tracer<'_> {
+    /// Locate `p`, walking from `hint` and falling back to the scan.
+    fn locate(&self, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
+        if let Some(mut c) = hint {
+            for _ in 0..256 {
+                let Some(v) = corners(self.vol, c) else { break };
+                let Some(w) = tet_bary(p, v) else { break };
+                let (mi, mw) =
+                    w.iter().enumerate().fold((0, f64::INFINITY), |m, (i, &x)| if x < m.1 { (i, x) } else { m });
+                if mw >= -TOL {
+                    return Some((c, w));
+                }
+                let n = self.adj[c][mi];
+                if n == NONE {
+                    break;
+                }
+                c = n as usize;
+            }
+        }
+        locate(self.vol, p)
+    }
+
+    fn field(&self, cell: usize, w: &[f64; 4]) -> DVec3 {
+        let mut v = DVec3::ZERO;
+        for (k, &i) in self.vol.tets[cell].iter().enumerate() {
+            let s = &self.vecs[i as usize * 3..i as usize * 3 + 3];
+            v += DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2])) * w[k];
+        }
+        v
+    }
+
+    /// Size (cube root of the volume) and field gradient norm (Frobenius) of a tetrahedron.
+    fn cell_scales(&self, cell: usize) -> (f64, f64) {
+        let Some(v) = corners(self.vol, cell) else { return (0.0, 0.0) };
+        let m = DMat3::from_cols(v[0] - v[3], v[1] - v[3], v[2] - v[3]);
+        let det = m.determinant();
+        let size = (det.abs() / 6.0).cbrt();
+        let f = |k: usize| {
+            let s = &self.vecs[self.vol.tets[cell][k] as usize * 3..][..3];
+            DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2]))
+        };
+        let g = DMat3::from_cols(f(0) - f(3), f(1) - f(3), f(2) - f(3)) * m.inverse();
+        let l = (g.x_axis.length_squared() + g.y_axis.length_squared() + g.z_axis.length_squared()).sqrt();
+        (size, if l.is_finite() { l } else { 0.0 })
+    }
+
+    /// Velocity (times `sign`) at `p`; `None` outside the volume.
+    fn velocity(&self, p: DVec3, hint: usize, sign: f64) -> Option<DVec3> {
+        let (c, w) = self.locate(p, Some(hint))?;
+        Some(self.field(c, &w) * sign)
+    }
+
+    /// One RK4 step of length `dt` from `s` whose velocity is `v0`; `None` when any stage leaves the volume.
+    fn rk4(&self, s: &Sample, v0: DVec3, dt: f64, sign: f64) -> Option<(DVec3, usize, [f64; 4])> {
+        let k2 = self.velocity(s.x + v0 * (dt / 2.0), s.cell, sign)?;
+        let k3 = self.velocity(s.x + k2 * (dt / 2.0), s.cell, sign)?;
+        let k4 = self.velocity(s.x + k3 * dt, s.cell, sign)?;
+        let x = s.x + (v0 + k2 * 2.0 + k3 * 2.0 + k4) * (dt / 6.0);
+        let (c, w) = self.locate(x, Some(s.cell))?;
+        Some((x, c, w))
+    }
+
+    /// Trace from `start` in one direction (`sign` is 1 or -1). Returns the samples after the seed and the reason.
+    fn trace(
+        &self,
+        start: Sample,
+        sign: f64,
+        o: &StreamOptions,
+        max_length: f64,
+        min_speed: f64,
+    ) -> (Vec<Sample>, StopReason) {
+        let mut out = Vec::new();
+        let mut cur = start;
+        let mut length = 0.0;
+        loop {
+            if out.len() >= o.max_steps {
+                return (out, StopReason::MaxSteps);
+            }
+            let remaining = max_length - length;
+            if remaining <= 1e-12 * max_length {
+                return (out, StopReason::MaxLength);
+            }
+            let v0 = self.field(cur.cell, &cur.w) * sign;
+            let speed = v0.length();
+            if !speed.is_finite() || speed < min_speed || speed == 0.0 {
+                return (out, StopReason::ZeroSpeed);
+            }
+            let (size, lipschitz) = self.cell_scales(cur.cell);
+            let h = (o.step_fraction * size).min(remaining);
+            if h <= 0.0 || !h.is_finite() {
+                return (out, StopReason::ZeroSpeed);
+            }
+            // A fixed arc length means a huge time step near a stagnation point, where RK4 is unstable; keep
+            // the time step below half the field's local time scale (1 / gradient norm).
+            let mut dt = h / speed;
+            if lipschitz > 0.0 {
+                dt = dt.min(0.5 / lipschitz);
+            }
+            if let Some((x, c, w)) = self.rk4(&cur, v0, dt, sign) {
+                length += (x - cur.x).length();
+                cur = Sample { x, cell: c, w, t: cur.t + sign * dt };
+                out.push(cur);
+                continue;
+            }
+            // The step leaves the volume: bisect on its length to end at the boundary.
+            let (mut lo, mut hi) = (0.0, dt);
+            let mut best = None;
+            for _ in 0..14 {
+                let mid = 0.5 * (lo + hi);
+                match self.rk4(&cur, v0, mid, sign) {
+                    Some(r) => {
+                        lo = mid;
+                        best = Some(r);
+                    }
+                    None => hi = mid,
+                }
+            }
+            if let Some((x, c, w)) = best {
+                out.push(Sample { x, cell: c, w, t: cur.t + sign * lo });
+            }
+            return (out, StopReason::LeftVolume);
+        }
+    }
+}
+
+/// Per-seed outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamInfo {
+    /// Index into the generated seed list.
+    pub seed: usize,
+    /// Why the forward / backward part ended (`None`: not integrated that way).
+    pub forward: Option<StopReason>,
+    pub backward: Option<StopReason>,
+    /// Total arc length of the curve.
+    pub length: f64,
+    pub points: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Streamlines {
+    pub mesh: MeshData,
+    /// Seeds generated.
+    pub seeds: usize,
+    /// Seeds outside every cell (no curve).
+    pub seeds_outside: usize,
+    /// One entry per curve in the mesh, in order.
+    pub lines: Vec<StreamInfo>,
+}
+
+/// Integrate streamlines of the 3-component point array `field` from `seeds`.
+pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptions) -> Result<Streamlines, String> {
+    let vecs = vector_field(vol, field)?;
+    if !(o.step_fraction.is_finite() && o.step_fraction > 0.0) {
+        return Err("step_fraction must be a positive number".into());
+    }
+    if o.max_steps == 0 {
+        return Err("max_steps must be at least 1".into());
+    }
+    if o.max_length.is_some_and(|l| !(l.is_finite() && l > 0.0)) {
+        return Err("max_length must be a positive number".into());
+    }
+    if let Some(r) = o.tube_radius {
+        if !(r.is_finite() && r > 0.0) {
+            return Err("tube radius must be a positive number".into());
+        }
+        if o.tube_sides < 3 {
+            return Err("tubes need at least 3 sides".into());
+        }
+    }
+    let pts = seeds.generate(vol, field)?;
+    let b = vol.bounds();
+    let diag = if b.is_empty() { 0.0 } else { b.diagonal() };
+    let max_length = o.max_length.unwrap_or(10.0 * diag);
+    let max_mag =
+        vecs.chunks_exact(3).map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max);
+    let min_speed = o.min_speed.unwrap_or(1e-6 * max_mag);
+    let tracer = Tracer { vol, vecs, adj: adjacency(vol) };
+    let origin = DVec3::from(vol.origin);
+
+    let mut curves: Vec<Vec<Sample>> = Vec::new();
+    let mut infos = Vec::new();
+    let mut outside = 0;
+    let mut hint = None;
+    for (si, p) in pts.iter().enumerate() {
+        let x = DVec3::from(*p) - origin;
+        let Some((cell, w)) = tracer.locate(x, hint) else {
+            outside += 1;
+            continue;
+        };
+        hint = Some(cell);
+        let seed = Sample { x, cell, w, t: 0.0 };
+        let (mut fwd, mut bwd) = (None, None);
+        let mut samples = Vec::new();
+        if o.direction != StreamDirection::Forward {
+            let (s, why) = tracer.trace(seed, -1.0, o, max_length, min_speed);
+            samples.extend(s.into_iter().rev());
+            bwd = Some(why);
+        }
+        samples.push(seed);
+        if o.direction != StreamDirection::Backward {
+            let (s, why) = tracer.trace(seed, 1.0, o, max_length, min_speed);
+            samples.extend(s);
+            fwd = Some(why);
+        }
+        if samples.len() < 2 {
+            continue;
+        }
+        let length = samples.windows(2).map(|w| (w[1].x - w[0].x).length()).sum();
+        infos.push(StreamInfo { seed: si, forward: fwd, backward: bwd, length, points: samples.len() });
+        curves.push(samples);
+    }
+    let mesh = build_mesh(vol, field, &curves, o);
+    Ok(Streamlines { mesh, seeds: pts.len(), seeds_outside: outside, lines: infos })
+}
+
+fn build_mesh(vol: &VolumeMesh, field: &str, curves: &[Vec<Sample>], o: &StreamOptions) -> MeshData {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let point_arrays: Vec<&ScalarArray> = vol
+        .scalars
+        .iter()
+        .filter(|a| {
+            a.location == ScalarLocation::Point && a.values.len() == vol.positions.len() * a.components.max(1) as usize
+        })
+        .collect();
+    let mut data: Vec<Vec<f32>> = vec![Vec::new(); point_arrays.len()];
+    let (mut mag, mut time, mut id) = (Vec::new(), Vec::new(), Vec::new());
+    let mut ranges = Vec::new();
+    let vec_idx = point_arrays.iter().position(|a| a.name == field);
+    for (ci, curve) in curves.iter().enumerate() {
+        let start = positions.len();
+        for s in curve {
+            positions.push(s.x.to_array().map(|v| v as f32));
+            let tet = &vol.tets[s.cell];
+            for (a, out) in point_arrays.iter().zip(data.iter_mut()) {
+                let k = a.components.max(1) as usize;
+                for c in 0..k {
+                    let v: f64 = tet.iter().zip(s.w).map(|(&i, w)| w * f64::from(a.values[i as usize * k + c])).sum();
+                    out.push(v as f32);
+                }
+            }
+            let m = vec_idx.map_or(0.0, |i| {
+                let d = &data[i];
+                d[d.len() - 3..].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt() as f32
+            });
+            mag.push(m);
+            time.push(s.t as f32);
+            id.push(ci as f32);
+        }
+        ranges.push(start..positions.len());
+    }
+    let mut scalars: Vec<ScalarArray> = point_arrays
+        .iter()
+        .zip(data)
+        .map(|(a, values)| ScalarArray {
+            name: a.name.clone(),
+            location: ScalarLocation::Point,
+            components: a.components,
+            values,
+            units: a.units.clone(),
+        })
+        .collect();
+    let units = point_arrays.iter().find(|a| a.name == field).and_then(|a| a.units.clone());
+    for (name, values, units) in
+        [(format!("{field} magnitude"), mag, units), ("integration time".to_string(), time, None), ("streamline".to_string(), id, None)]
+    {
+        scalars.push(ScalarArray { name, location: ScalarLocation::Point, components: 1, values, units });
+    }
+    let mut m = MeshData {
+        name: format!("{} streamlines", vol.name),
+        origin: vol.origin,
+        positions,
+        scalars,
+        ..Default::default()
+    };
+    for r in &ranges {
+        for i in r.start..r.end - 1 {
+            m.lines.extend_from_slice(&[i as u32, i as u32 + 1]);
+        }
+    }
+    match o.tube_radius {
+        Some(r) => tubes(m, &ranges, r, o.tube_sides),
+        None => m,
+    }
+}
+
+/// Replace the polylines by tubes: rings of `sides` vertices swept along each curve with a parallel-transported
+/// frame, joined by triangles facing outward. Ends are open. Ring vertices repeat the centre point's data.
+fn tubes(line: MeshData, ranges: &[std::ops::Range<usize>], radius: f64, sides: usize) -> MeshData {
+    let p = |i: usize| DVec3::from(line.positions[i].map(f64::from));
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    let mut source = Vec::new(); // the line vertex each ring vertex copies
+    let sides32 = sides as u32;
+    for r in ranges {
+        let n = r.len();
+        let mut frame: Option<DVec3> = None;
+        let base = positions.len() as u32;
+        for k in 0..n {
+            let i = r.start + k;
+            let t = unit(p(r.start + (k + 1).min(n - 1)) - p(r.start + k.saturating_sub(1))).unwrap_or(DVec3::X);
+            let nrm = match frame {
+                None => basis(t).0,
+                Some(f) => unit(f - t * f.dot(t)).unwrap_or_else(|| basis(t).0),
+            };
+            frame = Some(nrm);
+            let bin = t.cross(nrm);
+            for s in 0..sides {
+                let th = std::f64::consts::TAU * s as f64 / sides as f64;
+                let dir = nrm * th.cos() + bin * th.sin();
+                positions.push((p(i) + dir * radius).to_array().map(|v| v as f32));
+                normals.push(dir.to_array().map(|v| v as f32));
+                source.push(i);
+            }
+        }
+        for k in 0..(n as u32).saturating_sub(1) {
+            for s in 0..sides32 {
+                let (a0, a1) = (base + k * sides32 + s, base + k * sides32 + (s + 1) % sides32);
+                let (b0, b1) = (a0 + sides32, a1 + sides32);
+                indices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+            }
+        }
+    }
+    let scalars = line
+        .scalars
+        .iter()
+        .map(|a| {
+            let k = a.components.max(1) as usize;
+            ScalarArray {
+                values: source.iter().flat_map(|&i| a.values[i * k..(i + 1) * k].iter().copied()).collect(),
+                ..a.clone()
+            }
+        })
+        .collect();
+    MeshData { name: line.name, origin: line.origin, positions, normals: Some(normals), indices, scalars, ..Default::default() }
+}
+
+#[cfg(test)]
+#[path = "streamlines_tests.rs"]
+mod tests;
