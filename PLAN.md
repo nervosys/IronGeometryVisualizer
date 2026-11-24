@@ -307,8 +307,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] slices (planes through the volume, coloured by a field) and clips (half-space cut of the model):
         `igv_scene::volume` (`VolumeMesh` of tets on `Scene::volumes`, `slice_volume`, `clip_volume`, `slice_mesh`,
         `clip_mesh`) and the `slice` and `clip` commands. Surface meshes work now; volumes need the converter (below);
-  - [~] iso-surfaces of a point field (marching tetrahedra over the cells): done (`iso_surface` function and command).
-        3-D contours (several levels in one call) are not;
+  - [x] iso-surfaces of a point field (marching tetrahedra over the cells): `iso_surface` function and command.
+        Multi-level contours: `contours` (several iso-surfaces in one mesh) and `contour_lines` (iso-lines on a
+        surface mesh), levels explicit or `count` evenly spaced inside the range, a `level` array for colouring, and
+        one `contour` command for both (a volume gives surfaces, a mesh gives lines; `iso_surface` stays the
+        single-level volume command);
   - [ ] converter dependency for all three: `iron-formats` `vtk.rs` keeps only boundary faces of volume cells and
         `iron_geom::Document` has no volume entity, so igv-load cannot fill `Scene::volumes` from a VTU yet. The
         converter needs a volume entity (positions, VTK cell types and connectivity, point and cell attribute sets)

@@ -1,11 +1,11 @@
-//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `glyphs`, `streamlines`, `probe` and `line_plot`.
+//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `probe` and `line_plot`.
 //!
 //! Each runs a pure CPU pass from `igv_scene::volume` over a volume (or, for `slice` and `clip`, a surface mesh) and
 //! adds the result to the scene as a new mesh, so colouring, export and the agent tools apply to it unchanged.
 //! Planes are in the source's own coordinates (instance transforms are not applied).
 
 use crate::{CommandError, CommandSpec, Session, num, obj, str_param, vec3_param};
-use igv_scene::{GlyphOptions, GlyphShape, MeshData, Plane, Seeds, StreamDirection, StreamOptions};
+use igv_scene::{GlyphOptions, GlyphShape, Levels, MeshData, Plane, Seeds, StreamDirection, StreamOptions};
 use serde_json::{Value, json};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -48,6 +48,21 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                     "name": {"type": "string"},
                 }),
                 &["field", "value"],
+            ),
+        },
+        CommandSpec {
+            name: "contour",
+            summary: "Several contour levels of a point field in one mesh, added to the scene. Of a volume: iso-surfaces (triangles). Of a surface mesh: iso-lines (line segments). The vertices carry a 'level' array (the level they lie on) next to the interpolated point fields, so the mesh can be coloured by level. Give values (explicit levels) or count (that many levels evenly spaced strictly inside the field's range, the ends excluded: count 3 over 0..1 gives 0.25, 0.5, 0.75). Vector fields are contoured by magnitude. Levels that hit nothing add nothing but are listed in levels. For one level of a volume, iso_surface does the same.",
+            params: obj(
+                json!({
+                    "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
+                    "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes (iso-lines) instead of a volume."},
+                    "field": {"type": "string", "description": "Name of a point array."},
+                    "values": {"type": "array", "items": {"type": "number"}, "minItems": 1, "maxItems": 1000, "description": "Explicit levels. Give this or count."},
+                    "count": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Number of evenly spaced levels inside the field's range. Give this or values."},
+                    "name": {"type": "string"},
+                }),
+                &["field"],
             ),
         },
         CommandSpec {
@@ -184,6 +199,7 @@ impl Session {
             "probe" => return self.probe_command(p),
             "line_plot" => return self.line_plot_command(p),
             "streamlines" => return self.streamlines_command(p),
+            "contour" => return self.contour_command(p),
             _ => {}
         }
         let (mesh, from) = if name == "glyphs" {
@@ -399,6 +415,32 @@ impl Session {
         out["curves"] = json!(r.lines.len());
         out["total_length"] = json!(r.lines.iter().map(|l| l.length).sum::<f64>());
         out["stops"] = Value::Object(stops);
+        Ok(out)
+    }
+}
+
+impl Session {
+    fn contour_command(&mut self, p: &Value) -> Result<Value, CommandError> {
+        let field = str_param(p, "field")?;
+        let levels = match (p.get("values"), p.get("count")) {
+            (Some(_), Some(_)) => return Err(CommandError::params("give values or count, not both")),
+            (None, None) => return Err(CommandError::params("give values (explicit levels) or count (evenly spaced levels)")),
+            (Some(v), None) => {
+                let a = v.as_array().ok_or_else(|| CommandError::params("values must be an array of numbers"))?;
+                let a: Option<Vec<f64>> = a.iter().map(|x| x.as_f64().filter(|f| f.is_finite())).collect();
+                Levels::Values(a.ok_or_else(|| CommandError::params("values must be finite numbers"))?)
+            }
+            (None, Some(_)) => Levels::Count(index(p, "count")?.unwrap_or(0)),
+        };
+        let src = self.cfd_source(p)?;
+        let from = Self::source_label(&src);
+        let r = match src {
+            Source::Volume(i) => igv_scene::contours(&self.scene.volumes[i], field, &levels),
+            Source::Mesh(i) => igv_scene::contour_lines(&self.scene.meshes[i], field, &levels),
+        }
+        .map_err(|e| CommandError::new("invalid_params", e))?;
+        let mut out = self.add_result(r.mesh, from, p);
+        out["levels"] = json!(r.levels);
         Ok(out)
     }
 }
@@ -888,5 +930,81 @@ mod tests {
         assert_eq!(s2.scene.meshes.len(), s.scene.meshes.len());
         assert_eq!(s2.scene.meshes[0].positions, s.scene.meshes[0].positions);
         assert!(h["commands"].as_array().unwrap().iter().all(|c| c["name"] == "streamlines"));
+    }
+
+    #[test]
+    fn contour_command() {
+        let mut s = session();
+        assert_eq!(s.execute("contour", json!({"field": "p", "count": 3})).unwrap_err().code, "not_found");
+        s.scene.volumes.push(cube());
+
+        let r = s.execute("contour", json!({"field": "p", "count": 3, "name": "levels"})).unwrap();
+        assert_eq!(r["added"], true);
+        assert_eq!(r["source"], "volume 0");
+        assert_eq!(r["name"], "levels");
+        assert_eq!(r["levels"], json!([0.25, 0.5, 0.75]));
+        let m = &s.scene.meshes[r["mesh"].as_u64().unwrap() as usize];
+        assert!((area(m) - 3.0).abs() < 1e-5);
+        let level = m.scalars.iter().find(|a| a.name == "level").unwrap();
+        assert_eq!(level.units.as_deref(), Some("Pa"));
+        assert!(level.values.iter().zip(&m.positions).all(|(l, p)| (l - p[0]).abs() < 1e-6));
+        assert!(r["arrays"].as_array().unwrap().iter().any(|a| a == "level"));
+
+        // explicit values; a miss is listed but adds nothing
+        let r = s.execute("contour", json!({"field": "p", "values": [0.5, 7.0]})).unwrap();
+        assert_eq!(r["levels"], json!([0.5, 7.0]));
+        assert!((area(&s.scene.meshes[r["mesh"].as_u64().unwrap() as usize]) - 1.0).abs() < 1e-5);
+        let n = s.scene.meshes.len();
+        let r = s.execute("contour", json!({"field": "p", "values": [7.0]})).unwrap();
+        assert_eq!((r["added"].clone(), r["empty"].clone()), (json!(false), json!(true)));
+        assert_eq!(r["levels"], json!([7.0]));
+        assert_eq!(s.scene.meshes.len(), n);
+
+        // a surface mesh gives iso-lines
+        s.scene.add_mesh(
+            MeshData {
+                name: "tri".into(),
+                positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+                indices: vec![0, 1, 2],
+                scalars: vec![ScalarArray {
+                    name: "f".into(),
+                    location: ScalarLocation::Point,
+                    components: 1,
+                    values: vec![0.0, 4.0, 8.0],
+                    units: None,
+                }],
+                ..Default::default()
+            },
+            None,
+        );
+        let tri = s.scene.meshes.len() - 1;
+        let r = s.execute("contour", json!({"mesh": tri, "field": "f", "count": 3})).unwrap();
+        assert_eq!(r["source"], format!("mesh {tri}"));
+        assert_eq!(r["triangles"], 0);
+        assert_eq!(r["line_segments"], 3);
+        assert_eq!(r["levels"], json!([2.0, 4.0, 6.0]));
+
+        let code = |s: &mut crate::Session, p: serde_json::Value| s.execute("contour", p).unwrap_err().code;
+        assert_eq!(code(&mut s, json!({"count": 3})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p"})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p", "count": 3, "values": [0.5]})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p", "count": 0})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p", "count": 2.5})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p", "values": []})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p", "values": [0.5, "x"]})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p", "values": 0.5})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "nope", "count": 2})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "p", "count": 2, "volume": 3})), "not_found");
+        assert_eq!(code(&mut s, json!({"field": "p", "count": 2, "mesh": 99})), "not_found");
+        assert_eq!(code(&mut s, json!({"field": "p", "count": 2, "volume": 0, "mesh": 0})), "invalid_params");
+
+        // the four successful calls are recorded for replay, the failures are not
+        let h = s.execute("history", json!({})).unwrap();
+        let names: Vec<_> = h["commands"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["contour"; 4]);
+        let mut s2 = session();
+        s2.scene.volumes.push(cube());
+        s2.execute("replay", json!({"commands": h["commands"].as_array().unwrap()[..3]})).unwrap();
+        assert_eq!(s2.scene.meshes.len(), 2);
     }
 }
