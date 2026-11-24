@@ -320,13 +320,6 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         ones that follow walls, coloured by a field;
   - [ ] probes (the field value at a point) and line plots (values along a segment);
   - [ ] a per-patch report (area-weighted mean, flux, pressure drop between patches) and a field calculator.
-- [ ] **Blocked on the converter: volume cells.** Its VTK readers parse CELLS and CELL_TYPES, but `build`
-      (iron-formats/src/vtk.rs, around lines 416-466) keeps only boundary faces. Interior cells, their connectivity and
-      interior cell data are dropped, and iron-geom's `Document` has no volume entity. Ask the converter session for
-      `Document.volumes: Vec<VolumeMesh>` (positions, cell types, connectivity and offsets, point and cell attributes
-      on their own domains), filled by the legacy and XML readers next to the boundary surface. Until then, igv can
-      build the slice, clip and iso-surface passes against its own `VolumeMesh` with synthetic tests, plus a
-      surface-mesh slice (line segments) that works today.
 - [ ] OpenFOAM results: start from `foamToVTK` output (VTU and VTM, which already load). A native case reader
       (polyMesh and time directories) belongs to the converter session. Add a small case (lid-driven cavity or a
       mixing elbow) with goldens.
