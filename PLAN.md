@@ -318,7 +318,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] vector glyphs (arrows scaled and coloured by a vector field): `igv_scene::glyphs` (`glyphs_mesh`, `glyphs_volume`, `glyphs_normals`) and the `glyphs` command;
   - [ ] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), including
         ones that follow walls, coloured by a field;
-  - [ ] probes (the field value at a point) and line plots (values along a segment);
+  - [x] probes (the field value at a point) and line plots (values along a segment): `igv_scene::probe` and the `probe` and `line_plot` commands (they return data and add nothing to the scene; linear scan, no spatial index yet);
   - [ ] a per-patch report (area-weighted mean, flux, pressure drop between patches) and a field calculator.
 - [ ] OpenFOAM results: start from `foamToVTK` output (VTU and VTM, which already load). A native case reader
       (polyMesh and time directories) belongs to the converter session. Add a small case (lid-driven cavity or a
