@@ -22,7 +22,7 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 129 | 96 | 33 |
+| 1. Options (`03-OPTIONS.md`) | 129 | 98 | 31 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 58 | 18 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 35 | 12 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
@@ -31,7 +31,7 @@ Sources (read-only):
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 33 todo options, 3 are plugin options marked `n/a`.
+Of the 31 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
