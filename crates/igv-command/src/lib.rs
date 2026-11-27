@@ -5,11 +5,14 @@
 //! anything a person can do, an agent can do, and the other way round.
 
 mod cfd;
+mod cfd_job;
 pub mod filegroups;
+mod fileload;
 mod optmap;
 mod pick;
 pub mod reference;
 mod script;
+mod series;
 pub mod template;
 pub mod verbose;
 
@@ -25,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use cfd_job::{CfdJob, PreparedCfd};
 pub use filegroups::{FileGroups, GroupOptions, MultiFileMode};
+pub use fileload::{FileLoad, PreparedFileLoad};
 pub use optmap::option_names;
 pub use pick::{PickHit, pick};
 pub use script::{SCRIPT_COMMANDS, expand_alias_line, tokenize, valid_alias_name};
@@ -74,9 +79,13 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "open",
-            summary: "Load a file (any format IronGeometryConverter reads). Replaces the scene unless append is true.",
+            summary: "Load a file or the chosen frame of a .series manifest. Append merges ordinary files into the scene or adds all frames of a series to the file groups.",
             params: obj(
-                json!({"path": {"type": "string"}, "append": {"type": "boolean", "default": false}}),
+                json!({
+                    "path": {"type": "string"},
+                    "append": {"type": "boolean", "default": false},
+                    "frame": {"type": "integer", "minimum": 0, "description": "Zero-based snapshot of a .series manifest. Defaults to its first snapshot."},
+                }),
                 &["path"],
             ),
         },
@@ -469,7 +478,13 @@ impl Session {
             if self.files.is_empty() {
                 self.history.push(json!({"name": "clear", "params": {}}));
             }
-            for (i, f) in self.files.iter().enumerate() {
+            let start = if let Some(frame) = self.groups.current_frame().filter(|_| !self.files.is_empty()) {
+                self.history.push(json!({"name": "open", "params": {"path": frame.manifest, "frame": frame.index}}));
+                1
+            } else {
+                0
+            };
+            for (i, f) in self.files.iter().enumerate().skip(start) {
                 self.history.push(json!({"name": "open", "params": {"path": f, "append": i > 0}}));
             }
             return result;
@@ -490,6 +505,8 @@ impl Session {
                     | "list_scene"
                     | "probe"
                     | "line_plot"
+                    | "boundary_plot"
+                    | "report"
             )
         {
             self.history.push(json!({"name": name, "params": params}));
@@ -503,7 +520,15 @@ impl Session {
             "open" => {
                 let path = str_param(p, "path")?;
                 let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
-                self.open(Path::new(path), append)
+                let frame = p
+                    .get("frame")
+                    .map(|v| {
+                        v.as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or_else(|| CommandError::params("frame must be a non-negative integer"))
+                    })
+                    .transpose()?;
+                self.open_at(Path::new(path), append, frame)
             }
             "reload" => {
                 // Load into a scratch state first; on failure the current scene and file list stay intact.
@@ -517,6 +542,7 @@ impl Session {
                         fresh.merge(loaded);
                     }
                 }
+                add_frame_metadata(&mut fresh, self.groups.current_frame());
                 self.scene = fresh;
                 Ok(self.scene.stats())
             }
@@ -895,7 +921,8 @@ impl Session {
                 let b = vec3_param(p, "b")?.ok_or_else(|| CommandError::params("give a and b, or instance"))?;
                 Ok(json!({"distance": (DVec3::from(a) - DVec3::from(b)).length(), "units": self.scene.units}))
             }
-            "slice" | "clip" | "iso_surface" | "contour" | "glyphs" | "streamlines" | "probe" | "line_plot" => self.cfd_command(name, p),
+            "slice" | "clip" | "iso_surface" | "contour" | "glyphs" | "streamlines" | "probe" | "line_plot"
+            | "boundary_plot" | "calculate" | "report" => self.cfd_command(name, p),
             "history" => Ok(json!({"commands": self.history})),
             "replay" => {
                 let cmds = p
@@ -1037,18 +1064,44 @@ impl Session {
     }
 
     fn describe(&self) -> Value {
+        let mut formats = self.loader.formats();
+        formats.push(igv_scene::FormatInfo {
+            name: "ParaView file series".into(),
+            extensions: vec!["series".into()],
+            carries: "Ordered snapshots with physical times".into(),
+        });
         json!({
             "name": "IronGeometryVisualizer",
             "version": env!("CARGO_PKG_VERSION"),
-            "formats": self.loader.formats(),
+            "formats": formats,
             "backends": self.backend_names(),
             "unavailable_backends": self.unavailable,
             "commands": specs(),
         })
     }
 
-    /// Load a file. On success the camera is reset unless appending.
+    /// Load a file or the first snapshot of a series. Opening a new group resets the camera.
     pub fn open(&mut self, path: &Path, append: bool) -> Result<Value, CommandError> {
+        self.open_at(path, append, None)
+    }
+
+    fn open_at(&mut self, path: &Path, append: bool, frame: Option<usize>) -> Result<Value, CommandError> {
+        if series::is_manifest(path) {
+            let mut groups = if append { self.groups.clone() } else { FileGroups::default() };
+            let selected =
+                groups.add_series(path, frame, |_| true).map_err(|e| group_error(path, e))?.ok_or_else(|| {
+                    CommandError::new("not_found", format!("{} has no frame {}", path.display(), frame.unwrap_or(0)))
+                })?;
+            let previous = std::mem::replace(&mut self.groups, groups);
+            let result = self.load_file_group(Some(selected), false);
+            if result.is_err() {
+                self.groups = previous;
+            }
+            return result;
+        }
+        if frame.is_some() {
+            return Err(CommandError::params("frame requires a .series manifest"));
+        }
         let t = Instant::now();
         let loaded = self.loader.load(path).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
         if append {
@@ -1082,18 +1135,26 @@ impl Session {
         }
     }
 
-    /// Add a file or directory to the file groups (see `--multi-file-mode`) without loading it. Returns the index
-    /// of the last group touched, `None` for an empty directory.
+    /// Add a file or directory without loading it. Returns the group to load for the last input, or `None`
+    /// for an empty directory.
     pub fn add_path(&mut self, path: &Path) -> Result<Option<usize>, CommandError> {
-        self.groups
-            .add_path(path, &self.group_opts)
-            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", path.display())))
+        self.add_path_filtered(path, |_| true)
+    }
+
+    /// Add groups while applying an input filter to each file, including each snapshot named by a series.
+    pub fn add_path_filtered(
+        &mut self,
+        path: &Path,
+        include: impl FnMut(&Path) -> bool,
+    ) -> Result<Option<usize>, CommandError> {
+        self.groups.add_path_filtered(path, &self.group_opts, include).map_err(|e| group_error(path, e))
     }
 
     /// Load file group `index` (`None`: nothing left, so the scene is emptied), keeping or resetting the camera. A
     /// group that fails to load is an error, or with `--remove-empty-file-groups` is dropped and the next group
     /// is tried.
     pub fn load_file_group(&mut self, index: Option<usize>, keep_camera: bool) -> Result<Value, CommandError> {
+        let previous = self.groups.current();
         self.groups.set_current(index);
         loop {
             let Some(cur) = self.groups.current() else {
@@ -1118,7 +1179,8 @@ impl Session {
                 }
             }
             match (failure, scene) {
-                (None, Some(scene)) => {
+                (None, Some(mut scene)) => {
+                    add_frame_metadata(&mut scene, self.groups.frame(cur));
                     let cam = self.camera;
                     self.scene = scene;
                     self.files = paths;
@@ -1130,6 +1192,10 @@ impl Session {
                     let mut stats = self.scene.stats();
                     stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
                     stats["file_group"] = json!({"index": cur, "count": self.groups.len()});
+                    if let Some(frame) = self.groups.frame(cur) {
+                        stats["file_group"]["series"] =
+                            json!({"manifest": frame.manifest, "frame": frame.index, "time": frame.time});
+                    }
                     return Ok(stats);
                 }
                 (failure, _) => {
@@ -1138,6 +1204,7 @@ impl Session {
                         self.groups.remove_current();
                         continue;
                     }
+                    self.groups.set_current(previous);
                     return Err(failure.unwrap_or_else(|| CommandError::new("not_found", "the file group is empty")));
                 }
             }
@@ -1340,6 +1407,23 @@ fn str_param<'a>(p: &'a Value, k: &str) -> Result<&'a str, CommandError> {
         .ok_or_else(|| CommandError::params(format!("{k} is required and must be a string")))
 }
 
+fn group_error(path: &Path, error: std::io::Error) -> CommandError {
+    let code = match error.kind() {
+        std::io::ErrorKind::InvalidData => "parse_error",
+        std::io::ErrorKind::NotFound => "not_found",
+        _ => "io_error",
+    };
+    CommandError::new(code, format!("{}: {error}", path.display()))
+}
+
+fn add_frame_metadata(scene: &mut Scene, frame: Option<&filegroups::SeriesFrame>) {
+    if let Some(frame) = frame {
+        scene.metadata.insert("solver_time".into(), frame.time.to_string());
+        scene.metadata.insert("series_manifest".into(), frame.manifest.to_string_lossy().into_owned());
+        scene.metadata.insert("series_frame".into(), frame.index.to_string());
+    }
+}
+
 fn num(p: &Value, k: &str, default: f64) -> f64 {
     p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(default)
 }
@@ -1432,6 +1516,81 @@ mod tests {
 
     fn names(s: &Session) -> Vec<String> {
         s.files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    struct TestSeries(PathBuf);
+
+    impl TestSeries {
+        fn write(test: &str, text: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("igv-{test}-{}.vtm.series", std::process::id()));
+            std::fs::write(&path, text).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestSeries {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn file_series_keep_time_across_navigation_reload_and_replay() {
+        let manifest = TestSeries::write(
+            "timeline",
+            r#"{"file-series-version":"1.0","files":[
+                {"name":"init.vtu","time":0.125},
+                {"name":"snapshot/step.vtm","time":3},
+                {"name":"snapshot/step.vtm","time":9.5}
+            ]}"#,
+        );
+        let mut s = group_session("all", false);
+        let first = s.execute("open", json!({"path": manifest.0})).unwrap();
+        assert_eq!(first["file_group"]["count"], 3);
+        assert_eq!(first["metadata"]["solver_time"], "0.125");
+        assert_eq!(names(&s), ["init.vtu"]);
+
+        s.execute("set_camera", json!({"eye": [0, 0, 9], "target": [0, 0, 0], "up": [0, 1, 0]})).unwrap();
+        let second = s.execute("load_next_file_group", json!({"keep_camera": true})).unwrap();
+        assert_eq!(second["file_group"]["series"]["time"], 3.0);
+        assert!(s.files[0].ends_with(Path::new("snapshot").join("step.vtm")));
+        assert_eq!(s.camera.eye[2], 9.0);
+        let third = s.execute("load_next_file_group", json!({})).unwrap();
+        assert_eq!(third["file_group"]["series"]["frame"], 2);
+        assert_eq!(third["metadata"]["solver_time"], "9.5");
+        assert_eq!(s.execute("reload", json!({})).unwrap()["metadata"]["solver_time"], "9.5");
+
+        let history = s.execute("history", json!({})).unwrap();
+        let mut replay = session();
+        replay.execute("replay", json!({"commands": history["commands"]})).unwrap();
+        assert_eq!(replay.scene.metadata["solver_time"], "9.5");
+        assert_eq!(replay.groups.len(), 3);
+        let previous = replay.execute("load_previous_file_group", json!({})).unwrap();
+        assert_eq!(previous["metadata"]["solver_time"], "3");
+
+        let mut filtered = session();
+        let first = filtered.add_path_filtered(&manifest.0, |p| !p.ends_with("init.vtu")).unwrap();
+        assert_eq!(filtered.groups.len(), 2);
+        let stats = filtered.load_file_group(first, false).unwrap();
+        assert_eq!(stats["file_group"]["series"]["frame"], 1);
+    }
+
+    #[test]
+    fn failed_file_series_steps_leave_the_current_snapshot_loaded() {
+        let manifest = TestSeries::write(
+            "failure",
+            r#"{"file-series-version":"1.0","files":[{"name":"good.vtu","time":0},{"name":"bad.stl","time":1}]}"#,
+        );
+        let mut s = session();
+        s.open(&manifest.0, false).unwrap();
+        assert_eq!(s.execute("load_next_file_group", json!({})).unwrap_err().code, "not_found");
+        assert_eq!(s.groups.current(), Some(0));
+        assert_eq!(s.scene.metadata["solver_time"], "0");
+        assert_eq!(s.execute("open", json!({"path": manifest.0, "frame": 4})).unwrap_err().code, "not_found");
+        let empty = TestSeries::write("empty", r#"{"file-series-version":"1.0","files":[]}"#);
+        assert_eq!(s.open(&empty.0, false).unwrap_err().code, "parse_error");
+        assert_eq!(s.groups.len(), 2);
+        assert_eq!(names(&s), ["good.vtu"]);
     }
 
     #[test]
@@ -1535,7 +1694,10 @@ mod tests {
         let cmds = h["commands"].as_array().unwrap();
         assert_eq!(cmds.len(), 2);
         assert!(cmds.iter().all(|c| c["name"] == "open"));
-        assert_eq!((cmds[0]["params"]["append"].clone(), cmds[1]["params"]["append"].clone()), (json!(false), json!(true)));
+        assert_eq!(
+            (cmds[0]["params"]["append"].clone(), cmds[1]["params"]["append"].clone()),
+            (json!(false), json!(true))
+        );
         let mut fresh = session();
         fresh.execute("replay", json!({"commands": cmds})).unwrap();
         assert_eq!(fresh.scene.stats()["triangles"], 2);
@@ -1905,23 +2067,32 @@ mod tests {
         let mut s = Session::new(Arc::new(CubeLoader));
         s.add_backend("wgpu", Box::new(Spy(log.clone())));
         s.execute("open", json!({"path": "x.stl"})).unwrap();
-        s.run_script("set render.grid.enable true
+        s.run_script(
+            "set render.grid.enable true
 set ui.axis true
 set render.grid.reflection 0.5
 set render.axes_grid true
-")
-            .unwrap();
+",
+        )
+        .unwrap();
         assert!((s.options.grid_reflection - 0.5).abs() < 1e-6 && s.options.axes_grid);
-        s.run_script("take_screenshot
+        s.run_script(
+            "take_screenshot
 take_minimal_screenshot
 take_minimal_screenshot \"\"
-").ok();
+",
+        )
+        .ok();
         let l = log.lock().unwrap().clone();
         assert_eq!(l[0], (true, true, true, 1.0), "plain screenshot keeps the overlays");
         assert!(!l[1].0 && !l[1].1 && l[1].3 == 0.0, "minimal screenshot: no grid or axes, transparent: {:?}", l[1]);
         assert!(s.options.grid && s.options.axes && s.options.background[3] == 1.0, "options restored afterwards");
-        let e = s.run_script("take_minimal_screenshot a b
-").unwrap_err();
+        let e = s
+            .run_script(
+                "take_minimal_screenshot a b
+",
+            )
+            .unwrap_err();
         assert_eq!(e.code, "invalid_params");
     }
 

@@ -1,4 +1,5 @@
-//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `probe` and `line_plot`.
+//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `probe`, `line_plot`, `boundary_plot`,
+//! `calculate` (field calculator, adds an array) and `report` (per-patch statistics, data only).
 //!
 //! Each runs a pure CPU pass from `igv_scene::volume` over a volume (or, for `slice` and `clip`, a surface mesh) and
 //! adds the result to the scene as a new mesh, so colouring, export and the agent tools apply to it unchanged.
@@ -33,7 +34,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             name: "clip",
             summary: "Keep one half-space of the volume (as its closed outer surface, with the cut capped) or of a surface mesh (triangles cut at the plane) and add it as a new mesh. keep is the side the normal points to (positive, the default) or the other (negative).",
             params: obj(
-                plane_source(json!({"keep": {"type": "string", "enum": ["positive", "negative"], "default": "positive"}})),
+                plane_source(
+                    json!({"keep": {"type": "string", "enum": ["positive", "negative"], "default": "positive"}}),
+                ),
                 &["normal"],
             ),
         },
@@ -115,7 +118,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "probe",
-            summary: "Value of every field at a point. In a volume: the containing tetrahedron, point arrays interpolated barycentrically (found: false when the point is outside every cell). In a surface mesh: the closest point on the surface, interpolated on its triangle, with the distance to it. Returns data and adds nothing to the scene. method says which was used.",
+            summary: "Read fields at a point. A volume probe samples the containing tetrahedron. A mesh probe interpolates on the closest triangle or line segment and returns its position and distance from the query.",
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
@@ -127,7 +130,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "line_plot",
-            summary: "Sample one field at evenly spaced points from a to b (both included) and return [{t, x, y, z, value, inside}]. Points outside a volume have inside: false and value null; vector fields are plotted by magnitude. For a mesh, a point counts as inside when the closest surface point is within max_distance. Returns data and adds nothing to the scene.",
+            summary: "Sample a field at evenly spaced points along the straight path from a to b, including both endpoints. Volume samples must lie inside a cell. Mesh samples use the nearest triangle or line segment within max_distance. Vector fields are plotted by magnitude.",
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
@@ -136,9 +139,48 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                     "b": vec3.clone(),
                     "samples": {"type": "integer", "minimum": 2, "maximum": 100000, "default": 50},
                     "field": {"type": "string", "description": "Name of an array."},
-                    "max_distance": {"type": "number", "minimum": 0, "description": "Meshes only: how far from the surface still counts as inside. Default: 0.1% of the mesh bounds diagonal."},
+                    "max_distance": {"type": "number", "minimum": 0, "description": "Maximum distance to a triangle or line segment for a mesh sample. Defaults to 0.1% of the mesh bounds diagonal."},
                 }),
                 &["a", "b", "field"],
+            ),
+        },
+        CommandSpec {
+            name: "boundary_plot",
+            summary: "Sample a point field at equal arc-length intervals along a connected line path. Returns the path length, closure, sample coordinates and values. Both endpoints are included. Vector fields are plotted by magnitude.",
+            params: obj(
+                json!({
+                    "mesh": {"type": "integer", "minimum": 0, "default": 0, "description": "Index of the boundary or streamline mesh."},
+                    "path": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based path index. Junctions split the mesh into separate paths."},
+                    "samples": {"type": "integer", "minimum": 2, "maximum": 100000, "default": 50},
+                    "field": {"type": "string", "description": "Name of a point array."},
+                }),
+                &["field"],
+            ),
+        },
+        CommandSpec {
+            name: "calculate",
+            summary: "Field calculator: evaluate an expression per point (or per cell) of a volume or mesh and add the result as a new array named result_name (a scalar, or a 3-vector when the expression is one), so it can be coloured and used by the other passes. Expressions: numbers; array names, bare (p, U) or quoted for names with spaces (\"p\", 'U magnitude'); components U.x U.y U.z or U[0]; coordinates x y z; + - * / ^ (right-associative, binds tighter than unary minus), unary minus, parentheses; functions sqrt abs min max sin cos tan exp log pow mag dot cross and vec(a, b, c). Example: 0.5 * 1.2 * dot(U, U). Point and cell arrays cannot be mixed unless location says which: cell arrays are then averaged to the points, or point arrays to the cells. Errors give the position in the expression. A result with the same name and location replaces the old array.",
+            params: obj(
+                json!({
+                    "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
+                    "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes instead of a volume."},
+                    "expression": {"type": "string"},
+                    "result_name": {"type": "string", "description": "Name of the new array."},
+                    "location": {"type": "string", "enum": ["point", "cell"], "description": "Where to evaluate. Default: where the arrays in the expression live (point when there are none); required to mix point and cell arrays."},
+                }),
+                &["expression", "result_name"],
+            ),
+        },
+        CommandSpec {
+            name: "report",
+            summary: "Per-patch report: each surface mesh is a patch (igv loads each named mesh of a file separately; a name given as a string covers every mesh of that name). For each patch: area, area-weighted centroid, and for each requested field the area-weighted mean, min and max (of the magnitude for a vector), and for a 3-component field the mean vector and the flux, the integral of U.n over the patch with n the triangle normal as wound (reversed winding flips the sign). Point data is integrated exactly as linear on each triangle (mean of the vertex values times the area); cell data is constant per triangle. difference gives mean(from) - mean(to) for each field, for example the pressure drop from inlet to outlet. Returns data and adds nothing to the scene.",
+            params: obj(
+                json!({
+                    "meshes": {"type": "array", "items": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}]}, "description": "Patches: mesh indices or mesh names. Default: every mesh with triangles."},
+                    "fields": {"type": "array", "items": {"type": "string"}, "description": "Names of point or cell arrays (scalars or 3-vectors) to report."},
+                    "difference": {"type": "object", "properties": {"from": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}]}, "to": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}]}}, "required": ["from", "to"], "description": "Two patches (index or name); needs fields."},
+                }),
+                &[],
             ),
         },
     ]
@@ -198,8 +240,11 @@ impl Session {
         match name {
             "probe" => return self.probe_command(p),
             "line_plot" => return self.line_plot_command(p),
+            "boundary_plot" => return self.boundary_plot_command(p),
             "streamlines" => return self.streamlines_command(p),
             "contour" => return self.contour_command(p),
+            "calculate" => return self.calculate_command(p),
+            "report" => return self.report_command(p),
             _ => {}
         }
         let (mesh, from) = if name == "glyphs" {
@@ -234,7 +279,10 @@ impl Session {
         } else if name == "iso_surface" {
             let i = index(p, "volume")?.unwrap_or(0);
             let vol = self.scene.volumes.get(i).ok_or_else(|| {
-                CommandError::new("not_found", format!("no volume {i} (the scene has {} volumes)", self.scene.volumes.len()))
+                CommandError::new(
+                    "not_found",
+                    format!("no volume {i} (the scene has {} volumes)", self.scene.volumes.len()),
+                )
             })?;
             let field = str_param(p, "field")?;
             if p.get("value").and_then(Value::as_f64).is_none() {
@@ -290,7 +338,6 @@ impl Session {
     }
 }
 
-
 fn point_param(p: &Value, k: &str) -> Result<[f64; 3], CommandError> {
     vec3_param(p, k)?.ok_or_else(|| CommandError::params(format!("{k} is required: [x, y, z]")))
 }
@@ -309,6 +356,31 @@ fn field_json(f: &igv_scene::FieldValue) -> Value {
     v
 }
 
+fn mesh_probe_method(mesh: &MeshData) -> &'static str {
+    match (mesh.indices.len() >= 3, mesh.lines.len() >= 2) {
+        (true, true) => "closest_primitive",
+        (false, true) => igv_scene::ProbeMethod::ClosestSegment.name(),
+        _ => igv_scene::ProbeMethod::ClosestTriangle.name(),
+    }
+}
+
+fn plot_sample_count(p: &Value) -> Result<usize, CommandError> {
+    let samples = index(p, "samples")?.unwrap_or(50);
+    if !(2..=100_000).contains(&samples) {
+        return Err(CommandError::params("samples must be between 2 and 100000"));
+    }
+    Ok(samples)
+}
+
+fn plot_range(values: impl Iterator<Item = f32>) -> Value {
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for value in values.filter(|v| v.is_finite()) {
+        lo = lo.min(value);
+        hi = hi.max(value);
+    }
+    if lo <= hi { json!([lo, hi]) } else { Value::Null }
+}
+
 impl Session {
     fn source_label(src: &Source) -> String {
         match src {
@@ -321,20 +393,29 @@ impl Session {
         let point = point_param(p, "point")?;
         let src = self.cfd_source(p)?;
         let from = Self::source_label(&src);
-        let (method, probe) = match src {
-            Source::Volume(i) => (igv_scene::ProbeMethod::TetContainment, igv_scene::probe_volume(&self.scene.volumes[i], point)),
-            Source::Mesh(i) => (igv_scene::ProbeMethod::ClosestTriangle, igv_scene::probe_mesh(&self.scene.meshes[i], point)),
+        let (method, missing, probe) = match src {
+            Source::Volume(i) => (
+                igv_scene::ProbeMethod::TetContainment.name(),
+                "the point is outside every cell of the volume",
+                igv_scene::probe_volume(&self.scene.volumes[i], point),
+            ),
+            Source::Mesh(i) => {
+                let mesh = &self.scene.meshes[i];
+                (
+                    mesh_probe_method(mesh),
+                    "mesh probes require valid triangles or line segments",
+                    igv_scene::probe_mesh(mesh, point),
+                )
+            }
         };
         let Some(probe) = probe else {
-            let why = match method {
-                igv_scene::ProbeMethod::TetContainment => "the point is outside every cell of the volume",
-                igv_scene::ProbeMethod::ClosestTriangle => "the mesh has no triangles",
-            };
-            return Ok(json!({"found": false, "inside": false, "source": from, "point": point, "method": method.name(), "fields": [], "message": why}));
+            return Ok(
+                json!({"found": false, "inside": false, "source": from, "point": point, "method": method, "fields": [], "message": missing}),
+            );
         };
         Ok(json!({
             "found": true,
-            "inside": method == igv_scene::ProbeMethod::TetContainment,
+            "inside": probe.method == igv_scene::ProbeMethod::TetContainment,
             "source": from,
             "point": point,
             "method": probe.method.name(),
@@ -348,15 +429,12 @@ impl Session {
         let a = point_param(p, "a")?;
         let b = point_param(p, "b")?;
         let field = str_param(p, "field")?;
-        let samples = index(p, "samples")?.unwrap_or(50);
-        if !(2..=100_000).contains(&samples) {
-            return Err(CommandError::params("samples must be between 2 and 100000"));
-        }
+        let samples = plot_sample_count(p)?;
         let src = self.cfd_source(p)?;
         let from = Self::source_label(&src);
         let (method, result) = match src {
             Source::Volume(i) => (
-                igv_scene::ProbeMethod::TetContainment,
+                igv_scene::ProbeMethod::TetContainment.name(),
                 igv_scene::line_plot_volume(&self.scene.volumes[i], a, b, samples, field),
             ),
             Source::Mesh(i) => {
@@ -368,27 +446,50 @@ impl Session {
                         .filter(|x| x.is_finite() && *x >= 0.0)
                         .ok_or_else(|| CommandError::params("max_distance must be a non-negative number"))?,
                 };
-                (igv_scene::ProbeMethod::ClosestTriangle, igv_scene::line_plot_mesh(mesh, a, b, samples, field, max_distance))
+                (mesh_probe_method(mesh), igv_scene::line_plot_mesh(mesh, a, b, samples, field, max_distance))
             }
         };
         let plot = result.map_err(|e| CommandError::new("invalid_params", e))?;
         let inside = plot.iter().filter(|s| s.inside).count();
-        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-        for v in plot.iter().filter_map(|s| s.value).filter(|v| v.is_finite()) {
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
         Ok(json!({
             "source": from,
             "field": field,
-            "method": method.name(),
+            "method": method,
             "samples": plot
                 .iter()
                 .map(|s| json!({"t": s.t, "x": s.point[0], "y": s.point[1], "z": s.point[2], "value": s.value, "inside": s.inside}))
                 .collect::<Vec<_>>(),
             "count": plot.len(),
             "inside_count": inside,
-            "range": if lo <= hi { json!([lo, hi]) } else { Value::Null },
+            "range": plot_range(plot.iter().filter_map(|s| s.value)),
+        }))
+    }
+
+    fn boundary_plot_command(&self, p: &Value) -> Result<Value, CommandError> {
+        let field = str_param(p, "field")?;
+        let samples = plot_sample_count(p)?;
+        let path = index(p, "path")?.unwrap_or(0);
+        let mesh_index = index(p, "mesh")?.unwrap_or(0);
+        let mesh = self.scene.meshes.get(mesh_index).ok_or_else(|| {
+            CommandError::new(
+                "not_found",
+                format!("no mesh {mesh_index} (the scene has {} meshes)", self.scene.meshes.len()),
+            )
+        })?;
+        let profile = igv_scene::boundary_plot(mesh, path, samples, field).map_err(CommandError::params)?;
+        Ok(json!({
+            "source": format!("mesh {mesh_index}"),
+            "field": field,
+            "field_units": profile.units,
+            "path": path,
+            "path_count": profile.path_count,
+            "closed": profile.closed,
+            "length": profile.length,
+            "count": profile.samples.len(),
+            "range": plot_range(profile.samples.iter().filter_map(|s| s.value)),
+            "samples": profile.samples.iter().map(|s| json!({
+                "distance": s.distance, "x": s.point[0], "y": s.point[1], "z": s.point[2], "value": s.value,
+            })).collect::<Vec<_>>(),
         }))
     }
 }
@@ -401,7 +502,10 @@ impl Session {
         let seeds = seeds_param(p)?;
         let o = stream_options(p)?;
         let vol = self.scene.volumes.get(i).ok_or_else(|| {
-            CommandError::new("not_found", format!("no volume {i} (the scene has {} volumes)", self.scene.volumes.len()))
+            CommandError::new(
+                "not_found",
+                format!("no volume {i} (the scene has {} volumes)", self.scene.volumes.len()),
+            )
         })?;
         let r = igv_scene::streamlines(vol, field, &seeds, &o).map_err(|e| CommandError::new("invalid_params", e))?;
         let mut stops = serde_json::Map::new();
@@ -424,7 +528,9 @@ impl Session {
         let field = str_param(p, "field")?;
         let levels = match (p.get("values"), p.get("count")) {
             (Some(_), Some(_)) => return Err(CommandError::params("give values or count, not both")),
-            (None, None) => return Err(CommandError::params("give values (explicit levels) or count (evenly spaced levels)")),
+            (None, None) => {
+                return Err(CommandError::params("give values (explicit levels) or count (evenly spaced levels)"));
+            }
             (Some(v), None) => {
                 let a = v.as_array().ok_or_else(|| CommandError::params("values must be an array of numbers"))?;
                 let a: Option<Vec<f64>> = a.iter().map(|x| x.as_f64().filter(|f| f.is_finite())).collect();
@@ -497,7 +603,9 @@ fn seeds_param(p: &Value) -> Result<Seeds, CommandError> {
             nv: count("nv", None)?,
         }),
         "inlet" => Ok(Seeds::Inlet { max_count: count("max_count", Some(100))? }),
-        other => Err(CommandError::params(format!("seeds.type must be points, line, disc, rect or inlet, not '{other}'"))),
+        other => {
+            Err(CommandError::params(format!("seeds.type must be points, line, disc, rect or inlet, not '{other}'")))
+        }
     }
 }
 
@@ -574,6 +682,178 @@ fn glyph_options(p: &Value) -> Result<GlyphOptions, CommandError> {
     Ok(o)
 }
 
+fn calc_error(e: igv_scene::CalcError) -> CommandError {
+    CommandError::params(e.to_string())
+}
+
+/// A patch named by a mesh index or by a mesh name (every mesh of that name).
+enum PatchRef {
+    Index(usize),
+    Name(String),
+}
+
+fn patch_ref(v: &Value) -> Result<PatchRef, CommandError> {
+    if let Some(i) = v.as_u64() {
+        Ok(PatchRef::Index(i as usize))
+    } else if let Some(s) = v.as_str() {
+        Ok(PatchRef::Name(s.to_string()))
+    } else {
+        Err(CommandError::params("a patch is a mesh index (integer) or a mesh name (string)"))
+    }
+}
+
+fn location_name(l: igv_scene::ScalarLocation) -> &'static str {
+    match l {
+        igv_scene::ScalarLocation::Point => "point",
+        igv_scene::ScalarLocation::Cell => "cell",
+    }
+}
+
+impl Session {
+    fn calculate_command(&mut self, p: &Value) -> Result<Value, CommandError> {
+        let expression = str_param(p, "expression")?;
+        let result_name = str_param(p, "result_name")?;
+        let location = match p.get("location") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_str() {
+                Some("point") => Some(igv_scene::ScalarLocation::Point),
+                Some("cell") => Some(igv_scene::ScalarLocation::Cell),
+                _ => return Err(CommandError::params("location must be 'point' or 'cell'")),
+            },
+        };
+        let src = self.cfd_source(p)?;
+        let from = Self::source_label(&src);
+        let (info, arrays) = match src {
+            Source::Volume(i) => {
+                let v = std::sync::Arc::make_mut(&mut self.scene.volumes[i]);
+                let info = igv_scene::calculate_volume(v, expression, result_name, location).map_err(calc_error)?;
+                (info, v.scalars.iter().map(|a| a.name.clone()).collect::<Vec<_>>())
+            }
+            Source::Mesh(i) => {
+                let m = std::sync::Arc::make_mut(&mut self.scene.meshes[i]);
+                let info = igv_scene::calculate_mesh(m, expression, result_name, location).map_err(calc_error)?;
+                (info, m.scalars.iter().map(|a| a.name.clone()).collect::<Vec<_>>())
+            }
+        };
+        self.scene.touch();
+        Ok(json!({
+            "source": from,
+            "name": info.name,
+            "location": location_name(info.location),
+            "components": info.components,
+            "count": info.count,
+            "range": info.range.map_or(Value::Null, |(lo, hi)| json!([lo, hi])),
+            "arrays": arrays,
+        }))
+    }
+
+    /// The label and mesh indices of a patch.
+    fn resolve_patch(&self, r: &PatchRef) -> Result<(String, Vec<usize>), CommandError> {
+        match r {
+            PatchRef::Index(i) => match self.scene.meshes.get(*i) {
+                Some(m) => Ok((m.name.clone(), vec![*i])),
+                None => Err(CommandError::new(
+                    "not_found",
+                    format!("no mesh {i} (the scene has {} meshes)", self.scene.meshes.len()),
+                )),
+            },
+            PatchRef::Name(n) => {
+                let ids: Vec<usize> =
+                    self.scene.meshes.iter().enumerate().filter(|(_, m)| m.name == *n).map(|(i, _)| i).collect();
+                if ids.is_empty() {
+                    let names: Vec<&str> = self.scene.meshes.iter().map(|m| m.name.as_str()).collect();
+                    return Err(CommandError::new(
+                        "not_found",
+                        format!("no mesh named '{n}' (meshes: {})", names.join(", ")),
+                    ));
+                }
+                Ok((n.clone(), ids))
+            }
+        }
+    }
+
+    fn patch(&self, r: &PatchRef, fields: &[String]) -> Result<(igv_scene::PatchReport, Vec<usize>), CommandError> {
+        let (name, ids) = self.resolve_patch(r)?;
+        let meshes: Vec<&MeshData> = ids.iter().map(|&i| self.scene.meshes[i].as_ref()).collect();
+        let rep = igv_scene::patch_report(&name, &meshes, fields).map_err(CommandError::params)?;
+        Ok((rep, ids))
+    }
+
+    fn report_command(&mut self, p: &Value) -> Result<Value, CommandError> {
+        let fields: Vec<String> = match p.get("fields") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or_else(|| CommandError::params("fields must be strings")))
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(CommandError::params("fields must be an array of array names")),
+        };
+        let refs: Vec<PatchRef> = match p.get("meshes") {
+            None | Some(Value::Null) => (0..self.scene.meshes.len())
+                .filter(|&i| !self.scene.meshes[i].indices.is_empty())
+                .map(PatchRef::Index)
+                .collect(),
+            Some(Value::Array(a)) => a.iter().map(patch_ref).collect::<Result<_, _>>()?,
+            Some(_) => return Err(CommandError::params("meshes must be an array of mesh indices or names")),
+        };
+        if refs.is_empty() {
+            return Err(CommandError::new("not_found", "the scene has no meshes with triangles to report"));
+        }
+        let mut patches = Vec::new();
+        for r in &refs {
+            let (rep, ids) = self.patch(r, &fields)?;
+            patches.push(patch_json(&rep, &ids));
+        }
+        let mut out = json!({"patches": patches});
+        if let Some(d) = p.get("difference").filter(|d| !d.is_null()) {
+            if fields.is_empty() {
+                return Err(CommandError::params("difference needs fields"));
+            }
+            let get = |k: &str| {
+                d.get(k).ok_or_else(|| CommandError::params(format!("difference.{k} is required"))).and_then(patch_ref)
+            };
+            let (a, _) = self.patch(&get("from")?, &fields)?;
+            let (b, _) = self.patch(&get("to")?, &fields)?;
+            out["difference"] = json!({
+                "from": a.name,
+                "to": b.name,
+                "fields": igv_scene::mean_difference(&a, &b)
+                    .into_iter()
+                    .map(|(name, d)| json!({"name": name, "difference": d}))
+                    .collect::<Vec<_>>(),
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn patch_json(r: &igv_scene::PatchReport, ids: &[usize]) -> Value {
+    json!({
+        "name": r.name,
+        "meshes": ids,
+        "triangles": r.triangles,
+        "area": r.area,
+        "centroid": r.centroid,
+        "fields": r.fields.iter().map(|f| {
+            let mut v = json!({
+                "name": f.name,
+                "location": location_name(f.location),
+                "components": f.components,
+                "mean": f.mean,
+                "min": f.min,
+                "max": f.max,
+            });
+            if let Some(mv) = f.mean_vector {
+                v["mean_vector"] = json!(mv);
+            }
+            if let Some(fl) = f.flux {
+                v["flux"] = json!(fl);
+            }
+            v
+        }).collect::<Vec<_>>(),
+    })
+}
+
 fn summarize(m: &MeshData) -> Value {
     let b = m.bounds();
     json!({
@@ -626,7 +906,7 @@ mod tests {
     #[test]
     fn slice_clip_and_iso_add_meshes() {
         let mut s = session();
-        s.scene.volumes.push(cube());
+        s.scene.add_volume(cube());
 
         let r = s.execute("iso_surface", json!({"field": "p", "value": 0.5})).unwrap();
         assert_eq!(r["added"], true);
@@ -682,7 +962,7 @@ mod tests {
     fn errors_and_empty_results_are_structured() {
         let mut s = session();
         assert_eq!(s.execute("slice", json!({"normal": [1, 0, 0]})).unwrap_err().code, "not_found");
-        s.scene.volumes.push(cube());
+        s.scene.add_volume(cube());
         let code = |s: &mut crate::Session, name: &str, p: serde_json::Value| s.execute(name, p).unwrap_err().code;
         assert_eq!(code(&mut s, "slice", json!({})), "invalid_params");
         assert_eq!(code(&mut s, "slice", json!({"normal": [0, 0, 0]})), "invalid_params");
@@ -711,7 +991,7 @@ mod tests {
             values: v.positions.iter().flat_map(|p| [p[0] + 1.0, 0.0, 0.0]).collect(),
             units: None,
         });
-        s.scene.volumes.push(v);
+        s.scene.add_volume(v);
         let r = s.execute("glyphs", json!({"field": "U", "max_count": 3, "name": "g"})).unwrap();
         assert_eq!(r["added"], true);
         assert_eq!(r["source"], "volume 0");
@@ -735,7 +1015,7 @@ mod tests {
 
         // an all-zero field gives an empty result that adds nothing
         let n = s.scene.meshes.len();
-        s.scene.volumes[0].scalars[1].values.fill(0.0);
+        std::sync::Arc::make_mut(&mut s.scene.volumes[0]).scalars[1].values.fill(0.0);
         let r = s.execute("glyphs", json!({"field": "U"})).unwrap();
         assert_eq!(r["empty"], true);
         assert_eq!(s.scene.meshes.len(), n);
@@ -775,7 +1055,7 @@ mod tests {
     #[test]
     fn probe_command_on_a_volume() {
         let mut s = session();
-        s.scene.volumes.push(linear_cube());
+        s.scene.add_volume(linear_cube());
         let r = s.execute("probe", json!({"point": [0.1, 0.2, 0.3]})).unwrap();
         assert_eq!(r["found"], true);
         assert_eq!(r["inside"], true);
@@ -793,7 +1073,11 @@ mod tests {
         assert_eq!(r["fields"].as_array().unwrap().len(), 0);
         // nothing was added
         assert!(s.scene.meshes.is_empty() && s.scene.instances.is_empty());
-        assert_eq!(s.execute("history", json!({})).unwrap()["commands"].as_array().unwrap().len(), 0, "read-only commands are not replayed");
+        assert_eq!(
+            s.execute("history", json!({})).unwrap()["commands"].as_array().unwrap().len(),
+            0,
+            "read-only commands are not replayed"
+        );
     }
 
     #[test]
@@ -826,9 +1110,77 @@ mod tests {
     }
 
     #[test]
+    fn cfd_commands_sample_boundary_segments() {
+        let mut s = session();
+        s.scene.add_mesh(
+            MeshData {
+                name: "boundary".into(),
+                positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+                lines: vec![0, 1],
+                scalars: vec![ScalarArray {
+                    name: "Pressure".into(),
+                    location: ScalarLocation::Point,
+                    components: 1,
+                    values: vec![10.0, 30.0],
+                    units: None,
+                }],
+                ..Default::default()
+            },
+            None,
+        );
+        let probe = s.execute("probe", json!({"mesh": 0, "point": [1.0, 0.25, 0.0]})).unwrap();
+        assert_eq!(probe["method"], "closest_segment");
+        assert_eq!(probe["position"], json!([1.0, 0.0, 0.0]));
+        assert_eq!(probe["distance"], 0.25);
+        assert_eq!(probe["fields"][0]["values"], json!([20.0]));
+        let plot = s
+            .execute(
+                "line_plot",
+                json!({
+                    "mesh": 0, "a": [0.0, 0.25, 0.0], "b": [2.0, 0.25, 0.0],
+                    "field": "Pressure", "samples": 3, "max_distance": 0.3,
+                }),
+            )
+            .unwrap();
+        assert_eq!(plot["method"], "closest_segment");
+        assert_eq!(plot["inside_count"], 3);
+        assert_eq!(plot["samples"][1]["value"], 20.0);
+        assert_eq!(plot["range"], json!([10.0, 30.0]));
+        assert_eq!(s.scene.meshes.len(), 1);
+    }
+
+    #[test]
+    fn boundary_plot_command_returns_closed_path_samples_without_history() {
+        let mut s = session();
+        s.scene.add_mesh(
+            MeshData {
+                positions: vec![[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 4.0, 0.0]],
+                lines: vec![0, 1, 1, 2, 2, 0],
+                scalars: vec![ScalarArray {
+                    name: "Pressure".into(),
+                    location: ScalarLocation::Point,
+                    components: 1,
+                    values: vec![10.0, 13.0, 17.0],
+                    units: Some("Pa".into()),
+                }],
+                ..Default::default()
+            },
+            None,
+        );
+        let plot = s.execute("boundary_plot", json!({"mesh": 0, "field": "Pressure", "samples": 5})).unwrap();
+        assert_eq!(plot["length"], 12.0);
+        assert_eq!(plot["closed"], true);
+        assert_eq!(plot["path_count"], 1);
+        assert_eq!(plot["samples"][1], json!({"distance": 3.0, "x": 3.0, "y": 0.0, "z": 0.0, "value": 13.0}));
+        assert_eq!(plot["samples"][4]["value"], 10.0);
+        assert_eq!(plot["field_units"], "Pa");
+        assert_eq!(s.execute("history", json!({})).unwrap()["commands"], json!([]));
+    }
+
+    #[test]
     fn line_plot_command() {
         let mut s = session();
-        s.scene.volumes.push(linear_cube());
+        s.scene.add_volume(linear_cube());
         let r = s.execute("line_plot", json!({"a": [0, 0, 0], "b": [2, 0, 0], "samples": 5, "field": "p"})).unwrap();
         assert_eq!(r["count"], 5);
         assert_eq!(r["inside_count"], 3);
@@ -873,13 +1225,16 @@ mod tests {
         let mut s = session();
         let p = json!({"field": "U", "seeds": {"type": "points", "points": [[0.1, 0.5, 0.5]]}});
         assert_eq!(s.execute("streamlines", p.clone()).unwrap_err().code, "not_found");
-        s.scene.volumes.push(flow_cube());
+        s.scene.add_volume(flow_cube());
 
         let r = s.execute("streamlines", json!({"field": "U", "name": "sl", "seeds": {"type": "line", "a": [0.1, 0.2, 0.5], "b": [0.1, 0.8, 0.5], "count": 3}})).unwrap();
         assert_eq!(r["added"], true);
         assert_eq!(r["source"], "volume 0");
         assert_eq!(r["name"], "sl");
-        assert_eq!((r["seeds"].clone(), r["seeds_outside"].clone(), r["curves"].clone()), (json!(3), json!(0), json!(3)));
+        assert_eq!(
+            (r["seeds"].clone(), r["seeds_outside"].clone(), r["curves"].clone()),
+            (json!(3), json!(0), json!(3))
+        );
         assert_eq!(r["stops"], json!({"left_volume": 3}));
         assert!((r["total_length"].as_f64().unwrap() - 2.7).abs() < 0.01);
         assert_eq!(r["triangles"], 0);
@@ -904,8 +1259,13 @@ mod tests {
 
         // seeds outside the volume are counted; with none inside the result is empty and nothing is added
         let n = s.scene.meshes.len();
-        let r = s.execute("streamlines", json!({"field": "U", "seeds": {"type": "points", "points": [[5, 5, 5]]}})).unwrap();
-        assert_eq!((r["added"].clone(), r["empty"].clone(), r["seeds_outside"].clone()), (json!(false), json!(true), json!(1)));
+        let r = s
+            .execute("streamlines", json!({"field": "U", "seeds": {"type": "points", "points": [[5, 5, 5]]}}))
+            .unwrap();
+        assert_eq!(
+            (r["added"].clone(), r["empty"].clone(), r["seeds_outside"].clone()),
+            (json!(false), json!(true), json!(1))
+        );
         assert_eq!(s.scene.meshes.len(), n);
 
         let code = |s: &mut crate::Session, p: serde_json::Value| s.execute("streamlines", p).unwrap_err().code;
@@ -915,17 +1275,26 @@ mod tests {
         assert_eq!(code(&mut s, json!({"field": "p", "seeds": {"type": "inlet"}})), "invalid_params");
         assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "spiral"}})), "invalid_params");
         assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "line", "a": [0, 0, 0]}})), "invalid_params");
-        assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "points", "points": [[1, 2]]}})), "invalid_params");
-        assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "inlet"}, "direction": "up"})), "invalid_params");
+        assert_eq!(
+            code(&mut s, json!({"field": "U", "seeds": {"type": "points", "points": [[1, 2]]}})),
+            "invalid_params"
+        );
+        assert_eq!(
+            code(&mut s, json!({"field": "U", "seeds": {"type": "inlet"}, "direction": "up"})),
+            "invalid_params"
+        );
         assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "inlet"}, "max_steps": 0})), "invalid_params");
         assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "inlet"}, "tubes": -1})), "invalid_params");
-        assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "inlet"}, "tubes": 1, "tube_sides": 2})), "invalid_params");
+        assert_eq!(
+            code(&mut s, json!({"field": "U", "seeds": {"type": "inlet"}, "tubes": 1, "tube_sides": 2})),
+            "invalid_params"
+        );
         assert_eq!(code(&mut s, json!({"field": "U", "seeds": {"type": "inlet"}, "volume": 4})), "not_found");
 
         // recorded for replay: the history rebuilds the same meshes in a fresh session
         let h = s.execute("history", json!({})).unwrap();
         let mut s2 = session();
-        s2.scene.volumes.push(flow_cube());
+        s2.scene.add_volume(flow_cube());
         s2.execute("replay", h.clone()).unwrap();
         assert_eq!(s2.scene.meshes.len(), s.scene.meshes.len());
         assert_eq!(s2.scene.meshes[0].positions, s.scene.meshes[0].positions);
@@ -936,7 +1305,7 @@ mod tests {
     fn contour_command() {
         let mut s = session();
         assert_eq!(s.execute("contour", json!({"field": "p", "count": 3})).unwrap_err().code, "not_found");
-        s.scene.volumes.push(cube());
+        s.scene.add_volume(cube());
 
         let r = s.execute("contour", json!({"field": "p", "count": 3, "name": "levels"})).unwrap();
         assert_eq!(r["added"], true);
@@ -1003,8 +1372,167 @@ mod tests {
         let names: Vec<_> = h["commands"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["contour"; 4]);
         let mut s2 = session();
-        s2.scene.volumes.push(cube());
+        s2.scene.add_volume(cube());
         s2.execute("replay", json!({"commands": h["commands"].as_array().unwrap()[..3]})).unwrap();
         assert_eq!(s2.scene.meshes.len(), 2);
+    }
+
+    fn patch(name: &str, z: f32, flip: bool, p: f32) -> MeshData {
+        let positions = vec![[0.0, 0.0, z], [1.0, 0.0, z], [1.0, 1.0, z], [0.0, 1.0, z]];
+        MeshData {
+            name: name.into(),
+            scalars: vec![
+                ScalarArray {
+                    name: "p".into(),
+                    location: ScalarLocation::Point,
+                    components: 1,
+                    values: vec![p; 4],
+                    units: None,
+                },
+                ScalarArray {
+                    name: "U".into(),
+                    location: ScalarLocation::Point,
+                    components: 3,
+                    values: [0.0, 0.0, 2.0].repeat(4),
+                    units: None,
+                },
+            ],
+            positions,
+            indices: if flip { vec![0, 2, 1, 0, 3, 2] } else { vec![0, 1, 2, 0, 2, 3] },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn calculate_command() {
+        let mut s = session();
+        s.scene.add_volume(linear_cube());
+        let r = s.execute("calculate", json!({"expression": "p * 2 + x", "result_name": "q"})).unwrap();
+        assert_eq!(r["source"], "volume 0");
+        assert_eq!(r["name"], "q");
+        assert_eq!(r["location"], "point");
+        assert_eq!(r["components"], 1);
+        assert_eq!(r["count"], 8);
+        let v = &s.scene.volumes[0];
+        let q = v.scalars.iter().find(|a| a.name == "q").unwrap();
+        for (i, pos) in v.positions.iter().enumerate() {
+            let p = pos[0] + 2.0 * pos[1] + 3.0 * pos[2];
+            assert!((q.values[i] - (2.0 * p + pos[0])).abs() < 1e-5);
+        }
+        // a vector result, on a mesh
+        s.scene.add_mesh(patch("a", 0.0, false, 1.0), None);
+        let r = s
+            .execute("calculate", json!({"mesh": 0, "expression": "U * 2", "result_name": "V", "location": "point"}))
+            .unwrap();
+        assert_eq!((r["components"].as_u64(), r["source"].as_str()), (Some(3), Some("mesh 0")));
+        assert_eq!(r["range"], json!([4.0, 4.0]));
+        assert!(r["arrays"].as_array().unwrap().iter().any(|n| n == "V"));
+        // the new array is visible to the other passes
+        let r = s.execute("probe", json!({"mesh": 0, "point": [0.5, 0.5, 0.0]})).unwrap();
+        assert!(r["fields"].as_array().unwrap().iter().any(|f| f["name"] == "V"));
+        // recorded for replay (the probe is not)
+        let h = s.execute("history", json!({})).unwrap();
+        assert_eq!(h["commands"].as_array().unwrap().len(), 2);
+        assert_eq!(h["commands"][0]["name"], "calculate");
+    }
+
+    #[test]
+    fn calculate_command_errors() {
+        let mut s = session();
+        let e = s.execute("calculate", json!({"expression": "1", "result_name": "q"})).unwrap_err();
+        assert_eq!(e.code, "not_found");
+        s.scene.add_mesh(patch("a", 0.0, false, 1.0), None);
+        let e = s.execute("calculate", json!({"expression": "p +", "result_name": "q"})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+        assert!(e.message.contains("at position 4"), "{}", e.message);
+        let e = s.execute("calculate", json!({"expression": "nope", "result_name": "q"})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+        assert!(e.message.contains("no array named 'nope'"));
+        let e = s.execute("calculate", json!({"expression": "1", "result_name": "q", "location": "edge"})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+        assert_eq!(s.execute("calculate", json!({"expression": "1"})).unwrap_err().code, "invalid_params");
+        assert_eq!(
+            s.execute("calculate", json!({"mesh": 4, "expression": "1", "result_name": "q"})).unwrap_err().code,
+            "not_found"
+        );
+        // failed commands are not recorded and change nothing
+        assert!(s.execute("history", json!({})).unwrap()["commands"].as_array().unwrap().is_empty());
+        assert_eq!(s.scene.meshes[0].scalars.len(), 2);
+        // mixing locations
+        std::sync::Arc::make_mut(&mut s.scene.meshes[0]).scalars.push(ScalarArray {
+            name: "c".into(),
+            location: ScalarLocation::Cell,
+            components: 1,
+            values: vec![1.0, 3.0],
+            units: None,
+        });
+        let e = s.execute("calculate", json!({"expression": "p + c", "result_name": "q"})).unwrap_err();
+        assert!(e.message.contains("location"), "{}", e.message);
+        let r = s.execute("calculate", json!({"expression": "p + c", "result_name": "q", "location": "cell"})).unwrap();
+        assert_eq!((r["location"].as_str(), r["count"].as_u64()), (Some("cell"), Some(2)));
+        assert_eq!(s.scene.meshes[0].scalars.last().unwrap().values, vec![2.0, 4.0]);
+    }
+
+    #[test]
+    fn report_command() {
+        let mut s = session();
+        s.scene.add_mesh(patch("inlet", 0.0, false, 105.0), None);
+        s.scene.add_mesh(patch("outlet", 1.0, true, 40.0), None);
+        s.scene.add_mesh(patch("wall", 2.0, false, 1.0), None);
+        let r = s.execute("report", json!({"fields": ["p", "U"]})).unwrap();
+        let ps = r["patches"].as_array().unwrap();
+        assert_eq!(ps.len(), 3);
+        assert_eq!(ps[0]["name"], "inlet");
+        assert!((ps[0]["area"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(ps[1]["centroid"][2], 1.0);
+        let f = |p: usize, name: &str| {
+            ps[p]["fields"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap().clone()
+        };
+        assert!((f(0, "p")["mean"].as_f64().unwrap() - 105.0).abs() < 1e-9);
+        assert!((f(0, "U")["flux"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+        assert!((f(1, "U")["flux"].as_f64().unwrap() + 2.0).abs() < 1e-9, "reversed winding flips the sign");
+        assert_eq!(f(0, "U")["components"], 3);
+        // select by name and index, with a difference
+        let r = s
+            .execute(
+                "report",
+                json!({"meshes": ["inlet", 1], "fields": ["p"], "difference": {"from": "inlet", "to": "outlet"}}),
+            )
+            .unwrap();
+        assert_eq!(r["patches"].as_array().unwrap().len(), 2);
+        assert_eq!(r["patches"][1]["name"], "outlet");
+        assert_eq!(r["difference"]["from"], "inlet");
+        assert!((r["difference"]["fields"][0]["difference"].as_f64().unwrap() - 65.0).abs() < 1e-9);
+        // data only: nothing added, nothing recorded
+        assert_eq!(s.scene.meshes.len(), 3);
+        assert!(s.execute("history", json!({})).unwrap()["commands"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn report_command_cell_fields_and_errors() {
+        let mut s = session();
+        assert_eq!(s.execute("report", json!({})).unwrap_err().code, "not_found");
+        let mut m = patch("a", 0.0, false, 1.0);
+        m.scalars.push(ScalarArray {
+            name: "c".into(),
+            location: ScalarLocation::Cell,
+            components: 1,
+            values: vec![1.0, 3.0],
+            units: None,
+        });
+        s.scene.add_mesh(m, None);
+        let r = s.execute("report", json!({"fields": ["c"]})).unwrap();
+        assert_eq!(r["patches"][0]["fields"][0]["location"], "cell");
+        assert!((r["patches"][0]["fields"][0]["mean"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(s.execute("report", json!({"meshes": ["nope"]})).unwrap_err().code, "not_found");
+        assert_eq!(s.execute("report", json!({"meshes": [5]})).unwrap_err().code, "not_found");
+        assert_eq!(s.execute("report", json!({"fields": ["zzz"]})).unwrap_err().code, "invalid_params");
+        assert_eq!(s.execute("report", json!({"meshes": [true]})).unwrap_err().code, "invalid_params");
+        let e = s.execute("report", json!({"difference": {"from": 0, "to": 0}})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+        assert_eq!(
+            s.execute("report", json!({"fields": ["c"], "difference": {"from": 0}})).unwrap_err().code,
+            "invalid_params"
+        );
     }
 }

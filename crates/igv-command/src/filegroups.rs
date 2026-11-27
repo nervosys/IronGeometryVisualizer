@@ -11,8 +11,11 @@
 //!   resulting key share a group, so `part(\d+)` joins `foo-part1.xyz` and `foo-part2.xyz` as `foo-part*.xyz`.
 
 use regex::Regex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::series;
 
 /// How files are put into groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -126,8 +129,29 @@ pub fn parent_dirs(files: &[PathBuf]) -> Vec<PathBuf> {
 /// The ordered groups and which one is loaded.
 #[derive(Debug, Clone, Default)]
 pub struct FileGroups {
-    groups: Vec<(String, Vec<PathBuf>)>,
+    // Group navigation and background loads share the catalogue. Only adding or removing groups copies it.
+    groups: Arc<Vec<FileGroup>>,
     current: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct FileGroup {
+    key: GroupKey,
+    paths: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+enum GroupKey {
+    Files(String),
+    Snapshot(SeriesFrame),
+}
+
+/// The zero-based snapshot index and physical time declared in a file series manifest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeriesFrame {
+    pub manifest: PathBuf,
+    pub index: usize,
+    pub time: f64,
 }
 
 impl FileGroups {
@@ -144,15 +168,26 @@ impl FileGroups {
     }
 
     pub fn paths(&self, index: usize) -> Option<&[PathBuf]> {
-        self.groups.get(index).map(|g| g.1.as_slice())
+        self.groups.get(index).map(|g| g.paths.as_slice())
     }
 
     pub fn current_paths(&self) -> Option<&[PathBuf]> {
         self.current.and_then(|i| self.paths(i))
     }
 
+    pub fn frame(&self, index: usize) -> Option<&SeriesFrame> {
+        match &self.groups.get(index)?.key {
+            GroupKey::Snapshot(frame) => Some(frame),
+            GroupKey::Files(_) => None,
+        }
+    }
+
+    pub fn current_frame(&self) -> Option<&SeriesFrame> {
+        self.current.and_then(|i| self.frame(i))
+    }
+
     pub fn clear(&mut self) {
-        self.groups.clear();
+        self.groups = Arc::default();
         self.current = None;
     }
 
@@ -160,33 +195,105 @@ impl FileGroups {
     /// group index.
     pub fn add_file(&mut self, path: &Path, opts: &GroupOptions) -> usize {
         let key = group_key(path, opts.mode, opts.regex.as_ref());
-        if let Some(i) = self.groups.iter().position(|g| g.0 == key) {
-            if !self.groups[i].1.iter().any(|p| p == path) {
-                self.groups[i].1.push(path.to_path_buf());
-            }
+        if let Some(i) = self.groups.iter().position(|g| matches!(&g.key, GroupKey::Files(k) if k == &key)) {
+            self.add_to_group(i, path);
             return i;
         }
-        self.groups.push((key, vec![path.to_path_buf()]));
+        Arc::make_mut(&mut self.groups).push(FileGroup { key: GroupKey::Files(key), paths: vec![path.to_path_buf()] });
         self.groups.len() - 1
     }
 
     /// Add a file to group `index` (no-op for a bad index or a file already there).
     pub fn add_to_group(&mut self, index: usize, path: &Path) {
-        if let Some(g) = self.groups.get_mut(index) {
-            if !g.1.iter().any(|p| p == path) {
-                g.1.push(path.to_path_buf());
-            }
+        if self.groups.get(index).is_some_and(|g| !g.paths.iter().any(|p| p == path)) {
+            Arc::make_mut(&mut self.groups)[index].paths.push(path.to_path_buf());
         }
     }
 
-    /// Add a file or directory (made absolute first, as F3D does). Returns the index of the last group touched.
+    /// Add a file or directory (made absolute first, as F3D does). Returns the group to load for the last input.
     pub fn add_path(&mut self, path: &Path, opts: &GroupOptions) -> std::io::Result<Option<usize>> {
+        self.add_path_filtered(path, opts, |_| true)
+    }
+
+    pub(crate) fn add_path_filtered(
+        &mut self,
+        path: &Path,
+        opts: &GroupOptions,
+        mut include: impl FnMut(&Path) -> bool,
+    ) -> std::io::Result<Option<usize>> {
         let abs = std::path::absolute(path)?;
+        let files = expand_path(&abs, opts.recursive_dir_add)?;
+        // A directory is scanned, not named: a manifest in it that does not parse is skipped with a warning instead of
+        // failing the whole directory, and the snapshots an accepted manifest lists are not added again as plain files.
+        let mut skip = BTreeSet::new();
+        if abs.is_dir() {
+            for f in files.iter().filter(|f| series::is_manifest(f)) {
+                match series::read(f) {
+                    Ok(entries) => skip.extend(entries.into_iter().filter_map(|(p, _)| std::path::absolute(p).ok())),
+                    Err(e) => {
+                        log::warn!("skipping file series {}: {e}", f.display());
+                        skip.insert(f.clone());
+                    }
+                }
+            }
+        }
         let mut last = None;
-        for f in expand_path(&abs, opts.recursive_dir_add)? {
-            last = Some(self.add_file(&f, opts));
+        for f in files {
+            if skip.contains(&f) {
+                continue;
+            }
+            last = self.add_source(&f, opts, &mut include)?.or(last);
         }
         Ok(last)
+    }
+
+    /// Add one input. A series always contributes one group per accepted snapshot and selects the first one.
+    fn add_source(
+        &mut self,
+        path: &Path,
+        opts: &GroupOptions,
+        mut include: impl FnMut(&Path) -> bool,
+    ) -> std::io::Result<Option<usize>> {
+        if !include(path) {
+            return Ok(None);
+        }
+        if !series::is_manifest(path) {
+            return Ok(Some(self.add_file(path, opts)));
+        }
+        self.add_series(path, None, include)
+    }
+
+    pub(crate) fn add_series(
+        &mut self,
+        path: &Path,
+        requested_frame: Option<usize>,
+        mut include: impl FnMut(&Path) -> bool,
+    ) -> std::io::Result<Option<usize>> {
+        let manifest = std::path::absolute(path)?;
+        let entries = series::read(&manifest)?;
+        let existing: BTreeMap<usize, usize> = (0..self.groups.len())
+            .filter_map(|group| self.frame(group).filter(|f| f.manifest == manifest).map(|f| (f.index, group)))
+            .collect();
+        let mut selected = None;
+        for (index, (snapshot, time)) in entries.into_iter().enumerate() {
+            if !include(&snapshot) {
+                continue;
+            }
+            let key = GroupKey::Snapshot(SeriesFrame { manifest: manifest.clone(), index, time });
+            let group = if let Some(&group) = existing.get(&index) {
+                let entry = &mut Arc::make_mut(&mut self.groups)[group];
+                entry.key = key;
+                entry.paths[0] = snapshot;
+                group
+            } else {
+                Arc::make_mut(&mut self.groups).push(FileGroup { key, paths: vec![snapshot] });
+                self.groups.len() - 1
+            };
+            if requested_frame.is_none_or(|requested| requested == index) {
+                selected.get_or_insert(group);
+            }
+        }
+        Ok(selected)
     }
 
     /// The index `delta` groups from the current one, wrapping around. Without a current group, forward goes to
@@ -213,7 +320,7 @@ impl FileGroups {
     /// Remove the current group. The next group (same index, wrapping) becomes current; `None` when none is left.
     pub fn remove_current(&mut self) {
         if let Some(c) = self.current {
-            self.groups.remove(c);
+            Arc::make_mut(&mut self.groups).remove(c);
             self.current = if self.groups.is_empty() { None } else { Some(c % self.groups.len()) };
         }
     }
@@ -237,6 +344,44 @@ mod tests {
 
     fn opts(mode: MultiFileMode, re: Option<&str>, rec: bool) -> GroupOptions {
         GroupOptions { mode, regex: re.map(|r| Regex::new(r).unwrap()), recursive_dir_add: rec, remove_empty: false }
+    }
+
+    #[test]
+    fn directories_skip_bad_series_and_the_snapshots_of_good_ones() {
+        let d = tmp("series-dir");
+        touch(&d.join("a_0.vtu"));
+        touch(&d.join("a_1.vtu"));
+        touch(&d.join("other.stl"));
+        std::fs::write(
+            d.join("a.vtu.series"),
+            br#"{"file-series-version":"1.0","files":[{"name":"a_0.vtu","time":0},{"name":"a_1.vtu","time":1}]}"#,
+        )
+        .unwrap();
+        std::fs::write(d.join("bad.series"), b"{not json").unwrap();
+        let mut fg = FileGroups::default();
+        fg.add_path(&d, &opts(MultiFileMode::Single, None, false)).unwrap();
+        // One group per snapshot plus the STL; the bad manifest is skipped and the snapshots are not added twice.
+        assert_eq!(fg.groups.len(), 3, "{:?}", fg.groups);
+        assert_eq!((0..fg.groups.len()).filter(|&g| fg.frame(g).is_some()).count(), 2);
+        // Named directly, a bad manifest is still an error.
+        assert!(fg.add_path(&d.join("bad.series"), &opts(MultiFileMode::Single, None, false)).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn series_snapshots_stay_in_the_manifest_folder() {
+        let d = tmp("series-escape");
+        for name in ["../x.vtu", "/etc/x.vtu", "sub/../../x.vtu"] {
+            let m = d.join("m.series");
+            std::fs::write(&m, format!(r#"{{"file-series-version":"1.0","files":[{{"name":"{name}","time":0}}]}}"#))
+                .unwrap();
+            let e = series::read(&m).unwrap_err();
+            assert!(e.to_string().contains("inside the manifest's folder"), "{name}: {e}");
+        }
+        let m = d.join("ok.series");
+        std::fs::write(&m, br#"{"file-series-version":"1.0","files":[{"name":"./sub/x.vtu","time":0}]}"#).unwrap();
+        assert_eq!(series::read(&m).unwrap()[0].0, d.join("./sub/x.vtu"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
