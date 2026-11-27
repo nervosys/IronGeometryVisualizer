@@ -1,21 +1,23 @@
 //! The winit application: input to commands, rendering policy, watch mode.
 
 use crate::console::{
-    CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, rt_next_spp, screenshot_name_now, title_for,
+    CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, result_preview, rt_next_spp, screenshot_name_now,
+    title_for,
 };
-use crate::gfx::{Gfx, SCENE_FORMAT};
+use crate::gfx::{Gfx, GraphicsTarget, PreparedGfx, SCENE_FORMAT};
 use crate::input::{Action, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
 use crate::ui::{self, Ui, UiStyle, ViewInfo, notification_text};
-use igv_command::{CommandError, Session};
+use igv_command::{CfdJob, CommandError, FileLoad, PreparedCfd, PreparedFileLoad, Session};
 use igv_scene::{FrameMeta, Projection};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Fullscreen, Window, WindowId};
 
 /// Samples per pixel while the view is changing.
@@ -62,25 +64,81 @@ pub fn run_deferred(session: &mut Session, script: &DeferredScript) -> ScriptOut
     }
 }
 
-/// Where a held-back open came from.
-enum OpenKind {
-    /// Left / Right: another file group.
+enum FileRequest {
+    Startup(Vec<PathBuf>),
+    Drop(PathBuf),
     Step { forward: bool, keep_camera: bool },
-    /// A drop: the file or directory joins the file groups, and its group loads.
-    Drop,
+    Command { name: String, params: Value, console: bool },
 }
 
-/// A file open held back one frame so the loading bar can be drawn first (`--loading-progress`).
-struct PendingOpen {
-    /// The first file of the target group, or the dropped path (for the loading bar and `--max-size`).
-    path: PathBuf,
-    kind: OpenKind,
-    /// The loading overlay has been drawn once.
-    drawn: bool,
+enum Queued {
+    File(FileRequest),
+    ConsoleCommand { name: String, params: Value },
+    ConsoleScript(String),
+    Bindings(Vec<String>),
 }
 
-pub struct App {
-    pending_open: Option<PendingOpen>,
+enum LoadFeedback {
+    Startup,
+    Drop(PathBuf),
+    Interactive { console: bool },
+}
+
+struct FilesReady {
+    feedback: LoadFeedback,
+    result: Result<Option<PreparedFileLoad>, CommandError>,
+}
+
+enum AppEvent {
+    #[cfg(windows)]
+    Graphics(Result<Option<Box<PreparedGfx>>, String>),
+    Files(Box<FilesReady>),
+    Cfd(Result<(PreparedCfd, Option<String>), CommandError>),
+}
+
+type AfterStartup<'a> = Box<dyn FnOnce(&mut Session, Option<&Value>) -> Result<(), CommandError> + 'a>;
+
+fn prepare_files(
+    load: FileLoad,
+    request: FileRequest,
+    step_path: Option<PathBuf>,
+) -> Result<Option<PreparedFileLoad>, CommandError> {
+    let check_size = |path: &Path| {
+        crate::userconf::within_max_size(path).then_some(()).ok_or_else(|| {
+            CommandError::new("file_too_large", format!("{} skipped, file is bigger than max size", path.display()))
+        })
+    };
+    match request {
+        FileRequest::Startup(paths) => load.paths(
+            &paths,
+            |path| {
+                let allowed = check_size(path);
+                if let Err(e) = &allowed {
+                    log::warn!("{}", e.message);
+                }
+                allowed.is_ok()
+            },
+            true,
+        ),
+        FileRequest::Drop(path) => {
+            check_size(&path)?;
+            load.paths(&[path], crate::userconf::within_max_size, false)
+        }
+        FileRequest::Step { forward, keep_camera } => {
+            check_size(step_path.as_deref().expect("step target"))?;
+            let name = if forward { "load_next_file_group" } else { "load_previous_file_group" };
+            load.command(name, json!({"keep_camera": keep_camera})).map(Some)
+        }
+        FileRequest::Command { name, params, .. } => load.command(&name, params).map(Some),
+    }
+}
+
+struct App<'a> {
+    proxy: EventLoopProxy<AppEvent>,
+    queue: VecDeque<Queued>,
+    working: bool,
+    after_startup: Option<AfterStartup<'a>>,
+    pending_startup_files: Option<FilesReady>,
     /// Font file and UI scale currently installed in egui.
     applied_font: Option<String>,
     applied_zoom: f32,
@@ -88,11 +146,16 @@ pub struct App {
     session: Session,
     ctx: egui::Context,
     ui: Ui,
+    window: Option<Arc<Window>>,
+    graphics_backends: std::vec::IntoIter<wgpu::Backends>,
+    graphics_error: Option<String>,
+    startup_shift: bool,
     gfx: Option<Gfx>,
     started: Instant,
     fatal: Option<String>,
     dirty: bool,
     title_dirty: bool,
+    title_time: Option<f64>,
     first_frame_done: bool,
     // files
     watched: Vec<PathBuf>,
@@ -119,24 +182,44 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-impl App {
-    fn new(session: Session, pending_script: Option<DeferredScript>) -> Self {
+impl<'a> App<'a> {
+    fn new(
+        session: Session,
+        pending_script: Option<DeferredScript>,
+        proxy: EventLoopProxy<AppEvent>,
+        startup: Option<(Vec<PathBuf>, AfterStartup<'a>)>,
+    ) -> Self {
         let watched = session.files.clone();
+        let title_time = session.groups.current_frame().map(|frame| frame.time);
         let mtimes = watched.iter().map(|p| mtime(p)).collect();
         let now = Instant::now();
+        let mut queue = VecDeque::new();
+        let after_startup = startup.map(|(paths, after)| {
+            queue.push_back(Queued::File(FileRequest::Startup(paths)));
+            after
+        });
         Self {
-            pending_open: None,
+            proxy,
+            queue,
+            working: false,
+            after_startup,
+            pending_startup_files: None,
             applied_font: None,
             applied_zoom: 1.0,
             pending_script,
             session,
             ctx: egui::Context::default(),
             ui: Ui::default(),
+            window: None,
+            graphics_backends: igv_render_wgpu::backend_preference().into_iter(),
+            graphics_error: None,
+            startup_shift: false,
             gfx: None,
             started: now,
             fatal: None,
             dirty: true,
             title_dirty: true,
+            title_time,
             first_frame_done: false,
             watched,
             mtimes,
@@ -170,9 +253,14 @@ impl App {
 
     /// Keep the watch list and window title in step with the loaded files.
     fn sync_files(&mut self) {
-        if !self.session.files.is_empty() && self.session.files != self.watched {
+        if self.session.files != self.watched {
             self.watched = self.session.files.clone();
             self.mtimes = self.watched.iter().map(|p| mtime(p)).collect();
+            self.title_dirty = true;
+        }
+        let time = self.session.groups.current_frame().map(|frame| frame.time);
+        if self.title_time != time {
+            self.title_time = time;
             self.title_dirty = true;
         }
     }
@@ -180,6 +268,10 @@ impl App {
     fn apply(&mut self, a: Action, from_key: bool, el: &ActiveEventLoop, window: &Window) {
         match a {
             Action::Command { name, params } => {
+                if FileLoad::supports(name) {
+                    self.queue(Queued::File(FileRequest::Command { name: name.into(), params, console: false }));
+                    return;
+                }
                 let shown = params.clone();
                 if let Ok(v) = self.exec(name, params, true) {
                     if name == "pick" {
@@ -227,60 +319,243 @@ impl App {
                     self.ui.toast(format!("saved {}", full.display()), false);
                 }
             }
-            Action::UserScript(lines) => {
-                for line in lines {
-                    match self.session.run_script(&line) {
-                        Ok(_) => {}
-                        Err(e) => self.ui.toast(format!("{}: {}", e.code, e.message), true),
-                    }
-                }
-                self.dirty = true;
-                self.sync_files();
-            }
+            Action::UserScript(lines) => self.queue(Queued::Bindings(lines)),
             Action::StepFile { forward, keep_camera } => {
-                let target = self.session.groups.relative(if forward { 1 } else { -1 });
-                match target.and_then(|t| self.session.groups.paths(t)).and_then(|p| p.first()) {
-                    Some(path) => {
-                        let path = path.clone();
-                        self.begin_open(PendingOpen { path, kind: OpenKind::Step { forward, keep_camera }, drawn: false });
-                    }
-                    None => self.ui.toast("no file loaded", false),
-                }
+                self.queue(Queued::File(FileRequest::Step { forward, keep_camera }));
             }
             Action::Quit => el.exit(),
         }
     }
 
-    /// Open a dropped or stepped-to file now, or after one frame with the loading bar when `--loading-progress`.
-    fn begin_open(&mut self, p: PendingOpen) {
-        if !crate::userconf::within_max_size(&p.path) {
-            self.ui.toast(format!("{} skipped, file is bigger than max size", p.path.display()), true);
-            return;
-        }
-        if self.session.options.loader_progress {
-            self.ui.loading = Some(file_name(&p.path));
-            self.pending_open = Some(p);
-            self.dirty = true;
+    fn queue(&mut self, request: Queued) {
+        if self.queue.len() < 16 {
+            self.queue.push_back(request);
         } else {
-            self.finish_open(p);
+            self.ui.toast("Command queue is full", true);
         }
     }
 
-    fn finish_open(&mut self, p: PendingOpen) {
-        self.ui.loading = None;
-        match p.kind {
-            OpenKind::Step { forward, keep_camera } => {
-                let name = if forward { "load_next_file_group" } else { "load_previous_file_group" };
-                let _ = self.exec(name, json!({"keep_camera": keep_camera}), true);
-            }
-            OpenKind::Drop => match self.session.add_path(&p.path) {
-                Ok(Some(i)) => {
-                    let _ = self.exec("load_file_group", json!({"index": i}), true);
+    fn pump_queue(&mut self, el: &ActiveEventLoop) {
+        while !self.working {
+            match self.queue.pop_front() {
+                Some(Queued::File(request)) => self.start_file_request(request),
+                Some(Queued::ConsoleCommand { name, params }) => {
+                    if let Some(job) = self.session.cfd_job(&name, &params) {
+                        self.start_cfd_job(job);
+                    } else {
+                        let result = self.exec(&name, params, false);
+                        self.show_console_result(result);
+                    }
                 }
-                Ok(None) => self.ui.toast(format!("{} has no files", p.path.display()), true),
-                Err(e) => self.ui.toast(format!("{}: {}", e.code, e.message), true),
-            },
+                Some(Queued::ConsoleScript(text)) => {
+                    if self.run_console_script(&text) {
+                        el.exit();
+                        break;
+                    }
+                }
+                Some(Queued::Bindings(lines)) => {
+                    for line in lines {
+                        if let Err(e) = self.session.run_script(&line) {
+                            self.ui.toast(format!("{}: {}", e.code, e.message), true);
+                        }
+                    }
+                    self.dirty = true;
+                    self.sync_files();
+                }
+                None => break,
+            }
+            if self.fatal.is_some() {
+                el.exit();
+                break;
+            }
         }
+    }
+
+    fn start_file_request(&mut self, request: FileRequest) {
+        let startup = matches!(&request, FileRequest::Startup(_));
+        let label = match &request {
+            FileRequest::Startup(paths) => paths.first().map(|path| file_name(path)),
+            FileRequest::Drop(path) => Some(file_name(path)),
+            FileRequest::Step { forward, .. } => self.step_path(*forward).map(file_name),
+            FileRequest::Command { params, .. } => params["path"]
+                .as_str()
+                .map(Path::new)
+                .or_else(|| self.session.files.first().map(PathBuf::as_path))
+                .map(file_name),
+        };
+        let step_path = match &request {
+            FileRequest::Step { forward, .. } => match self.step_path(*forward) {
+                Some(path) => Some(path.to_path_buf()),
+                None => {
+                    self.ui.toast("no file loaded", false);
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let feedback = match &request {
+            FileRequest::Startup(_) => LoadFeedback::Startup,
+            FileRequest::Drop(path) => LoadFeedback::Drop(path.clone()),
+            FileRequest::Step { .. } => LoadFeedback::Interactive { console: false },
+            FileRequest::Command { console, .. } => LoadFeedback::Interactive { console: *console },
+        };
+        let load = self.session.file_load();
+        let proxy = self.proxy.clone();
+        let worker = std::thread::Builder::new().name("igv-file-load".into()).spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare_files(load, request, step_path)))
+                    .unwrap_or_else(|_| Err(CommandError::new("load_error", "file loader panicked")));
+            let _ = proxy.send_event(AppEvent::Files(Box::new(FilesReady { feedback, result })));
+        });
+        if let Err(e) = worker {
+            let message = format!("cannot start file loader: {e}");
+            if startup {
+                self.fatal = Some(message);
+            } else {
+                self.ui.toast(message, true);
+            }
+            return;
+        }
+        self.working = true;
+        if self.session.options.loader_progress {
+            self.ui.loading = label;
+        }
+    }
+
+    fn start_cfd_job(&mut self, job: CfdJob) {
+        let proxy = self.proxy.clone();
+        match std::thread::Builder::new().name("igv-cfd".into()).spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job.run().map(|mut ready| {
+                    let preview = ready.take_query_output().map(|value| result_preview(&value));
+                    (ready, preview)
+                })
+            }))
+            .unwrap_or_else(|_| Err(CommandError::new("cfd_error", "CFD worker panicked")));
+            let _ = proxy.send_event(AppEvent::Cfd(result));
+        }) {
+            Ok(_) => self.working = true,
+            Err(e) => self.ui.say(format!("cannot start CFD worker: {e}"), true),
+        }
+    }
+
+    fn start_graphics(&mut self, el: &ActiveEventLoop) {
+        let window = self.window.as_ref().expect("graphics requires a window").clone();
+        while let Some(backends) = self.graphics_backends.next() {
+            let target = match GraphicsTarget::new(window.clone(), backends) {
+                Ok(target) => target,
+                Err(e) => {
+                    self.graphics_error = Some(e);
+                    continue;
+                }
+            };
+            self.startup_timing("native surface created");
+            #[cfg(windows)]
+            {
+                let proxy = self.proxy.clone();
+                if let Err(e) = std::thread::Builder::new().name("igv-graphics".into()).spawn(move || {
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| PreparedGfx::prepare(target)))
+                            .unwrap_or_else(|_| Err("graphics initialization panicked".into()))
+                            .map(|ready| ready.map(Box::new));
+                    let _ = proxy.send_event(AppEvent::Graphics(result));
+                }) {
+                    self.fatal = Some(format!("cannot start graphics worker: {e}"));
+                    el.exit();
+                }
+                return;
+            }
+            #[cfg(not(windows))]
+            match PreparedGfx::prepare(target) {
+                Ok(None) => continue,
+                result => {
+                    self.finish_graphics(el, result.map(|ready| ready.expect("adapter selected")));
+                    window.request_redraw();
+                    return;
+                }
+            }
+        }
+        self.fatal = Some(self.graphics_error.take().unwrap_or_else(|| "no compatible GPU adapter found".into()));
+        el.exit();
+    }
+
+    fn finish_graphics(&mut self, el: &ActiveEventLoop, result: Result<PreparedGfx, String>) {
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                self.fatal = Some(e);
+                el.exit();
+                return;
+            }
+        };
+        let window = self.window.as_ref().expect("graphics requires a window").clone();
+        let g = Gfx::attach(window, prepared, &mut self.session, &self.ctx);
+        self.session.options.width = g.config.width;
+        self.session.options.height = g.config.height;
+        self.gfx = Some(g);
+        self.startup_timing("graphics ready");
+        if let Some(ready) = self.pending_startup_files.take() {
+            self.working = false;
+            self.finish_file_request(el, ready);
+        } else if self.after_startup.is_none() {
+            self.run_pending_script(el);
+        }
+    }
+
+    fn startup_timing(&self, stage: &str) {
+        if std::env::var_os("IGV_TIMING").is_some() {
+            let ms = self.started.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("igv: {stage} {ms:.0} ms after event loop start");
+        }
+    }
+
+    fn finish_file_request(&mut self, el: &ActiveEventLoop, ready: FilesReady) {
+        self.ui.loading = None;
+        let result = ready.result.map(|load| load.map(|load| self.session.finish_file_load(load)));
+        if matches!(&result, Ok(Some(_))) {
+            self.dirty = true;
+            self.sync_files();
+        }
+        match ready.feedback {
+            LoadFeedback::Startup => {
+                let result = match result {
+                    Ok(value) => value,
+                    Err(e) => {
+                        log::error!("{e}");
+                        self.ui.toast(e.to_string(), true);
+                        None
+                    }
+                };
+                if let Some(after) = self.after_startup.take() {
+                    if let Err(e) = after(&mut self.session, result.as_ref()) {
+                        self.fatal = Some(e.to_string());
+                        el.exit();
+                        return;
+                    }
+                    self.dirty = true;
+                    self.sync_files();
+                }
+                self.run_pending_script(el);
+            }
+            LoadFeedback::Drop(path) => match result {
+                Ok(None) => self.ui.toast(format!("{} has no files", path.display()), true),
+                Err(e) => self.ui.toast(e.to_string(), true),
+                Ok(Some(_)) => {}
+            },
+            LoadFeedback::Interactive { console: true } => {
+                self.show_console_result(result.map(Option::unwrap_or_default))
+            }
+            LoadFeedback::Interactive { console: false } => {
+                if let Err(e) = result {
+                    self.ui.toast(e.to_string(), true);
+                }
+            }
+        }
+    }
+
+    fn step_path(&self, forward: bool) -> Option<&Path> {
+        let target = self.session.groups.relative(if forward { 1 } else { -1 })?;
+        self.session.groups.paths(target)?.first().map(PathBuf::as_path)
     }
 
     /// A file dropped on the window: an `.hdr` / `.exr` sets the HDRI, anything else opens. With Shift the file is
@@ -292,7 +567,7 @@ impl App {
             let _ = self.exec("set_options", json!({"options": {"hdri_file": p}}), true);
             return;
         }
-        self.begin_open(PendingOpen { path, kind: OpenKind::Drop, drawn: false });
+        self.queue(Queued::File(FileRequest::Drop(path)));
     }
 
     /// Tab completion data from the session: igv commands and their parameters, F3D script commands, aliases and
@@ -348,43 +623,52 @@ impl App {
                     false,
                 );
             }
-            ConsoleCmd::Run { name, params } => match self.exec(&name, params, false) {
-                Ok(v) => {
-                    if name == "pick" {
-                        self.pick_text = Some(describe_pick(&v));
+            ConsoleCmd::Run { name, params } => {
+                if FileLoad::supports(&name) {
+                    self.queue(Queued::File(FileRequest::Command { name, params, console: true }));
+                } else if CfdJob::supports(&name) || matches!(name.as_str(), "calculate" | "replay" | "run_script") {
+                    self.queue(Queued::ConsoleCommand { name, params });
+                } else {
+                    let result = self.exec(&name, params, false);
+                    if let ("pick", Ok(value)) = (name.as_str(), &result) {
+                        self.pick_text = Some(describe_pick(value));
                     }
-                    let mut text = serde_json::to_string_pretty(&v).unwrap_or_default();
-                    if text.len() > 4000 {
-                        let cut = (0..=4000).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
-                        text.truncate(cut);
-                        text.push_str("\n...");
-                    }
-                    self.ui.say(text, false);
-                }
-                Err(e) => self.ui.say(format!("{}: {}", e.code, e.message), true),
-            },
-            ConsoleCmd::Script(text) => {
-                let r = self.session.run_script(&text);
-                self.dirty = true;
-                self.sync_files();
-                match r {
-                    Ok(v) => {
-                        let out: Vec<&str> =
-                            v["output"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                        self.ui.say(if out.is_empty() { "ok".to_string() } else { out.join("\n") }, false);
-                        return v["exit"] == true;
-                    }
-                    Err(e) => self.ui.say(format!("{}: {}", e.code, e.message), true),
+                    self.show_console_result(result);
                 }
             }
+            ConsoleCmd::Script(text) => self.queue(Queued::ConsoleScript(text)),
         }
         false
+    }
+
+    fn run_console_script(&mut self, text: &str) -> bool {
+        let result = self.session.run_script(text);
+        self.dirty = true;
+        self.sync_files();
+        match result {
+            Ok(v) => {
+                let out: Vec<&str> = v["output"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                self.ui.say(if out.is_empty() { "ok".to_string() } else { out.join("\n") }, false);
+                v["exit"] == true
+            }
+            Err(e) => {
+                self.ui.say(format!("{}: {}", e.code, e.message), true);
+                false
+            }
+        }
+    }
+
+    fn show_console_result(&mut self, result: Result<Value, CommandError>) {
+        match result {
+            Ok(value) => self.ui.say(result_preview(&value), false),
+            Err(e) => self.ui.say(format!("{}: {}", e.code, e.message), true),
+        }
     }
 
     // ---- watch mode ----
 
     fn poll_files(&mut self) {
-        if self.watched.is_empty() {
+        if self.watched.is_empty() || self.working || !self.queue.is_empty() {
             return;
         }
         let cur: Vec<Option<SystemTime>> = self.watched.iter().map(|p| mtime(p)).collect();
@@ -392,12 +676,7 @@ impl App {
             return;
         }
         self.mtimes = cur;
-        let watched = self.watched.clone();
-        let r = self.exec("reload", json!({}), true);
-        if r.is_err() && self.session.files.is_empty() {
-            // A failed reload empties the file list; restore it so the next change retries.
-            self.session.files = watched;
-        }
+        self.queue(Queued::File(FileRequest::Command { name: "reload".into(), params: json!({}), console: false }));
     }
 
     // ---- input ----
@@ -471,7 +750,9 @@ impl App {
             pf.double_click = None;
             pf.middle_click = None;
         }
-        actions.extend(pointer_actions(&pf, &PointerMode::from_options(&self.session.options)).into_iter().map(|a| (a, false)));
+        actions.extend(
+            pointer_actions(&pf, &PointerMode::from_options(&self.session.options)).into_iter().map(|a| (a, false)),
+        );
         let shift = ctx.input(|i| i.modifiers.shift);
         (actions, drops, shift)
     }
@@ -696,21 +977,16 @@ impl App {
         for p in drops {
             self.drop_file(p, shift);
         }
-        // A file waiting behind its loading bar opens once the bar has been on screen for a frame.
-        if self.pending_open.as_ref().is_some_and(|p| p.drawn) {
-            if let Some(p) = self.pending_open.take() {
-                self.finish_open(p);
-            }
-        }
+        self.pump_queue(el);
         self.sync_ui_text(&ctx);
         if self.title_dirty {
-            g.window.set_title(&title_for(&self.session.files));
+            g.window.set_title(&title_for(&self.session.files, self.title_time));
             self.title_dirty = false;
         }
         let mut view = self.view_info();
         if self.session.options.axes_grid {
             view.axes_labels = igv_render_wgpu::axes_grid::axes_grid_screen_labels(
-                &self.session.scene.bounds(),
+                &g.renderer.scene_bounds(&self.session.scene),
                 &self.session.camera,
                 g.config.width,
                 g.config.height,
@@ -720,14 +996,12 @@ impl App {
             self.ui.completer = Some(self.build_completer());
         }
         let submitted = ui::draw(&ctx, &mut self.ui, &view);
-        if let Some(p) = self.pending_open.as_mut() {
-            p.drawn = true;
-            g.window.request_redraw();
-        }
         let out = ctx.end_pass();
         if let Some(line) = submitted {
             if self.run_console(&line) {
                 el.exit();
+            } else {
+                self.pump_queue(el);
             }
             g.window.request_redraw();
         }
@@ -754,6 +1028,25 @@ impl App {
             self.egui_wake = Some(self.egui_wake.map_or(t, |w| w.min(t)));
         }
     }
+    /// The wgpu backend is registered now, so render-type script commands can run.
+    fn run_pending_script(&mut self, el: &ActiveEventLoop) {
+        if let Some(script) = self.pending_script.take() {
+            let out = run_deferred(&mut self.session, &script);
+            for line in &out.output {
+                println!("{line}");
+            }
+            if let Some(error) = out.error {
+                eprintln!("igv: error: {error}");
+                self.ui.toast(error, true);
+            }
+            self.dirty = true;
+            self.title_dirty = true;
+            self.sync_files();
+            if out.exit {
+                el.exit();
+            }
+        }
+    }
 }
 
 fn describe_pick(v: &Value) -> String {
@@ -773,9 +1066,9 @@ fn describe_pick(v: &Value) -> String {
     )
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<AppEvent> for App<'_> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.gfx.is_some() {
+        if self.window.is_some() {
             return;
         }
         let o = &self.session.options;
@@ -783,7 +1076,7 @@ impl ApplicationHandler for App {
         let dpi = if o.dpi_aware { el.primary_monitor().map_or(1.0, |m| m.scale_factor()) } else { 1.0 };
         let (w, h) = ((f64::from(o.width) * dpi) as u32, (f64::from(o.height) * dpi) as u32);
         let attrs = Window::default_attributes()
-            .with_title(title_for(&self.session.files))
+            .with_title(title_for(&self.session.files, self.title_time))
             .with_inner_size(PhysicalSize::new(w.clamp(160, 8192), h.clamp(120, 8192)));
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -793,45 +1086,73 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        match Gfx::new(window.clone(), &mut self.session, &self.ctx) {
-            Ok(g) => {
-                self.session.options.width = g.config.width;
-                self.session.options.height = g.config.height;
-                self.gfx = Some(g);
-                // The wgpu backend is registered now, so render-type script commands can run.
-                if let Some(script) = self.pending_script.take() {
-                    let out = run_deferred(&mut self.session, &script);
-                    for line in &out.output {
-                        println!("{line}");
-                    }
-                    if let Some(e) = &out.error {
-                        eprintln!("igv: error: {e}");
-                        self.ui.toast(e.clone(), true);
-                    }
-                    self.dirty = true;
-                    self.title_dirty = true;
-                    self.sync_files();
-                    if out.exit {
-                        el.exit();
-                        return;
-                    }
+        self.window = Some(window);
+        self.startup_timing("native window created");
+        self.pump_queue(el);
+        if self.fatal.is_none() {
+            self.start_graphics(el);
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            #[cfg(windows)]
+            AppEvent::Graphics(result) => match result {
+                Ok(Some(prepared)) => self.finish_graphics(el, Ok(*prepared)),
+                Ok(None) => {
+                    self.start_graphics(el);
+                    return;
                 }
-                window.request_redraw();
+                Err(e) => self.finish_graphics(el, Err(e)),
+            },
+            AppEvent::Files(ready) => {
+                // Startup callbacks can render, so wait until the graphics backend is available.
+                if self.gfx.is_none() && matches!(&ready.feedback, LoadFeedback::Startup) {
+                    self.pending_startup_files = Some(*ready);
+                    return;
+                }
+                self.working = false;
+                self.finish_file_request(el, *ready);
             }
-            Err(e) => {
-                self.fatal = Some(e);
-                el.exit();
+            AppEvent::Cfd(result) => {
+                self.working = false;
+                let result = result
+                    .and_then(|(ready, preview)| self.session.finish_cfd_job(ready).map(|value| (value, preview)));
+                match result {
+                    Ok((_, Some(preview))) => self.ui.say(preview, false),
+                    Ok((value, None)) => {
+                        self.dirty |= value["added"] == true;
+                        self.show_console_result(Ok(value));
+                    }
+                    Err(e) => self.show_console_result(Err(e)),
+                }
+            }
+        }
+        if !el.exiting() {
+            self.pump_queue(el);
+            if let Some(g) = &self.gfx {
+                g.window.request_redraw();
             }
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(g) = self.gfx.as_mut() else { return };
-        match &event {
-            WindowEvent::CloseRequested => {
-                el.exit();
-                return;
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.window.as_ref().is_none_or(|window| window.id() != id) {
+            return;
+        }
+        if matches!(&event, WindowEvent::CloseRequested) {
+            el.exit();
+            return;
+        }
+        let Some(g) = self.gfx.as_mut() else {
+            match event {
+                WindowEvent::ModifiersChanged(modifiers) => self.startup_shift = modifiers.state().shift_key(),
+                WindowEvent::DroppedFile(path) => self.drop_file(path, self.startup_shift),
+                _ => {}
             }
+            return;
+        };
+        match &event {
             WindowEvent::RedrawRequested => {
                 self.redraw(el);
                 return;
@@ -851,15 +1172,17 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn new_events(&mut self, _el: &ActiveEventLoop, _cause: StartCause) {}
-
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.gfx.is_none() {
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         let now = Instant::now();
         if now >= self.next_poll {
             self.next_poll = now + WATCH_PERIOD;
-            let before = self.dirty;
             self.poll_files();
-            if self.dirty && !before {
+            if !self.queue.is_empty() && !self.working {
+                self.pump_queue(el);
                 if let Some(g) = &self.gfx {
                     g.window.request_redraw();
                 }
@@ -872,7 +1195,7 @@ impl ApplicationHandler for App {
             }
         }
         let mut wake: Option<Instant> = self.egui_wake;
-        if !self.watched.is_empty() {
+        if !self.watched.is_empty() && !self.working {
             wake = Some(wake.map_or(self.next_poll, |w| w.min(self.next_poll)));
         }
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -880,9 +1203,27 @@ impl ApplicationHandler for App {
 }
 
 pub fn run(session: Session, script: Option<DeferredScript>) -> Result<(), String> {
-    let el = EventLoop::new().map_err(|e| format!("cannot create event loop: {e}"))?;
+    run_loop(session, script, None)
+}
+
+/// Open the desktop immediately, then load the initial files and finish session setup in that order.
+pub fn run_with_files<'a>(
+    session: Session,
+    paths: Vec<PathBuf>,
+    script: Option<DeferredScript>,
+    after_load: impl FnOnce(&mut Session, Option<&Value>) -> Result<(), CommandError> + 'a,
+) -> Result<(), String> {
+    run_loop(session, script, Some((paths, Box::new(after_load))))
+}
+
+fn run_loop<'a>(
+    session: Session,
+    script: Option<DeferredScript>,
+    startup: Option<(Vec<PathBuf>, AfterStartup<'a>)>,
+) -> Result<(), String> {
+    let el = EventLoop::<AppEvent>::with_user_event().build().map_err(|e| format!("cannot create event loop: {e}"))?;
     el.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(session, script);
+    let mut app = App::new(session, script, el.create_proxy(), startup);
     el.run_app(&mut app).map_err(|e| format!("event loop: {e}"))?;
     match app.fatal.take() {
         Some(e) => Err(e),

@@ -4,6 +4,20 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Format only the portion of a command result that fits in the console.
+pub fn result_preview(value: &Value) -> String {
+    let mut bytes = [0; 4000];
+    let mut writer = std::io::Cursor::new(bytes.as_mut_slice());
+    let truncated = serde_json::to_writer_pretty(&mut writer, value).is_err();
+    let len = writer.position() as usize;
+    let end = std::str::from_utf8(&bytes[..len]).err().map_or(len, |error| error.valid_up_to());
+    let mut text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    if truncated {
+        text.push_str("\n...");
+    }
+    text
+}
+
 /// Parse `name`, `name {json}` or `name key=value ...` into a command name and a params object.
 ///
 /// `key=value` pairs take JSON values when they parse (`yaw=30`, `append=true`) and strings otherwise
@@ -63,11 +77,15 @@ pub fn screenshot_name_now() -> String {
 }
 
 /// Window title for the loaded files.
-pub fn title_for(files: &[PathBuf]) -> String {
-    match files {
+pub fn title_for(files: &[PathBuf], time: Option<f64>) -> String {
+    let title = match files {
         [] => "igv".to_string(),
         [one] => format!("igv - {}", file_name(one)),
         [first, rest @ ..] => format!("igv - {} (+{})", file_name(first), rest.len()),
+    };
+    match time {
+        Some(time) => format!("{title} | t = {time}"),
+        None => title,
     }
 }
 
@@ -312,6 +330,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn result_preview_limits_output_at_a_character_boundary() {
+        let prefix = "a".repeat(3998);
+        assert_eq!(result_preview(&json!(prefix)), format!("\"{prefix}\""));
+        assert_eq!(result_preview(&json!(format!("{prefix}é"))), format!("\"{prefix}\n..."));
+    }
+
+    #[test]
     fn parses_console_lines() {
         assert_eq!(parse_console("fit").unwrap(), ("fit".into(), json!({})));
         assert_eq!(parse_console("orbit {\"yaw\": 30}").unwrap(), ("orbit".into(), json!({"yaw": 30})));
@@ -338,9 +363,10 @@ mod tests {
 
     #[test]
     fn titles() {
-        assert_eq!(title_for(&[]), "igv");
-        assert_eq!(title_for(&[PathBuf::from("a/b/dragon.stl")]), "igv - dragon.stl");
-        assert_eq!(title_for(&[PathBuf::from("x.obj"), PathBuf::from("y.obj")]), "igv - x.obj (+1)");
+        assert_eq!(title_for(&[], None), "igv");
+        assert_eq!(title_for(&[PathBuf::from("a/b/dragon.stl")], None), "igv - dragon.stl");
+        assert_eq!(title_for(&[PathBuf::from("x.obj"), PathBuf::from("y.obj")], None), "igv - x.obj (+1)");
+        assert_eq!(title_for(&[PathBuf::from("x.vtm")], Some(0.5)), "igv - x.vtm | t = 0.5");
     }
 
     #[test]

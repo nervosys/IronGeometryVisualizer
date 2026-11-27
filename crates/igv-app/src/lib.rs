@@ -16,6 +16,6 @@ mod input;
 mod ui;
 mod userconf;
 
+pub use app::{DeferredScript, ScriptOutcome, run, run_deferred, run_with_files};
 pub use input::bindings_text;
-pub use app::{DeferredScript, ScriptOutcome, run, run_deferred};
 pub use userconf::{AppConfig, configure};

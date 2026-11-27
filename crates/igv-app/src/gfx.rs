@@ -49,31 +49,46 @@ pub struct Gfx {
     sampler: wgpu::Sampler,
 }
 
-impl Gfx {
-    /// Create the surface first (the window is already visible), then adapter and device.
-    pub fn new(window: Arc<Window>, session: &mut Session, ctx: &egui::Context) -> Result<Self, String> {
-        // Fastest backend first; fall back only when it has no adapter for this window.
-        let mut found = None;
-        let mut last_err = String::from("no compatible GPU adapter found");
-        for backends in igv_render_wgpu::backend_preference() {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
-            let surface = match instance.create_surface(window.clone()) {
-                Ok(s) => s,
-                Err(e) => {
-                    last_err = format!("cannot create surface: {e}");
-                    continue;
-                }
-            };
-            if let Some(a) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-            })) {
-                found = Some((surface, a));
-                break;
-            }
-        }
-        let (surface, adapter) = found.ok_or(last_err)?;
+/// A surface created on the thread that owns the native window, ready for GPU selection.
+pub struct GraphicsTarget {
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+}
+
+impl GraphicsTarget {
+    pub fn new(window: Arc<Window>, backends: wgpu::Backends) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
+        let surface = instance.create_surface(window).map_err(|e| format!("cannot create surface: {e}"))?;
+        Ok(Self { instance, surface })
+    }
+}
+
+/// GPU resources prepared before installing the window's input and swapchain state.
+pub struct PreparedGfx {
+    surface: wgpu::Surface<'static>,
+    format: wgpu::TextureFormat,
+    alpha_mode: wgpu::CompositeAlphaMode,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    adapter_name: String,
+    renderer: WgpuRenderer,
+    session_renderer: WgpuRenderer,
+    egui_renderer: egui_wgpu::Renderer,
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+impl PreparedGfx {
+    pub fn prepare(target: GraphicsTarget) -> Result<Option<Self>, String> {
+        let GraphicsTarget { instance, surface } = target;
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+        })) else {
+            return Ok(None);
+        };
         let info = adapter.get_info();
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -97,35 +112,13 @@ impl Gfx {
             .or_else(|| caps.formats.iter().copied().find(wgpu::TextureFormat::is_srgb))
             .or_else(|| caps.formats.first().copied())
             .ok_or("surface reports no formats")?;
-        let size = window.inner_size();
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
-            view_formats: vec![],
-        };
-        surface.configure(&device, &config);
-
-        // The session's "wgpu" backend (screenshots, the `render` command) shares the window's device.
-        session.add_backend("wgpu", Box::new(WgpuRenderer::from_device(device.clone(), queue.clone(), info.clone())));
+        let alpha_mode = caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto);
+        let session_renderer = WgpuRenderer::from_device(device.clone(), queue.clone(), info.clone());
         let mut renderer = WgpuRenderer::from_device(device.clone(), queue.clone(), info.clone());
         if let Err(e) = renderer.prepare_pipelines(SCENE_FORMAT) {
             log::warn!("pipeline preparation: {e}");
         }
-
         let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
-        let egui_state = egui_winit::State::new(
-            ctx.clone(),
-            egui::ViewportId::ROOT,
-            &*window,
-            Some(window.scale_factor() as f32),
-            window.theme(),
-            Some(device.limits().max_texture_dimension_2d as usize),
-        );
 
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blit"),
@@ -184,13 +177,71 @@ impl Gfx {
             ..Default::default()
         });
 
-        Ok(Self {
+        Ok(Some(Self {
+            surface,
+            format,
+            alpha_mode,
+            device,
+            queue,
+            adapter_name: info.name,
+            renderer,
+            session_renderer,
+            egui_renderer,
+            blit_pipeline,
+            blit_layout,
+            sampler,
+        }))
+    }
+}
+
+impl Gfx {
+    /// Configure presentation at the latest window size and install the native input state on the event loop.
+    pub fn attach(window: Arc<Window>, prepared: PreparedGfx, session: &mut Session, ctx: &egui::Context) -> Self {
+        let PreparedGfx {
+            surface,
+            format,
+            alpha_mode,
+            device,
+            queue,
+            adapter_name,
+            renderer,
+            session_renderer,
+            egui_renderer,
+            blit_pipeline,
+            blit_layout,
+            sampler,
+        } = prepared;
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: vec![],
+        };
+        surface.configure(&device, &config);
+
+        // Screenshots and explicit renders share the window's device.
+        session.add_backend("wgpu", Box::new(session_renderer));
+        let egui_state = egui_winit::State::new(
+            ctx.clone(),
+            egui::ViewportId::ROOT,
+            &*window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(device.limits().max_texture_dimension_2d as usize),
+        );
+
+        Self {
             window,
             surface,
             config,
             device,
             queue,
-            adapter_name: info.name,
+            adapter_name,
             renderer,
             egui_renderer,
             egui_state,
@@ -198,7 +249,7 @@ impl Gfx {
             blit_pipeline,
             blit_layout,
             sampler,
-        })
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {

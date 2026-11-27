@@ -446,10 +446,9 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         o.insert("grid_color".into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2])]));
     }
     // Overlay colours are display (sRGB) values as written.
-    for (flag, key, what) in [
-        (&cli.font_color, "font_color", "--font-color"),
-        (&cli.backdrop_color, "backdrop_color", "--backdrop-color"),
-    ] {
+    for (flag, key, what) in
+        [(&cli.font_color, "font_color", "--font-color"), (&cli.backdrop_color, "backdrop_color", "--backdrop-color")]
+    {
         if let Some(c) = flag {
             let v = parse_list(c, 3, what)?;
             o.insert(key.into(), json!([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]));
@@ -650,7 +649,8 @@ fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
 
 fn build_session(cli: &Cli) -> Session {
     let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
-    let headless = !cli.no_render && (cli.output.is_some() || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
+    let headless =
+        !cli.no_render && (cli.output.is_some() || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
     if headless {
         // GPU start-up runs on a thread while files load; the backend is joined on first use.
         let wgpu_thread = std::thread::spawn(igv_render_wgpu::WgpuRenderer::new_headless);
@@ -727,77 +727,10 @@ fn add_normal_glyphs(session: &mut igv_command::Session) -> Result<(), CommandEr
     Ok(())
 }
 
-fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
-    mark("start");
-    if cli.list_bindings {
-        print!("{}", bindings_text()?);
-        return Ok(());
-    }
-    let mut session = build_session(cli);
-
-    if cli.describe || cli.list_formats {
-        let d = session.execute("describe", json!({}))?;
-        let out = if cli.list_formats { d["formats"].clone() } else { d };
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-        return Ok(());
-    }
-
-    // Configuration files first, so every command-line option overrides them.
-    config::run_sets(&mut session, &cfg.pre);
-    let patch = options_patch(cli)?;
-    let r = session.execute("set_options", json!({"options": patch}))?;
-    log::debug!("options: {r}");
-    // -R then -D, through the same option path as the `reset` / `set` commands.
-    for name in &cli.reset {
-        session.execute("reset", json!({"option": name}))?;
-    }
-    for def in &cli.define {
-        let (name, value) = def.split_once('=').ok_or_else(|| {
-            CommandError::new("invalid_params", format!("-D/--define expects name=value, got '{def}'"))
-        })?;
-        session.execute("set", json!({"option": name.trim(), "value": value}))?;
-    }
-    // Imperative (`!`) config options win over the command line.
-    config::run_sets(&mut session, &cfg.post);
-
-    // File groups: every file (or file of a directory) joins a group; the first group is loaded now and the window
-    // steps through the rest.
-    let (group_opts, warnings) = GroupOptions::from_strings(
-        cli.multi_file_mode.as_deref(),
-        cli.multi_file_regex.as_deref(),
-        cli.recursive_dir_add,
-        cli.remove_empty_file_groups,
-    );
-    for w in warnings {
-        log::warn!("{w}");
-    }
-    session.group_opts = group_opts.clone();
-    for f in &cli.files {
-        let abs = std::path::absolute(f)
-            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", f.display())))?;
-        let files = igv_command::filegroups::expand_path(&abs, group_opts.recursive_dir_add)
-            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", f.display())))?;
-        for file in files {
-            if !within_max_size(&file, cli.max_size) {
-                log::warn!("{} skipped, file is bigger than max size", file.display());
-                continue;
-            }
-            session.groups.add_file(&file, &group_opts);
-        }
-    }
-    if !session.groups.is_empty() {
-        let r = session.execute("load_file_group", json!({"index": 0}))?;
-        emit(cli, "open", &r);
-    }
+fn finish_loaded_scene(cli: &Cli, session: &mut Session) -> Result<(), CommandError> {
     mark("files loaded");
-    add_normal_glyphs(&mut session)?;
+    add_normal_glyphs(session)?;
     if cli.no_render {
-        // F3D loads the first file group and quits; so does igv, then prints the scene information.
-        let stats = session.execute("stats", json!({}))?;
-        emit(cli, "stats", &stats);
-        if !cli.json {
-            println!("{}", serde_json::to_string_pretty(&stats).unwrap_or_default());
-        }
         return Ok(());
     }
     // A source that declares its up axis (e.g. Z-up CAD) sets the default unless --up was given.
@@ -848,9 +781,81 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         emit(cli, "replay", &r);
     }
 
-    // Window mode (no -o / --mcp): the wgpu backend only exists once the window is up, so the script is deferred.
-    let window_mode = cfg!(feature = "window") && !cli.mcp && cli.output.is_none() && cli.reference.is_none();
-    if let Some(script) = cli.command_script.as_ref().filter(|_| !window_mode) {
+    Ok(())
+}
+
+fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
+    mark("start");
+    if cli.list_bindings {
+        print!("{}", bindings_text()?);
+        return Ok(());
+    }
+    let mut session = build_session(cli);
+
+    if cli.describe || cli.list_formats {
+        let d = session.execute("describe", json!({}))?;
+        let out = if cli.list_formats { d["formats"].clone() } else { d };
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        return Ok(());
+    }
+
+    // Configuration files first, so every command-line option overrides them.
+    config::run_sets(&mut session, &cfg.pre);
+    let patch = options_patch(cli)?;
+    let r = session.execute("set_options", json!({"options": patch}))?;
+    log::debug!("options: {r}");
+    // -R then -D, through the same option path as the `reset` / `set` commands.
+    for name in &cli.reset {
+        session.execute("reset", json!({"option": name}))?;
+    }
+    for def in &cli.define {
+        let (name, value) = def.split_once('=').ok_or_else(|| {
+            CommandError::new("invalid_params", format!("-D/--define expects name=value, got '{def}'"))
+        })?;
+        session.execute("set", json!({"option": name.trim(), "value": value}))?;
+    }
+    // Imperative (`!`) config options win over the command line.
+    config::run_sets(&mut session, &cfg.post);
+
+    // Choose the grouping before dispatching to the desktop or loading synchronously for a terminal caller.
+    let (group_opts, warnings) = GroupOptions::from_strings(
+        cli.multi_file_mode.as_deref(),
+        cli.multi_file_regex.as_deref(),
+        cli.recursive_dir_add,
+        cli.remove_empty_file_groups,
+    );
+    for w in warnings {
+        log::warn!("{w}");
+    }
+    session.group_opts = group_opts;
+    #[cfg(feature = "window")]
+    if !cli.no_render && !cli.mcp && cli.output.is_none() && cli.reference.is_none() {
+        return run_window(cli, cfg, session);
+    }
+    for f in &cli.files {
+        session.add_path_filtered(f, |path| {
+            let include = within_max_size(path, cli.max_size);
+            if !include {
+                log::warn!("{} skipped, file is bigger than max size", path.display());
+            }
+            include
+        })?;
+    }
+    if !session.groups.is_empty() {
+        let r = session.execute("load_file_group", json!({"index": 0}))?;
+        emit(cli, "open", &r);
+    }
+    finish_loaded_scene(cli, &mut session)?;
+    if cli.no_render {
+        // F3D loads the first file group and quits; so does igv, then prints the scene information.
+        let stats = session.execute("stats", json!({}))?;
+        emit(cli, "stats", &stats);
+        if !cli.json {
+            println!("{}", serde_json::to_string_pretty(&stats).unwrap_or_default());
+        }
+        return Ok(());
+    }
+    if let Some(script) = &cli.command_script {
         let text = std::fs::read_to_string(script)
             .map_err(|e| CommandError::new("io_error", format!("{}: {e}", script.display())))?;
         let r = session
@@ -883,25 +888,30 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         return output::write_output(&mut session, cli);
     }
 
-    #[cfg(feature = "window")]
-    {
-        let mut deferred = None;
-        if let Some(script) = &cli.command_script {
-            let text = std::fs::read_to_string(script)
-                .map_err(|e| CommandError::new("io_error", format!("{}: {e}", script.display())))?;
-            deferred = Some(igv_app::DeferredScript { name: script.display().to_string(), text });
+    Err(CommandError::new("no_window", "built without the window feature; use --output or --mcp"))
+}
+
+#[cfg(feature = "window")]
+fn run_window(cli: &Cli, cfg: &config::Applied, session: Session) -> Result<(), CommandError> {
+    let deferred = if let Some(script) = &cli.command_script {
+        let text = std::fs::read_to_string(script)
+            .map_err(|e| CommandError::new("io_error", format!("{}: {e}", script.display())))?;
+        Some(igv_app::DeferredScript { name: script.display().to_string(), text })
+    } else {
+        None
+    };
+    igv_app::configure(igv_app::AppConfig {
+        max_size_mib: cli.max_size,
+        screenshot_template: cli.screenshot_filename.clone(),
+        bindings: cfg.bindings.clone(),
+    });
+    igv_app::run_with_files(session, cli.files.clone(), deferred, |session, open| {
+        if let Some(result) = open {
+            emit(cli, "open", result);
         }
-        igv_app::configure(igv_app::AppConfig {
-            max_size_mib: cli.max_size,
-            screenshot_template: cli.screenshot_filename.clone(),
-            bindings: cfg.bindings.clone(),
-        });
-        igv_app::run(session, deferred).map_err(|e| CommandError::new("window_error", e))
-    }
-    #[cfg(not(feature = "window"))]
-    {
-        Err(CommandError::new("no_window", "built without the window feature; use --output or --mcp"))
-    }
+        finish_loaded_scene(cli, session)
+    })
+    .map_err(|e| CommandError::new("window_error", e))
 }
 
 /// Install the logger. `--verbose` sets the level; otherwise `RUST_LOG`, else warnings and errors. Without `RUST_LOG`
@@ -1059,7 +1069,8 @@ mod tests {
         assert!(o.checkerboard);
         // Absent flags leave the defaults.
         let d = options_patch(&cli(&[])).unwrap();
-        for k in ["texture_base_color", "emissive_factor", "normal_scale", "base_ior", "checkerboard", "backface_type"] {
+        for k in ["texture_base_color", "emissive_factor", "normal_scale", "base_ior", "checkerboard", "backface_type"]
+        {
             assert!(d.get(k).is_none(), "{k}");
         }
         assert!(options_patch(&cli(&["--backface-type=sideways"])).is_err());
@@ -1099,7 +1110,16 @@ mod tests {
         assert!((p["grid_reflection"].as_f64().unwrap() - 0.4).abs() < 1e-6);
         assert!(options_patch(&cli(&["--grid-reflection=-1"])).is_err());
         assert_eq!(options_patch(&cli(&["--grid-reflection=3"])).unwrap()["grid_reflection"], json!(1.0));
-        for k in ["grid_absolute", "fps", "filename", "metadata", "hdri_filename", "notifications", "loader_progress", "dpi_aware"] {
+        for k in [
+            "grid_absolute",
+            "fps",
+            "filename",
+            "metadata",
+            "hdri_filename",
+            "notifications",
+            "loader_progress",
+            "dpi_aware",
+        ] {
             assert_eq!(p[k], json!(true), "{k}");
         }
         assert_eq!(p["font_file"], json!("f.ttf"));

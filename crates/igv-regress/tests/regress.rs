@@ -71,6 +71,7 @@ fn wgpu_cases() -> Vec<Case> {
         Box::new(|s, m| {
             open(s, &m.sphere_stl, false)?;
             for mesh in &mut s.scene.meshes {
+                let mesh = std::sync::Arc::make_mut(mesh);
                 let values = mesh.positions.iter().map(|p| p[1]).collect();
                 mesh.scalars.push(ScalarArray {
                     name: "height".into(),
