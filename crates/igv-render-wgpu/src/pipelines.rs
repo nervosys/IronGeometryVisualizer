@@ -1,7 +1,8 @@
 //! Bind group layouts, default resources and the lazily built render pipeline cache.
 
 use crate::gpu_types::{
-    AxesGridUniform, DrawUniform, FrameUniform, GridUniform, MaterialUniform, PostParams, instance_layout, vertex_layout,
+    AxesGridUniform, DrawUniform, FrameUniform, GridUniform, MaterialUniform, PostParams, instance_layout,
+    vertex_layout,
 };
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -351,8 +352,10 @@ fn source(name: &'static str) -> String {
         "points" => [common, include_str!("shaders/points.wgsl")].join("\n"),
         "lines" => [common, include_str!("shaders/lines.wgsl")].join("\n"),
         "grid" => [common, include_str!("shaders/grid.wgsl")].join("\n"),
-        "axesgrid" => [common, include_str!("shaders/axesgrid.wgsl")].join("
-"),
+        "axesgrid" => [common, include_str!("shaders/axesgrid.wgsl")].join(
+            "
+",
+        ),
         "sky" => [common, include_str!("shaders/skybox.wgsl")].join("\n"),
         "tonemap" => [common, include_str!("shaders/tonemap.wgsl")].join("\n"),
         "ssao" => [common, include_str!("shaders/ssao.wgsl")].join("\n"),
@@ -617,7 +620,7 @@ impl Pipelines {
             }
             PipeKey::Lines => {
                 let m = self.module(device, "lines");
-                let lay = layout("lines layout", &[&l.frame, &l.geom]);
+                let lay = layout("lines layout", &[&l.frame, &l.geom, &l.cmap]);
                 let seg_attrs =
                     [wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x2, offset: 0, shader_location: 0 }];
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -816,11 +819,8 @@ impl Pipelines {
                         operation: wgpu::BlendOperation::Add,
                     },
                 };
-                let target = Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(straight),
-                    write_mask: wgpu::ColorWrites::ALL,
-                });
+                let target =
+                    Some(wgpu::ColorTargetState { format, blend: Some(straight), write_mask: wgpu::ColorWrites::ALL });
                 fs_pass("over", "fs_copy", "vs_fullscreen", &m, &lay, target)
             }
         }

@@ -11,8 +11,8 @@ use crate::scene_gpu::*;
 use crate::splats::{self, SplatRenderer};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use igv_scene::{
-    AntiAliasing, BackfaceType, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind, PointSprites, RenderBackend,
-    RenderError, RenderOptions, RenderOutput, Scene, ToneMapping,
+    Aabb, AntiAliasing, BackfaceType, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind, PointSprites,
+    RenderBackend, RenderError, RenderOptions, RenderOutput, Scene, ToneMapping,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -127,6 +127,7 @@ pub struct WgpuRenderer {
     mipgen: MipGen,
     ibl: IblGpu,
     scene_gpu: Option<SceneGpu>,
+    bounds_cache: Option<(u64, Aabb)>,
     default_env: Option<Arc<Env>>,
     env_cache: Vec<(EnvKey, Arc<Env>)>,
     cmaps: HashMap<String, (wgpu::Texture, wgpu::TextureView)>,
@@ -303,6 +304,7 @@ impl WgpuRenderer {
             defaults,
             pipes: Pipelines::new(),
             scene_gpu: None,
+            bounds_cache: None,
             default_env: None,
             env_cache: Vec::new(),
             cmaps: HashMap::new(),
@@ -360,6 +362,18 @@ impl WgpuRenderer {
         &self.queue
     }
 
+    /// World bounds shared by raster passes and viewport overlays. Camera and option changes reuse the scan.
+    pub fn scene_bounds(&mut self, scene: &Scene) -> Aabb {
+        if let Some((revision, bounds)) = self.bounds_cache {
+            if revision == scene.revision {
+                return bounds;
+            }
+        }
+        let bounds = scene.bounds();
+        self.bounds_cache = Some((scene.revision, bounds));
+        bounds
+    }
+
     /// Render into a caller-owned texture view (the window's swapchain), any common 8-bit sRGB/unorm format.
     #[allow(clippy::too_many_arguments)]
     pub fn render_to_view(
@@ -396,7 +410,7 @@ impl WgpuRenderer {
         camera: &Camera,
         options: &RenderOptions,
     ) -> Result<Option<(Image, Image, f32)>, RenderError> {
-        let bounds = scene.bounds();
+        let bounds = self.scene_bounds(scene);
         if !(options.grid && options.grid_reflection > 0.0 && !bounds.is_empty()) {
             return Ok(None);
         }
@@ -1018,7 +1032,7 @@ impl WgpuRenderer {
         // Camera (all matrices in f64; only camera-relative products are cast).
         let view_m = camera.view();
         let eye = camera.eye();
-        let bounds = scene.bounds();
+        let bounds = self.scene_bounds(scene);
         let diag = if bounds.is_empty() { 1.0 } else { bounds.diagonal().max(1e-9) };
         // Point sprites (F3D `--point-sprites`): any non-`none` type implies drawing mesh vertices as points. Sprite
         // radius follows vtkF3DRenderer::ConfigurePointSprites: size * diagonal * 0.001, or `size` if absolute.
@@ -1204,17 +1218,17 @@ impl WgpuRenderer {
                     let model = m_world * DMat4::from_translation(DVec3::from(mesh.origin));
                     let mv = view_m * model;
                     let uniform_base = DrawUniform { mv: mat4_to_f32(&mv), color, params: [0.0; 4], misc: [0; 4] };
+                    let point_scalars = scalar_on && g.scalar.as_ref().is_some_and(|s| s.expanded.is_none());
                     if points_mode {
-                        let scalar_ok = scalar_on && g.scalar.as_ref().is_some_and(|s| s.expanded.is_none());
                         ensure_mesh_bg(&ctx, g);
                         aux.push(Aux {
                             kind: AuxKind::MeshPoints { mesh: mi },
                             offset: (uniforms.len() as u64 * stride) as u32,
-                            scalar: scalar_ok,
+                            scalar: point_scalars,
                         });
                         uniforms.push(DrawUniform {
                             params: sprite_params,
-                            misc: [if scalar_ok { INST_FLAG_SCALAR } else { 0 }, 0, 0, 0],
+                            misc: [if point_scalars { INST_FLAG_SCALAR } else { 0 }, 0, 0, 0],
                             ..uniform_base
                         });
                         continue;
@@ -1255,7 +1269,7 @@ impl WgpuRenderer {
                         aux.push(Aux {
                             kind: AuxKind::Segments { mesh: mi, edges: false },
                             offset: (uniforms.len() as u64 * stride) as u32,
-                            scalar: false,
+                            scalar: point_scalars,
                         });
                         let line_color = match (mesh.line_color, options.override_color) {
                             (Some(c), None) => [c[0], c[1], c[2], 1.0],
@@ -1264,6 +1278,7 @@ impl WgpuRenderer {
                         uniforms.push(DrawUniform {
                             color: line_color,
                             params: [options.line_width.max(0.5) * ps, 0.0, 0.0, 0.0],
+                            misc: [if point_scalars { INST_FLAG_SCALAR } else { 0 }, 0, 0, 0],
                             ..uniform_base
                         });
                     }
@@ -1777,13 +1792,22 @@ impl WgpuRenderer {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&d.shadow_sampler) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(ao_view) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(cmap_view) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(ov_base.unwrap_or(&d.white)) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ov_mr.unwrap_or(&d.white)) },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(ov_base.unwrap_or(&d.white)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(ov_mr.unwrap_or(&d.white)),
+                },
                 wgpu::BindGroupEntry {
                     binding: 9,
                     resource: wgpu::BindingResource::TextureView(ov_normal.unwrap_or(&d.flat_normal)),
                 },
-                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(ov_emis.unwrap_or(&d.white)) },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(ov_emis.unwrap_or(&d.white)),
+                },
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::TextureView(ov_matcap.unwrap_or(&d.white)),
@@ -2013,7 +2037,8 @@ impl WgpuRenderer {
                     AuxKind::Segments { mesh, edges } => {
                         let Some(Some(g)) = sg.meshes.get(mesh) else { continue };
                         let seg = if edges { g.edges.as_ref() } else { g.lines.as_ref() };
-                        let (Some((buf, n)), Some(bg)) = (seg, g.base_bg.as_ref()) else { continue };
+                        let bg = if a.scalar { g.scalar.as_ref().map(|s| &s.bg) } else { g.base_bg.as_ref() };
+                        let (Some((buf, n)), Some(bg)) = (seg, bg) else { continue };
                         pass.set_bind_group(1, bg, &[]);
                         pass.set_vertex_buffer(0, buf.slice(..));
                         pass.draw(0..6, 0..*n);
@@ -2324,7 +2349,9 @@ impl WgpuRenderer {
             return Err(RenderError::Unsupported("final shader: image is empty or has a wrong pixel count".into()));
         }
         if w > self.max_texture_dim || h > self.max_texture_dim {
-            return Err(RenderError::Unsupported(format!("final shader: size {w}x{h} exceeds the device texture limit")));
+            return Err(RenderError::Unsupported(format!(
+                "final shader: size {w}x{h} exceeds the device texture limit"
+            )));
         }
         if self.final_shader.as_ref().map(|f| f.source()) != Some(source) {
             self.final_shader = Some(FinalShaderGpu::new(&self.device, source).map_err(RenderError::Unsupported)?);
@@ -2374,8 +2401,7 @@ impl WgpuRenderer {
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let fsg = self.final_shader.as_mut().expect("final shader");
         // Rgba8Unorm target: no sRGB encode on write; opaque off, as in the headless raster path.
-        let params =
-            FinalParams { resolution: [w as i32, h as i32], time, srgb_out: 0, opaque: 0, _pad: [0; 3] };
+        let params = FinalParams { resolution: [w as i32, h as i32], time, srgb_out: 0, opaque: 0, _pad: [0; 3] };
         self.queue.write_buffer(&fsg.params, 0, bytemuck::bytes_of(&params));
         let bg = fsg.bind_group(&self.device, &src_view);
         let pipe = fsg.pipeline(&self.device, format);
@@ -2450,12 +2476,8 @@ impl RenderBackend for WgpuRenderer {
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {
         let mut out = self.render_once(scene, camera, options)?;
         if let Some((refl, cover, strength)) = self.reflection_images(scene, camera, options)? {
-            for ((px, r), c) in out
-                .image
-                .rgba8
-                .chunks_exact_mut(4)
-                .zip(refl.rgba8.chunks_exact(4))
-                .zip(cover.rgba8.chunks_exact(4))
+            for ((px, r), c) in
+                out.image.rgba8.chunks_exact_mut(4).zip(refl.rgba8.chunks_exact(4)).zip(cover.rgba8.chunks_exact(4))
             {
                 let w = strength * (1.0 - f32::from(c[3]) / 255.0);
                 let ra = f32::from(r[3]) / 255.0;

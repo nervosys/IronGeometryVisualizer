@@ -199,6 +199,67 @@ fn points_lines_and_points_mode() {
 }
 
 #[test]
+fn lines_interpolate_point_fields_and_direct_colours() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("line fields");
+        scene.add_mesh(
+            MeshData {
+                positions: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, -0.55, 0.0], [1.0, -0.55, 0.0]],
+                lines: vec![0, 1, 2, 3],
+                line_color: Some([0.25; 3]),
+                scalars: vec![
+                    ScalarArray {
+                        name: "pressure".into(),
+                        location: ScalarLocation::Point,
+                        components: 1,
+                        values: vec![0.0, 1.0, f32::NAN, 0.5],
+                        units: None,
+                    },
+                    ScalarArray {
+                        name: "rgb".into(),
+                        location: ScalarLocation::Point,
+                        components: 3,
+                        values: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                        units: None,
+                    },
+                ],
+                ..Default::default()
+            },
+            None,
+        );
+        let mut cam = camera_at([0.0; 3], 3.0);
+        cam.projection = igv_scene::Projection::Orthographic { height: 2.5 };
+        let mut plain_options = opts(160, 128);
+        plain_options.line_width = 4.0;
+        plain_options.tone_mapping = ToneMapping::None;
+        let mut pressure_options = plain_options.clone();
+        pressure_options.scalar_coloring = Some("pressure".into());
+        pressure_options.colormap = "viridis".into();
+
+        // The first draw starts with a fresh scalar buffer and line geometry.
+        let mapped = render(r, &scene, &cam, &pressure_options);
+        let left = pixel(&mapped.image, 36, 64);
+        let middle = pixel(&mapped.image, 80, 64);
+        let right = pixel(&mapped.image, 124, 64);
+        assert!(left[2] > left[1] && right[1] > right[2] && right[0] > 100, "left {left:?}, right {right:?}");
+        assert!(middle[2] > middle[0] && middle[1] > 100, "viridis at mid-range should be teal: {middle:?}");
+
+        let plain = render(r, &scene, &cam, &plain_options);
+        let fallback = pixel(&plain.image, 80, 92);
+        assert!(fallback[0] > 60, "the second segment must be visible");
+        assert_eq!(pixel(&mapped.image, 80, 92), fallback, "a segment with a missing value keeps its solid colour");
+        assert_ne!(pixel(&plain.image, 80, 64), middle);
+
+        let mut rgb_options = plain_options;
+        rgb_options.scalar_coloring = Some("rgb".into());
+        rgb_options.scalar_component = Some(-2);
+        let direct = render(r, &scene, &cam, &rgb_options);
+        let rgb = pixel(&direct.image, 80, 64);
+        assert!(rgb[0] > 100 && rgb[1] < 25 && rgb[2] > 100, "red and blue should interpolate to purple: {rgb:?}");
+    });
+}
+
+#[test]
 fn scalar_colouring_point_and_cell_arrays() {
     with_renderer(|r| {
         let cam = camera_at([0.0; 3], 5.0);
@@ -534,7 +595,7 @@ fn orthographic_and_instancing() {
     with_renderer(|r| {
         let mut scene = Scene::new("instanced");
         let mi = {
-            scene.meshes.push(uv_sphere(0.4, 24, 48, [0.0; 3]));
+            scene.meshes.push(uv_sphere(0.4, 24, 48, [0.0; 3]).into());
             scene.meshes.len() - 1
         };
         scene.materials.push(matte([0.9, 0.3, 0.2, 1.0]));
@@ -564,6 +625,28 @@ fn orthographic_and_instancing() {
         let expected = 4.0 * std::f32::consts::PI * 16.0 * 16.0;
         assert!((cov as f32 - expected).abs() / expected < 0.25, "coverage {cov}, expected ~{expected}");
         save_png("ortho_instances", &out.image);
+    });
+}
+
+#[test]
+fn scene_bounds_cache_follows_scene_changes() {
+    with_renderer(|r| {
+        let mut scene = sphere_scene(1.0, [0.0; 3]);
+        let original = r.scene_bounds(&scene);
+        assert_eq!(original, scene.bounds());
+        assert_eq!(r.scene_bounds(&scene.clone()), original);
+
+        scene.instances[0].visible = false;
+        scene.touch();
+        assert!(r.scene_bounds(&scene).is_empty());
+
+        scene.instances[0].visible = true;
+        scene.instances[0].transform[12] = 10.0;
+        scene.touch();
+        let moved = r.scene_bounds(&scene);
+        assert_eq!(moved, scene.bounds());
+        assert!(moved.min[0] > original.max[0]);
+        assert_eq!(r.scene_bounds(&Scene::new("replacement")), igv_scene::Aabb::EMPTY);
     });
 }
 
@@ -666,7 +749,7 @@ fn scene_changes_are_picked_up_via_revision() {
         let cam = camera_at([0.0; 3], 5.0);
         let o = opts(128, 128);
         let a = render(r, &scene, &cam, &o);
-        scene.meshes[0].positions.iter_mut().for_each(|p| {
+        std::sync::Arc::make_mut(&mut scene.meshes[0]).positions.iter_mut().for_each(|p| {
             p[0] *= 0.5;
             p[1] *= 0.5;
             p[2] *= 0.5;

@@ -2,9 +2,13 @@
 
 @group(1) @binding(0) var<storage, read> scalars: array<f32>;
 @group(1) @binding(1) var<storage, read> positions: array<f32>;
+@group(2) @binding(0) var cmap_lut: texture_2d<f32>;
+@group(2) @binding(1) var cmap_samp: sampler;
 
 struct LOut {
     @builtin(position) clip: vec4<f32>,
+    @location(0) value: vec3<f32>,
+    @location(1) @interpolate(flat) has_value: u32,
 };
 
 fn fetch(i: u32) -> vec3<f32> {
@@ -24,8 +28,33 @@ fn vs_line(@builtin(vertex_index) vid: u32, @location(0) seg: vec2<u32>) -> LOut
         o.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         return o;
     }
-    if (a.w < eps) { a = mix(a, b, (eps - a.w) / (b.w - a.w)); }
-    if (b.w < eps) { b = mix(b, a, (eps - b.w) / (a.w - b.w)); }
+    var va = vec3<f32>(0.0);
+    var vb = vec3<f32>(0.0);
+    if ((draw.misc.x & 2u) != 0u && has_flag(FLAG_SCALAR)) {
+        let sa = scalars[seg.x];
+        let sb = scalars[seg.y];
+        if (sa >= -3.0e38 && sb >= -3.0e38) {
+            o.has_value = 1u;
+            if (has_flag(FLAG_SCALAR_DIRECT)) {
+                va = direct_rgb(sa);
+                vb = direct_rgb(sb);
+            } else {
+                va.x = sa;
+                vb.x = sb;
+            }
+        }
+    }
+    // Clip endpoint values along with positions. Packed direct colours have already been decoded.
+    if (a.w < eps) {
+        let t = (eps - a.w) / (b.w - a.w);
+        a = mix(a, b, t);
+        va = mix(va, vb, t);
+    }
+    if (b.w < eps) {
+        let t = (eps - b.w) / (a.w - b.w);
+        b = mix(b, a, t);
+        vb = mix(vb, va, t);
+    }
     let na = a.xy / a.w;
     let nb = b.xy / b.w;
     var d = (nb - na) * frame.viewport.xy * 0.5;
@@ -41,10 +70,18 @@ fn vs_line(@builtin(vertex_index) vid: u32, @location(0) seg: vec2<u32>) -> LOut
     let ndc = c.xy / c.w + (nrm * side * width + d * cap * width * 0.5) * frame.viewport.zw;
     let z = (c.z / c.w) * (1.0 + draw.params.y) + draw.params.z;
     o.clip = vec4<f32>(ndc * c.w, z * c.w, c.w);
+    o.value = select(va, vb, e == 1u);
     return o;
 }
 
 @fragment
-fn fs_line() -> @location(0) vec4<f32> {
-    return vec4<f32>(draw.color.rgb, 1.0);
+fn fs_line(in: LOut) -> @location(0) vec4<f32> {
+    if (in.has_value == 0u) {
+        return vec4<f32>(draw.color.rgb, 1.0);
+    }
+    if (has_flag(FLAG_SCALAR_DIRECT)) {
+        return vec4<f32>(in.value, 1.0);
+    }
+    let rgb = textureSampleLevel(cmap_lut, cmap_samp, lut_uv(scalar_t(in.value.x)), 0.0).rgb;
+    return vec4<f32>(rgb, 1.0);
 }
