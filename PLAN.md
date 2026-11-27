@@ -306,29 +306,65 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
       command, with results as ordinary scene meshes so colouring, export and the agent tools apply:
   - [x] slices (planes through the volume, coloured by a field) and clips (half-space cut of the model):
         `igv_scene::volume` (`VolumeMesh` of tets on `Scene::volumes`, `slice_volume`, `clip_volume`, `slice_mesh`,
-        `clip_mesh`) and the `slice` and `clip` commands. Surface meshes work now; volumes need the converter (below);
+        `clip_mesh`) and the `slice` and `clip` commands for surfaces and volumes;
   - [x] iso-surfaces of a point field (marching tetrahedra over the cells): `iso_surface` function and command.
         Multi-level contours: `contours` (several iso-surfaces in one mesh) and `contour_lines` (iso-lines on a
         surface mesh), levels explicit or `count` evenly spaced inside the range, a `level` array for colouring, and
         one `contour` command for both (a volume gives surfaces, a mesh gives lines; `iso_surface` stays the
         single-level volume command);
-  - [ ] converter dependency for all three: `iron-formats` `vtk.rs` keeps only boundary faces of volume cells and
-        `iron_geom::Document` has no volume entity, so igv-load cannot fill `Scene::volumes` from a VTU yet. The
-        converter needs a volume entity (positions, VTK cell types and connectivity, point and cell attribute sets)
-        on `Document`, filled by the legacy and XML VTK readers alongside the boundary surface. Then map it in
-        igv-load with `VolumeMesh::add_cell` (repeat each cell value for the tets it produces) and add a VTU
-        golden for slice, clip and iso;
+  - [x] retain VTK volume cells and arrays through the converter's validated grid reader. IGV fills
+        `Scene::volumes` alongside the boundary surface and copies each cell tuple to its tetrahedra.
+  - [ ] Add VTK render goldens for slice, clip and iso-surface.
   - [x] vector glyphs (arrows scaled and coloured by a vector field): `igv_scene::glyphs` (`glyphs_mesh`, `glyphs_volume`, `glyphs_normals`) and the `glyphs` command;
   - [~] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), coloured by a
         field: done (`igv_scene::streamlines`: `streamlines`, `Seeds` for points, line, disc, rectangle and an inlet
         stand-in of inward-flowing boundary faces; line segments or tubes; forward, backward or both; the `streamlines`
         command). Walls are not followed (todo), the inlet seeds do not know the boundary patches, and point location
         walks tet adjacency with a linear-scan fallback (no spatial index);
-  - [x] probes (the field value at a point) and line plots (values along a segment): `igv_scene::probe` and the `probe` and `line_plot` commands (they return data and add nothing to the scene; linear scan, no spatial index yet);
-  - [ ] a per-patch report (area-weighted mean, flux, pressure drop between patches) and a field calculator.
-- [ ] OpenFOAM results: start from `foamToVTK` output (VTU and VTM, which already load). A native case reader
-      (polyMesh and time directories) belongs to the converter session. Add a small case (lid-driven cavity or a
-      mixing elbow) with goldens.
+  - [x] probes and line plots through `igv_scene::probe` and the `probe` and `line_plot` commands. They sample
+        volume cells, surface triangles, and connected line segments using a linear scan.
+  - [x] a field calculator: `igv_scene::calc` (`calculate_mesh`, `calculate_volume`; a hand-written parser and
+        evaluator for numbers, quoted or bare array names, `U.x` and `U[0]`, coordinates, `+ - * / ^`, unary minus and
+        `sqrt abs min max sin cos tan exp log pow mag dot cross vec`; scalar or 3-vector results; point and cell data
+        mixed only with an explicit location, with averaging between them; errors carry the position) and the
+        `calculate` command (recorded in the history);
+  - [x] a per-patch report: `igv_scene::report` (`patch_report`, `mean_difference`) and the `report` command (data only).
+        Each surface mesh is a patch (a name covers every mesh of that name); area, centroid, area-weighted mean, min
+        and max per field, flux of a vector field with the triangles as wound, and the difference of means between two
+        patches. Point data is integrated exactly as linear per triangle. IGV uses VTM dataset names for boundary
+        patches.
+- [x] OpenFOAM exports from `foamToVTK` load as VTU or VTM. A VTM retains named boundary datasets. Use
+      `-poly-decomp` for polyhedral cells.
+- [x] SU2 ParaView exports load as VTU or VTM, with connected edges and point fields on 2D boundary patches.
+- [x] ParaView `.series` manifests open as ordered snapshot groups and expose each snapshot's time.
+- [x] FluidX3D binary VTK field snapshots load as a volume on a 3D lattice or a surface on a 2D lattice.
+- [ ] 4D (time-resolved 3D) visualisation. Today a `.series` steps snapshot by snapshot by hand, and each step
+      replaces the scene, so slices, glyphs and streamlines vanish. Ordered by dependency:
+  - [ ] Derived outputs follow time: CFD commands (`slice`, `clip`, `iso_surface`, `contour`, `glyphs`,
+        `streamlines`, `calculate`) become a filter pipeline kept on the session and re-run on every snapshot load
+        (in the background through `cfd_job`), with list, edit and remove commands. One colour range across time steps
+        (fixed, or the union over all snapshots) so colours compare between steps; this also closes M6 "Colouring
+        range across time steps".
+  - [ ] Time playback over snapshot groups: play, pause, step, loop and speed, keyed to solver time, not to the frame
+        index. It shares the M6 controls (`--animation-autoplay`, `-speed-factor`, `-time`, `--frame-rate`, Space,
+        W). Prefetch the next snapshot on a background thread so playback does not stall on loads.
+  - [ ] Unsteady particle tracing across snapshots: pathlines (particles advected through the time-varying field,
+        linear interpolation in time between the two bracketing snapshots, RK4 in space and time), streaklines
+        (particles released continuously from seeds) and timelines (a seed line released at once). It keeps two
+        adjacent snapshot volumes resident, not the whole series. Output is line meshes carrying `particle time`,
+        `particle` and the interpolated arrays, like streamlines.
+  - [ ] Field lines: field lines of any vector field, for example magnetic B or electric E, with the arc-length
+        integrator streamlines already use. Add both directions by default, closed-loop detection (stop when a line
+        returns near its seed), cell-data vectors averaged to points automatically, and seeding weighted by field
+        magnitude so line density follows field strength.
+  - [ ] Derived vector-calculus fields in the calculator: `grad`, `div`, `curl` (vorticity), `Q` criterion,
+        `lambda2` and helicity, from the per-tetrahedron linear gradient averaged to points once per source cell.
+        Vortex identification is iso-surfaces of `Q` or `lambda2`, using the existing contour command.
+  - [ ] Vector-field display: glyphs on slices and seeded subsets (every Nth point, or a uniform random sample by
+        count), animated flow along streamlines and pathlines (moving dashes or particles driven by `integration time`
+        and the time uniform in the line shader), and line integral convolution (LIC) on slices and surfaces.
+  - [ ] Render goldens: a pathline set and a field-line set, and playback frames of the cavity series.
+- [ ] Native OpenFOAM case import (polyMesh and time directories) in the converter and render goldens for a cavity.
 - [ ] Rendering precedence: ray tracing over volume over point sprites.
 - [ ] Physicality field status: hatch or dim fields that are not certified.
 
@@ -345,7 +381,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 For each new converter reader, igv adds the extension, any orientation fixes, a load test and a `vs_f3d` row.
 
 - [ ] Images as scenes or backgrounds: PNG, JPEG, BMP, TGA, HDR, WebP, EXR, TIFF.
-- [ ] VTK: VTKHDF, plus the structured `.vtr`, `.vti`, `.vts` and `.vtm`; then Exodus II and NetCDF.
+- [ ] VTK: VTKHDF and the structured `.vtr`, `.vti` and `.vts`; then Exodus II and NetCDF.
 - [ ] Medical: DICOM, NRRD and MetaImage.
 - [ ] Meshes and scenes: VRML, DirectX `.x`, QuakeMDL, Alembic, Draco and CityGML.
 - [ ] CAD and BIM: OCCT XBF and IFC.

@@ -39,6 +39,48 @@ MCP client configuration:
 { "mcpServers": { "igv": { "command": "igv", "args": ["--mcp"] } } }
 ```
 
+### CFD results
+
+| Solver | Open in IGV |
+| --- | --- |
+| FluidX3D | Open a binary structured VTK field snapshot exported with `lbm.u.write_device_to_vtk()`, `lbm.rho.write_device_to_vtk()`, or the corresponding method for another field. Each file carries one field. |
+| OpenFOAM | Source the installed OpenFOAM `etc/bashrc` in WSL, then run `foamToVTK -latestTime -poly-decomp` in the case directory. Open the timestep's `.vtm` and keep its referenced files in their exported layout. |
+| SU2 | Include `PARAVIEW` or `PARAVIEW_MULTIBLOCK` in `OUTPUT_FILES` and open the resulting `.vtu` or `.vtm`. Multiblock exports preserve named 2D boundaries as connected lines with their point fields. |
+
+IGV keeps volume cells and their point and cell fields for 3D slice, contour, streamline, probe, and calculation
+commands. Planar datasets open as surfaces. The `calculate` command can derive fields such as `mag(U)`. Use
+`report` with named boundary meshes to get area, field means, signed flux, or a difference between patches.
+Run `igv --describe` for command names and parameters.
+
+In the raster viewer, `--coloring-array=Pressure` colours SU2 boundary lines by their point pressure.
+The same controls colour streamline lines by their point fields. Use `--coloring-scalar-bar` to show the colour scale.
+
+Use the boundary's mesh index from `list_scene` with `probe` or `line_plot`. A probe returns the nearest
+location and its interpolated fields. A line plot samples a straight query path and uses `max_distance` to
+limit how far each sample can project onto the boundary.
+
+Use `boundary_plot` with a mesh index and point field to sample at equal distances along the connected
+segments. Set `path` to select a curve when the mesh contains several paths. A closed loop repeats its
+starting point at the final sample.
+
+For a transient run, open the ParaView `.series` manifest, such as OpenFOAM's `case.vtm.series`.
+IGV loads the first snapshot and follows the manifest order. Left and Right step through snapshots.
+Hold Ctrl while stepping to retain the camera. The title and `stats` show the declared time. Scripts can
+select a zero-based `frame` on the `open` command or use the file-group commands to step.
+[ParaView file series format](https://www.kitware.com/paraview-5-5-0-release-notes/)
+
+The desktop loads the initial dataset, dropped files, and timestep changes on a background Rust thread.
+On Windows, the GPU device and render pipelines start on a worker while the native window processes events.
+You can continue using the viewport while a new dataset loads. Add `--loading-progress` to show the loading indicator.
+CFD filters, probes, line plots, boundary profiles, and patch reports submitted through the desktop console also run in the background.
+
+FluidX3D displays the six lattice faces for 3D snapshots and uses the origin and spacing stored in the file.
+The current volume passes expand each lattice hexahedron into six tetrahedra. The lattice faces describe the
+computational domain, and its fields include both fluid and solid sites as exported. The viewer uses the workflow
+described by Stokes as a reference for its post-processing tools.
+[FluidX3D field export](https://github.com/ProjectPhysX/FluidX3D/blob/master/DOCUMENTATION.md) ·
+[Stokes results workflow](https://github.com/dhanninacs/stokes-cfd#what-you-get)
+
 ## Build
 
 ```sh
@@ -87,12 +129,12 @@ Numbers are from a desktop with two RTX 3090 Ti GPUs. See `bench/out/results.md`
 
 See the end of PLAN.md ("Status") for the current list. The main gaps:
 
-- Formats: FBX, COLLADA, VTK and most scientific and image formats are not readable yet (see
+- Formats: many scientific and image formats are still pending (see
   docs/F3D_PARITY.md, section 4). IGES and binary USD need the `native-cad` build.
 - STEP colours: MAPPED_ITEM and product colours, non-RGB colour specs and per-face colours on faceted solids are not
   read yet. Per-face materials are in progress. IGES colours are per body only.
-- Rendering: glTF skinning and morph targets, `KHR_texture_transform`, the final-shader hook, meshlet and LOD culling,
-  rough transmission and volume absorption. Volumes, glyphs, streamlines and animation are not started.
+- Rendering gaps include glTF skinning and morph targets, meshlet and LOD culling, rough transmission, direct volume
+  rendering, and animation.
 - RTX: Intel OIDN, OptiX and DLSS-RR are not wired in. The built-in a-trous denoiser ships.
 
 ## Regression
