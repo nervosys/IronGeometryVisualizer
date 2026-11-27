@@ -28,6 +28,11 @@ pub struct VolumeMesh {
     pub tets: Vec<[u32; 4]>,
     /// Point arrays have `positions.len()` tuples; cell arrays have one tuple per entry of `tets`.
     pub scalars: Vec<ScalarArray>,
+    /// The source cell of each tetrahedron, when the tets come from splitting larger cells with [`Self::add_cell`].
+    /// Either empty or as long as `tets`. Averaging cell data onto points counts each source cell once, so a hex's
+    /// six tets do not weight its diagonal corners three times as much as the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_cell: Vec<u32>,
 }
 
 impl VolumeMesh {
@@ -67,8 +72,17 @@ impl VolumeMesh {
             (14, 5) => &[[0, 1, 2, 4], [0, 2, 3, 4]],
             _ => return None,
         };
+        // Keep `source_cell` in step with `tets` only while every tet so far came from `add_cell`.
+        let tracked = self.source_cell.len() == self.tets.len();
+        let cell = self.source_cell.last().map_or(0, |c| c + 1);
         for c in t {
             self.tets.push([ids[c[0]], ids[c[1]], ids[c[2]], ids[c[3]]]);
+            if tracked {
+                self.source_cell.push(cell);
+            }
+        }
+        if !tracked {
+            self.source_cell.clear();
         }
         Some(t.len())
     }
@@ -108,11 +122,7 @@ impl Plane {
         positions
             .iter()
             .map(|p| {
-                self.distance([
-                    origin[0] + f64::from(p[0]),
-                    origin[1] + f64::from(p[1]),
-                    origin[2] + f64::from(p[2]),
-                ])
+                self.distance([origin[0] + f64::from(p[0]), origin[1] + f64::from(p[1]), origin[2] + f64::from(p[2])])
             })
             .collect()
     }
@@ -347,7 +357,8 @@ fn march_into(out: &mut Out, vol: &VolumeMesh, d: &[f64], flip: bool) {
             c
         };
         let toward = sub(centroid(&pos), centroid(&neg));
-        let n = cross(sub(out.pool.pos(poly[1]), out.pool.pos(poly[0])), sub(out.pool.pos(poly[2]), out.pool.pos(poly[0])));
+        let n =
+            cross(sub(out.pool.pos(poly[1]), out.pool.pos(poly[0])), sub(out.pool.pos(poly[2]), out.pool.pos(poly[0])));
         let mut reverse = dot(n, toward) < 0.0;
         if flip {
             reverse = !reverse;
@@ -410,13 +421,17 @@ fn field_values<'a>(
     if a.values.len() != n * k {
         return Err(format!("point array '{field}' does not have one tuple per vertex"));
     }
-    let v = a
-        .values
-        .chunks_exact(k)
-        .map(|t| {
-            if k == 1 { f64::from(t[0]) } else { t.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>().sqrt() }
-        })
-        .collect();
+    let v =
+        a.values
+            .chunks_exact(k)
+            .map(|t| {
+                if k == 1 {
+                    f64::from(t[0])
+                } else {
+                    t.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>().sqrt()
+                }
+            })
+            .collect();
     Ok((a, v))
 }
 
@@ -470,7 +485,10 @@ pub struct Contours {
 }
 
 fn range_of(values: &[f64]) -> (f64, f64) {
-    values.iter().filter(|v| v.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+    values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)))
 }
 
 /// Add `src` to `dst`: vertices, triangles, segments and the arrays (same set and order in both).
@@ -514,7 +532,8 @@ pub fn contours(vol: &VolumeMesh, field: &str, levels: &Levels) -> Result<Contou
     let (a, f) = field_values(&vol.scalars, vol.positions.len(), field, "volume")?;
     let (lo, hi) = range_of(&f);
     let levels = levels.resolve(lo, hi)?;
-    let mut mesh = MeshData { name: format!("{} contours {field}", vol.name), origin: vol.origin, ..Default::default() };
+    let mut mesh =
+        MeshData { name: format!("{} contours {field}", vol.name), origin: vol.origin, ..Default::default() };
     for &level in &levels {
         let d: Vec<f64> = f.iter().map(|v| v - level).collect();
         let mut out = volume_out(vol);
@@ -535,7 +554,8 @@ pub fn contour_lines(mesh: &MeshData, field: &str, levels: &Levels) -> Result<Co
     let (a, f) = field_values(&mesh.scalars, mesh.positions.len(), field, "mesh")?;
     let (lo, hi) = range_of(&f);
     let levels = levels.resolve(lo, hi)?;
-    let mut out = MeshData { name: format!("{} contour lines {field}", mesh.name), origin: mesh.origin, ..Default::default() };
+    let mut out =
+        MeshData { name: format!("{} contour lines {field}", mesh.name), origin: mesh.origin, ..Default::default() };
     for &level in &levels {
         let d: Vec<f64> = f.iter().map(|v| v - level).collect();
         let m = cut_mesh(mesh, &d, String::new());
@@ -800,10 +820,14 @@ mod tests {
         let pyramid: f64 = v.tets[4..6].iter().map(vol).sum();
         assert!((pyramid - 1.0 / 3.0).abs() < 1e-9, "{pyramid}");
         let hexes = grid(1);
-        let total: f64 = hexes.tets.iter().map(|t| {
-            let p = |i: u32| local(&hexes, i);
-            dot(sub(p(t[1]), p(t[0])), cross(sub(p(t[2]), p(t[0])), sub(p(t[3]), p(t[0])))).abs() / 6.0
-        }).sum();
+        let total: f64 = hexes
+            .tets
+            .iter()
+            .map(|t| {
+                let p = |i: u32| local(&hexes, i);
+                dot(sub(p(t[1]), p(t[0])), cross(sub(p(t[2]), p(t[0])), sub(p(t[3]), p(t[0])))).abs() / 6.0
+            })
+            .sum();
         assert!((total - 1.0).abs() < 1e-9);
     }
 

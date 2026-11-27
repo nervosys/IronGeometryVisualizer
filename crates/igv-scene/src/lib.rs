@@ -7,31 +7,39 @@
 //! `origin` (an `f64` offset), and instances carry `f64` world transforms. Backends compose
 //! `view * transform * translate(origin)` in `f64` and only then cast, so large coordinates do not jitter.
 
+pub mod boundary;
+pub mod calc;
 pub mod camera;
 pub mod coloring;
 pub mod glyphs;
 pub mod options;
 pub mod probe;
+pub mod report;
 pub mod scene;
 pub mod streamlines;
 pub mod volume;
 
+pub use boundary::{BoundaryPlot, BoundarySample, boundary_plot};
+pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
 pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
+pub use glyphs::{GlyphOptions, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use options::{
     AntiAliasing, BackfaceType, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
     step_light_intensity,
 };
-pub use glyphs::{GlyphOptions, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
-pub use probe::{FieldValue, LineSample, Probe, ProbeMethod, line_plot_mesh, line_plot_volume, probe_mesh, probe_volume};
+pub use probe::{
+    FieldValue, LineSample, Probe, ProbeMethod, line_plot_mesh, line_plot_volume, probe_mesh, probe_volume,
+};
+pub use report::{FieldReport, PatchReport, mean_difference, patch_report};
+pub use scene::{
+    Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
+    ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform,
+};
 pub use streamlines::{Seeds, StopReason, StreamDirection, StreamInfo, StreamOptions, Streamlines, streamlines};
 pub use volume::{
     Contours, Levels, Plane, VolumeMesh, clip_mesh, clip_volume, contour_lines, contours, iso_surface, slice_mesh,
     slice_volume,
-};
-pub use scene::{
-    Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
-    ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform,
 };
 
 use serde::{Deserialize, Serialize};

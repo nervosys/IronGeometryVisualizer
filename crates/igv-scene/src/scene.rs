@@ -3,6 +3,7 @@
 use glam::{DMat4, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Axis-aligned bounding box in world space (`f64`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -461,13 +462,14 @@ fn next_revision() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scene {
     pub name: String,
-    pub meshes: Vec<MeshData>,
+    /// Shared with background mesh queries and filters.
+    pub meshes: Vec<Arc<MeshData>>,
     pub points: Vec<PointData>,
     #[serde(default)]
     pub splats: Vec<SplatData>,
     /// Volume cells (CFD and FE results). Not rendered; slices, clips and iso-surfaces turn them into meshes.
     #[serde(default)]
-    pub volumes: Vec<crate::volume::VolumeMesh>,
+    pub volumes: Vec<Arc<crate::volume::VolumeMesh>>,
     pub materials: Vec<PbrMaterial>,
     pub textures: Vec<Texture>,
     pub instances: Vec<Instance>,
@@ -513,12 +515,18 @@ impl Scene {
         self.revision = next_revision();
     }
 
+    /// Store a volume once so background analysis can share its cell and field buffers.
+    pub fn add_volume(&mut self, volume: crate::volume::VolumeMesh) {
+        self.volumes.push(Arc::new(volume));
+        self.touch();
+    }
+
     /// World-space bounds of all visible instances.
     pub fn bounds(&self) -> Aabb {
         let mut out = Aabb::EMPTY;
         for inst in self.instances.iter().filter(|i| i.visible) {
             let local = match inst.geometry {
-                Geometry::Mesh(i) => self.meshes.get(i).map(MeshData::bounds),
+                Geometry::Mesh(i) => self.meshes.get(i).map(|mesh| mesh.bounds()),
                 Geometry::Points(i) => self.points.get(i).map(PointData::bounds),
                 Geometry::Splats(i) => self.splats.get(i).map(SplatData::bounds),
             };
@@ -530,7 +538,8 @@ impl Scene {
     }
 
     /// Add a mesh with one identity instance; returns the instance index.
-    pub fn add_mesh(&mut self, mesh: MeshData, material: Option<usize>) -> usize {
+    pub fn add_mesh(&mut self, mesh: impl Into<Arc<MeshData>>, material: Option<usize>) -> usize {
+        let mesh = mesh.into();
         let name = mesh.name.clone();
         self.meshes.push(mesh);
         self.instances.push(Instance {
@@ -625,7 +634,7 @@ impl Scene {
     /// `import_cad_loss`, `cad_support_level`, `brep_skipped_faces`) and `provenance` (the ordered import notes),
     /// each string capped at 2000 chars (truncated with a trailing `...`).
     pub fn stats(&self) -> serde_json::Value {
-        let tris: usize = self.meshes.iter().map(MeshData::triangle_count).sum();
+        let tris: usize = self.meshes.iter().map(|mesh| mesh.triangle_count()).sum();
         let verts: usize = self.meshes.iter().map(|m| m.positions.len()).sum();
         let pts: usize = self.points.iter().map(|p| p.positions.len()).sum();
         let b = self.bounds();
@@ -640,6 +649,7 @@ impl Scene {
             "textures": self.textures.len(),
             "lights": self.lights.len(),
             "triangles": tris,
+            "line_segments": self.meshes.iter().map(|m| m.lines.len() / 2).sum::<usize>(),
             "vertices": verts,
             "points": pts,
             "bounds": if b.is_empty() { serde_json::Value::Null } else { serde_json::json!({"min": b.min, "max": b.max}) },

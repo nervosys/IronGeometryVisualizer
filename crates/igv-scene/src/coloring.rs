@@ -335,7 +335,7 @@ mod tests {
             mk("b", 1, ScalarLocation::Point),
             mk("z", 2, ScalarLocation::Point),
         ];
-        sc.meshes.push(m);
+        sc.meshes.push(m.into());
         let all = collect_arrays(&sc);
         let names: Vec<_> = all.iter().map(|a| (a.name.as_str(), a.cells, a.components)).collect();
         assert_eq!(names, [("b", false, 1), ("b", true, 3), ("z", false, 1)]);
