@@ -1028,7 +1028,7 @@ fn obj_unlit_comes_from_converter_extra() {
 fn flip_uv_v_mirrors_v() {
     let mut s = Scene::new("t");
     let m = igv_scene::MeshData { uvs: Some(vec![[0.25, 0.1]]), ..Default::default() };
-    s.meshes.push(m);
+    s.meshes.push(m.into());
     flip_uv_v(&mut s);
     assert_eq!(s.meshes[0].uvs.as_ref().unwrap()[0], [0.25, 0.9]);
 }

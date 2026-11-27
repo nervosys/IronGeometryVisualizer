@@ -4,10 +4,13 @@
 //! coordinates keep their precision. Coordinate axes are never rotated; the document's up axis is
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
+mod fluidx3d;
 mod material;
 mod mesh;
 mod splats;
 mod stl;
+mod vtk;
+mod vtm;
 mod weld;
 
 use glam::DMat4;
@@ -16,6 +19,7 @@ use iron_core::Vec3;
 use iron_core::{IronError, LengthUnit};
 use iron_formats::gltf::{EmbeddedImage, GltfImporter};
 use iron_formats::usdc::UsdBinaryImporter;
+use iron_formats::vtk::VtkImporter;
 use iron_formats::{Format, ImportContext, Registry};
 use iron_geom::brep::Curve;
 use iron_geom::{Brep, Document, GeometryRef, TessellationOptions};
@@ -51,6 +55,10 @@ impl ConverterLoader {
         if meta.is_dir() {
             return Err(LoadError::Io(format!("{} is a directory", path.display())));
         }
+        if vtm::is_manifest(path) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return vtm::load(self, path, &bytes);
+        }
         if let Some(scene) = load_binary_stl(path) {
             return Ok(scene);
         }
@@ -59,8 +67,12 @@ impl ConverterLoader {
             return Err(e);
         }
         let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+        if let Some(result) = fluidx3d::load(&bytes, path) {
+            return result.map_err(|reason| LoadError::Parse(format!("{}: {reason}", path.display())));
+        }
         let context = ImportContext::for_path(path);
         // glTF/GLB images stored inside the file come back beside the document, still encoded.
+        let mut vtk_data = (None, None);
         let (doc, images) = match detection.format {
             Format::Gltf | Format::Glb => GltfImporter { binary: detection.format == Format::Glb }
                 .read_with_images(&bytes, &context)
@@ -71,11 +83,39 @@ impl ConverterLoader {
                     UsdBinaryImporter.read_with_images(&bytes, &context).map_err(|e| map_error(e, path))?;
                 (doc, images.into_iter().map(Some).collect())
             }
+            Format::VtkLegacy | Format::VtkUnstructured | Format::VtkPolyData => {
+                let importer = match detection.format {
+                    Format::VtkLegacy => VtkImporter::legacy(),
+                    Format::VtkPolyData => VtkImporter::poly_data(),
+                    _ => VtkImporter::unstructured(),
+                };
+                let (mut doc, geometry) = importer
+                    .read_with_grid(&bytes, &context, |grid| vtk::geometry(grid, context.object_name()))
+                    .map_err(|e| map_error(e, path))?;
+                // `read_as` records this line for every other format; keep it for all three VTK flavours.
+                doc.record("import", format!("read {} bytes of {}", bytes.len(), detection.format.name()));
+                let (volume, lines, skipped) = geometry;
+                if skipped > 0 {
+                    doc.record(
+                        "import_vtk_volume_skipped",
+                        format!("{skipped} 3D cells of unsupported types are not in the volume (slices, probes and iso-surfaces have gaps there)"),
+                    );
+                }
+                vtk_data = (volume, lines);
+                (doc, Vec::new())
+            }
             format => (self.registry.read_as(format, &bytes, &context).map_err(|e| map_error(e, path))?, Vec::new()),
         };
         drop(bytes);
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut scene = convert_document_with_images(doc, &base, path, &images);
+        let (volume, lines) = vtk_data;
+        if let Some(volume) = volume {
+            scene.add_volume(volume);
+        }
+        if let Some(lines) = lines {
+            lines.add_to(&mut scene);
+        }
         if detection.format == Format::Dxf {
             apply_dxf_default_material(&mut scene);
         }
@@ -137,6 +177,18 @@ impl Loader for ConverterLoader {
             }
             out.push(FormatInfo { name: f.name().to_string(), extensions, carries: f.carries().name().to_string() });
         }
+        out.extend([
+            FormatInfo {
+                name: "VTK MultiBlock".into(),
+                extensions: vec!["vtm".into()],
+                carries: "Named VTK blocks, including surfaces and volumes".into(),
+            },
+            FormatInfo {
+                name: "FluidX3D binary VTK".into(),
+                extensions: vec!["vtk".into()],
+                carries: "Structured flow fields".into(),
+            },
+        ]);
         out
     }
 }
@@ -224,7 +276,7 @@ fn load_binary_stl(path: &Path) -> Option<Scene> {
     if scene.meshes.len() != 1 {
         return None;
     }
-    scene.meshes[0] = loaded.mesh;
+    scene.meshes[0] = loaded.mesh.into();
     scene.provenance.insert(
         0,
         format!(
@@ -256,6 +308,7 @@ fn apply_dxf_default_material(scene: &mut Scene) {
 /// Mirror every mesh's texture V (`v -> 1 - v`) for formats whose V axis points up.
 fn flip_uv_v(scene: &mut Scene) {
     for m in &mut scene.meshes {
+        let m = std::sync::Arc::make_mut(m);
         if let Some(uvs) = m.uvs.as_mut() {
             for uv in uvs {
                 uv[1] = 1.0 - uv[1];
@@ -487,7 +540,7 @@ fn convert_document_with_images(
     // Add a converted mesh, split into one sub-mesh per face material.
     let add_mesh = |scene: &mut Scene, md: MeshData, out: &mut Targets| {
         for (part, m) in mesh::split_by_material(md, n_materials) {
-            scene.meshes.push(part);
+            scene.meshes.push(part.into());
             out.push((Geometry::Mesh(scene.meshes.len() - 1), m));
         }
     };
@@ -518,7 +571,7 @@ fn convert_document_with_images(
     for (i, c) in curves.iter().enumerate() {
         let pl = c.tessellate(CURVE_SAMPLES);
         if let Some(md) = mesh::lines_mesh(&format!("curve{i}"), &[pl]) {
-            scene.meshes.push(md);
+            scene.meshes.push(md.into());
             // Curves carry no id of their own; they are keyed by position in the arena.
             geom.entry(GeometryRef::Curve(iron_core::EntityId(i as u64 + 1)))
                 .or_default()
@@ -556,7 +609,7 @@ fn convert_document_with_images(
         if let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) {
             // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve.
             md.line_color = Some([0.0; 3]);
-            scene.meshes.push(md);
+            scene.meshes.push(md.into());
             geom.entry(key).or_default().push((Geometry::Mesh(scene.meshes.len() - 1), None));
         }
         if b.faces.is_empty() && b.edges.is_empty() {
@@ -624,6 +677,8 @@ fn convert_document_with_images(
     scene
 }
 
+#[cfg(test)]
+mod cfd_tests;
 #[cfg(test)]
 mod tests;
 
