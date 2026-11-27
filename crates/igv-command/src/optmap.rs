@@ -202,7 +202,10 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
                     | "texture_normal"
                     | "texture_matcap"
                     | "backface_type"
-            ) => Ok(json!(value)),
+            ) =>
+            {
+                Ok(json!(value))
+            }
             _ => {
                 if !matches!(value, "0" | "1") {
                     if let Ok(b) = parse_bool(value) {

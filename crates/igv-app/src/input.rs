@@ -28,7 +28,10 @@ pub enum Action {
     /// Command-script lines from a user key binding in a config file.
     UserScript(Vec<String>),
     /// F3D Left / Right (Ctrl keeps the camera): load the previous or next file group.
-    StepFile { forward: bool, keep_camera: bool },
+    StepFile {
+        forward: bool,
+        keep_camera: bool,
+    },
     Quit,
 }
 
@@ -741,7 +744,10 @@ mod tests {
         o.notifications = true;
         assert_eq!(opts(act(Key::Z, n, &o)), json!({"fps": false}));
         assert_eq!(opts(act(Key::K, Modifiers::CTRL, &o)), json!({"notifications": false}));
-        assert_eq!(act(Key::V, Modifiers::SHIFT, &o), Some(Action::Command { name: "cycle_verbose_level", params: json!({}) }));
+        assert_eq!(
+            act(Key::V, Modifiers::SHIFT, &o),
+            Some(Action::Command { name: "cycle_verbose_level", params: json!({}) })
+        );
         assert_eq!(act(Key::V, n, &o), None);
         assert_eq!(act(Key::F12, Modifiers::CTRL, &o), Some(Action::MinimalScreenshot));
         assert_eq!(act(Key::K, n, &o), Some(Action::Command { name: "cycle_interactor_style", params: json!({}) }));
@@ -750,21 +756,37 @@ mod tests {
     #[test]
     fn bindings_text_follows_f3d_layout() {
         let t = bindings_text();
-        assert!(t.starts_with("Bindings:
+        assert!(
+            t.starts_with(
+                "Bindings:
  Scene:
-  C            Cycle"), "{t}");
-        assert!(t.contains("
+  C            Cycle"
+            ),
+            "{t}"
+        );
+        assert!(t.contains(
+            "
  Camera:
   Any+1        Front view camera
-"));
-        assert!(t.contains("
+"
+        ));
+        assert!(t.contains(
+            "
  Others:
-"));
-        assert!(t.contains("  Shift+V      Cycle the verbose level
-"));
-        assert!(t.ends_with("
+"
+        ));
+        assert!(t.contains(
+            "  Shift+V      Cycle the verbose level
+"
+        ));
+        assert!(
+            t.ends_with(
+                "
 
-"), "a blank line closes each group");
+"
+            ),
+            "a blank line closes each group"
+        );
         let mut keys: Vec<_> = BINDINGS.iter().map(|b| (b.0, b.1)).collect();
         keys.sort_unstable();
         keys.dedup();

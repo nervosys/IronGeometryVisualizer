@@ -83,7 +83,11 @@ fn tick_decimals(step: f64) -> usize {
 pub fn format_tick(value: f64, step: f64) -> String {
     let d = tick_decimals(step);
     let s = format!("{value:.d$}");
-    if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { s.trim_start_matches('-').to_string() } else { s }
+    if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+        s.trim_start_matches('-').to_string()
+    } else {
+        s
+    }
 }
 
 /// Tick-value and axis-name labels for the gridlines of [`axes_grid_segments`]. Axis `k`'s ticks run along the edge

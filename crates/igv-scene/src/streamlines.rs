@@ -102,14 +102,31 @@ impl Default for StreamOptions {
 pub enum Seeds {
     Points(Vec<[f64; 3]>),
     /// `count` points from `a` to `b`, both included (one point: the midpoint).
-    Line { a: [f64; 3], b: [f64; 3], count: usize },
+    Line {
+        a: [f64; 3],
+        b: [f64; 3],
+        count: usize,
+    },
     /// `count` points on a disc (a sunflower spiral, so the density is even).
-    Disc { center: [f64; 3], normal: [f64; 3], radius: f64, count: usize },
+    Disc {
+        center: [f64; 3],
+        normal: [f64; 3],
+        radius: f64,
+        count: usize,
+    },
     /// `nu` x `nv` points on a rectangle centred at `center`, spanned by the full edge vectors `u` and `v`.
-    Rect { center: [f64; 3], u: [f64; 3], v: [f64; 3], nu: usize, nv: usize },
+    Rect {
+        center: [f64; 3],
+        u: [f64; 3],
+        v: [f64; 3],
+        nu: usize,
+        nv: usize,
+    },
     /// Centroids of boundary faces whose field points into the volume, at most `max_count` (even stride). A simple
     /// stand-in for an inlet patch: it does not know the patches, so every inward-flowing wall face counts too.
-    Inlet { max_count: usize },
+    Inlet {
+        max_count: usize,
+    },
 }
 
 fn unit(v: DVec3) -> Option<DVec3> {
@@ -172,7 +189,9 @@ impl Seeds {
                     return Err("rectangle seeds must be finite".into());
                 }
                 if *nu == 0 || *nv == 0 || nu.saturating_mul(*nv) > MAX_SEEDS {
-                    return Err(format!("rectangle seeds need nu and nv of at least 1 and at most {MAX_SEEDS} in total"));
+                    return Err(format!(
+                        "rectangle seeds need nu and nv of at least 1 and at most {MAX_SEEDS} in total"
+                    ));
                 }
                 let frac = |i: usize, n: usize| if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 - 0.5 };
                 let (c, u, v) = (DVec3::from(*center), DVec3::from(*u), DVec3::from(*v));
@@ -553,9 +572,11 @@ fn build_mesh(vol: &VolumeMesh, field: &str, curves: &[Vec<Sample>], o: &StreamO
         })
         .collect();
     let units = point_arrays.iter().find(|a| a.name == field).and_then(|a| a.units.clone());
-    for (name, values, units) in
-        [(format!("{field} magnitude"), mag, units), ("integration time".to_string(), time, None), ("streamline".to_string(), id, None)]
-    {
+    for (name, values, units) in [
+        (format!("{field} magnitude"), mag, units),
+        ("integration time".to_string(), time, None),
+        ("streamline".to_string(), id, None),
+    ] {
         scalars.push(ScalarArray { name, location: ScalarLocation::Point, components: 1, values, units });
     }
     let mut m = MeshData {
@@ -625,7 +646,15 @@ fn tubes(line: MeshData, ranges: &[std::ops::Range<usize>], radius: f64, sides: 
             }
         })
         .collect();
-    MeshData { name: line.name, origin: line.origin, positions, normals: Some(normals), indices, scalars, ..Default::default() }
+    MeshData {
+        name: line.name,
+        origin: line.origin,
+        positions,
+        normals: Some(normals),
+        indices,
+        scalars,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

@@ -69,7 +69,8 @@ pub fn check_reference(session: &mut Session, cli: &Cli) -> Result<(), CommandEr
         return Err(CommandError::new("invalid_state", "No file loaded, no rendering performed"));
     }
     let raw = cli.output.as_ref().map(|o| o.to_string_lossy().to_string()).unwrap_or_default();
-    let target = if raw.is_empty() || raw == "-" { None } else { Some(std::path::PathBuf::from(resolve_output(cli, &raw)?)) };
+    let target =
+        if raw.is_empty() || raw == "-" { None } else { Some(std::path::PathBuf::from(resolve_output(cli, &raw)?)) };
     let mut p = json!({});
     if let Some(b) = &cli.backend {
         p["backend"] = json!(b);
@@ -193,7 +194,10 @@ mod tests {
         assert_eq!(cli.multi_file_mode.as_deref(), Some("dir"));
         assert_eq!(cli.multi_file_regex.as_deref(), Some("part(\\d+)"));
         assert!(cli.recursive_dir_add && cli.remove_empty_file_groups);
-        assert_eq!((cli.reference.as_deref(), cli.reference_threshold), (Some(std::path::Path::new("r.png")), Some(0.1)));
+        assert_eq!(
+            (cli.reference.as_deref(), cli.reference_threshold),
+            (Some(std::path::Path::new("r.png")), Some(0.1))
+        );
         let none = Cli::try_parse_from(["igv", "a.stl"]).unwrap();
         assert!(none.multi_file_mode.is_none() && !none.recursive_dir_add && none.reference.is_none());
     }

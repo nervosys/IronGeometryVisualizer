@@ -155,11 +155,8 @@ pub fn glyphs_normals(mesh: &MeshData, opts: &GlyphOptions) -> Result<MeshData, 
     let normals = match &mesh.normals {
         Some(n) if n.len() == mesh.positions.len() => n.clone(),
         _ => {
-            let mut m = MeshData {
-                positions: mesh.positions.clone(),
-                indices: mesh.indices.clone(),
-                ..Default::default()
-            };
+            let mut m =
+                MeshData { positions: mesh.positions.clone(), indices: mesh.indices.clone(), ..Default::default() };
             m.compute_normals();
             m.normals.unwrap_or_default()
         }
@@ -180,15 +177,7 @@ pub fn glyphs_volume(vol: &VolumeMesh, field: &str, opts: &GlyphOptions) -> Resu
         .ok_or_else(|| format!("volume '{}' has no array '{field}'", vol.name))?;
     let mut cells = vol.tets.iter().map(|t| t.to_vec());
     let sites = sites_for(a, &vol.positions, vol.tets.len(), &mut cells)?;
-    Ok(build(
-        format!("{} glyphs", vol.name),
-        vol.origin,
-        vol.bounds().diagonal(),
-        sites,
-        field,
-        a.units.clone(),
-        opts,
-    ))
+    Ok(build(format!("{} glyphs", vol.name), vol.origin, vol.bounds().diagonal(), sites, field, a.units.clone(), opts))
 }
 
 fn build(
@@ -204,9 +193,8 @@ fn build(
         sites.iter().filter(|s| s.v.iter().all(|c| c.is_finite()) && magnitude(s.v) > 0.0).collect();
     let max_mag = valid.iter().map(|s| f64::from(magnitude(s.v))).fold(0.0, f64::max);
     let diag = if diagonal > 0.0 { diagonal } else { 1.0 };
-    let scale = opts
-        .scale
-        .unwrap_or(DEFAULT_LENGTH_FRACTION * diag * opts.relative_scale / max_mag.max(f64::MIN_POSITIVE));
+    let scale =
+        opts.scale.unwrap_or(DEFAULT_LENGTH_FRACTION * diag * opts.relative_scale / max_mag.max(f64::MIN_POSITIVE));
 
     let keep = opts.max_count.max(1);
     let n = valid.len();
