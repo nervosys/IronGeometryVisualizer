@@ -20,6 +20,7 @@ pub mod report;
 pub mod scene;
 pub mod streamlines;
 pub mod volume;
+pub mod volume_render;
 
 pub use boundary::{BoundaryPlot, BoundarySample, boundary_plot};
 pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
@@ -47,6 +48,7 @@ pub use volume::{
     Contours, Levels, Plane, VolumeMesh, clip_mesh, clip_volume, contour_lines, contours, iso_surface, slice_mesh,
     slice_volume,
 };
+pub use volume_render::{VolumeGrid, opacity_table, resample_volumes};
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;

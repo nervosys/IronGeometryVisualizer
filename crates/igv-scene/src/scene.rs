@@ -543,6 +543,24 @@ impl Scene {
         out
     }
 
+    /// World-space bounds of the volumes (they have no instances and are never hidden).
+    pub fn volume_bounds(&self) -> Aabb {
+        let mut out = Aabb::EMPTY;
+        for v in &self.volumes {
+            out.union(&v.bounds());
+        }
+        out
+    }
+
+    /// The bounds the camera frames: [`Scene::bounds`], plus the volumes while they are drawn (volume rendering).
+    pub fn view_bounds(&self, volumes: bool) -> Aabb {
+        let mut out = self.bounds();
+        if volumes {
+            out.union(&self.volume_bounds());
+        }
+        out
+    }
+
     /// Add a mesh with one identity instance; returns the instance index.
     pub fn add_mesh(&mut self, mesh: impl Into<Arc<MeshData>>, material: Option<usize>) -> usize {
         let mesh = mesh.into();

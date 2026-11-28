@@ -140,9 +140,19 @@ impl ColoringState {
 /// Every colouring array of the scene, sorted by name (point arrays before cell arrays of the same name), one entry
 /// per name and field. The component count is that of the first array seen.
 pub fn collect_arrays(scene: &Scene) -> Vec<ColorArray> {
+    collect_arrays_with(scene, false)
+}
+
+/// [`collect_arrays`], with the arrays of the volumes too when `volumes` is set (volume rendering colours them).
+pub fn collect_arrays_with(scene: &Scene, volumes: bool) -> Vec<ColorArray> {
     let mut v: Vec<ColorArray> = Vec::new();
-    let arrays =
-        scene.meshes.iter().flat_map(|m| m.scalars.iter()).chain(scene.points.iter().flat_map(|p| p.scalars.iter()));
+    let volume_arrays = scene.volumes.iter().filter(|_| volumes).flat_map(|m| m.scalars.iter());
+    let arrays = scene
+        .meshes
+        .iter()
+        .flat_map(|m| m.scalars.iter())
+        .chain(scene.points.iter().flat_map(|p| p.scalars.iter()))
+        .chain(volume_arrays);
     for s in arrays {
         let cells = s.location == ScalarLocation::Cell;
         if !v.iter().any(|a| a.name == s.name && a.cells == cells) {

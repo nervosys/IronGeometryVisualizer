@@ -374,6 +374,24 @@ pub struct RenderOptions {
     pub flow_time: f32,
     /// F3D `--coloring-scalar-bar`: draw a scalar bar.
     pub scalar_bar: bool,
+    /// F3D `-v`, `--volume` (`model.volume.enable`): direct volume rendering of the scene's volumes (tetrahedra),
+    /// resampled onto a regular grid and ray marched. It forces colouring: without `scalar_coloring` the first array
+    /// is used. Surfaces stay drawn (F3D hides them); hide the boundary with `set_visibility` to see inside.
+    pub volume: bool,
+    /// F3D `-i`, `--volume-inverse` (`model.volume.inverse`): invert the opacity function.
+    pub volume_inverse: bool,
+    /// F3D `--volume-opacity-map` (`model.scivis.opacity_map`): `value, opacity` pairs, values normalised to the
+    /// colouring range. An empty map or an odd number of entries is the linear ramp `0,0,1,1`.
+    pub volume_opacity_map: Vec<f32>,
+    /// F3D `--volume-opacity-file`: image whose first row (first channel) is the opacity over the colouring range.
+    /// Replaces `volume_opacity_map` when it can be read. Path, file name or stem, searched like colormap files.
+    pub volume_opacity_file: Option<String>,
+    /// Grid nodes along the longest side of the volume when it is resampled for volume rendering (igv; 8 to 512).
+    pub volume_resolution: u32,
+    /// Distance over which a sample's opacity applies (VTK `ScalarOpacityUnitDistance`), in world units (igv).
+    /// `None` is a quarter of the volume's bounding box diagonal, so the look does not depend on the model's units;
+    /// VTK and F3D use 1.
+    pub volume_unit_distance: Option<f32>,
     /// F3D `--raytracing`: use the ray/path-tracing backend.
     pub raytracing: bool,
     /// F3D `--raytracing-samples`.
@@ -469,6 +487,12 @@ impl Default for RenderOptions {
             flow_dash: 0.35,
             flow_time: 0.0,
             scalar_bar: false,
+            volume: false,
+            volume_inverse: false,
+            volume_opacity_map: vec![0.0, 0.0, 1.0, 1.0],
+            volume_opacity_file: None,
+            volume_resolution: 192,
+            volume_unit_distance: None,
             raytracing: false,
             raytracing_samples: 64,
             raytracing_denoise: false,
