@@ -1027,7 +1027,7 @@ impl Session {
                 Ok(json!({"distance": (DVec3::from(a) - DVec3::from(b)).length(), "units": self.scene.units}))
             }
             "slice" | "clip" | "iso_surface" | "contour" | "glyphs" | "streamlines" | "field_lines" | "pathlines"
-            | "probe" | "line_plot" | "boundary_plot" | "calculate" | "report" => self.cfd_command(name, p),
+            | "probe" | "line_plot" | "boundary_plot" | "calculate" | "report" | "lic" => self.cfd_command(name, p),
             "list_filters" => Ok(self.list_filters()),
             "remove_filter" | "clear_filters" => self.edit_filters(name, p),
             "coloring_range" => self.coloring_range(p),

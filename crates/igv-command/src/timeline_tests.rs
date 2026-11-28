@@ -341,3 +341,21 @@ fn groups_without_times_play_at_the_frame_rate() {
     assert!(s.files[0].ends_with("c.stl"));
     assert!(s.playback.playing);
 }
+
+#[test]
+fn lic_follows_snapshot_steps() {
+    let m = Manifest::write("lic", &[("s1.vtu", 0.0), ("s2.vtu", 1.0)]);
+    let mut s = session();
+    s.execute("open", json!({"path": m.0})).unwrap();
+    s.execute("calculate", json!({"expression": "vec(-z, y, p)", "result_name": "U"})).unwrap();
+    s.execute("slice", cut()).unwrap();
+    s.execute("lic", json!({"mesh": "cut", "field": "U", "resolution": 32})).unwrap();
+    assert_eq!(s.filters().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["calculate", "slice", "lic"]);
+    let step = s.execute("load_next_file_group", json!({"keep_camera": true})).unwrap();
+    assert_eq!(step["filters"], json!({"applied": 3, "skipped": []}));
+    let names: Vec<&str> = s.scene.meshes.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["wall", "cut", "cut lic"]);
+    assert_eq!((s.scene.textures.len(), s.scene.materials.len()), (1, 1), "the new scene has one LIC texture");
+    assert!(!s.scene.instances[1].visible && s.scene.instances[2].visible, "the slice is hidden again");
+    assert_eq!(s.scene.instances[2].material, Some(0));
+}

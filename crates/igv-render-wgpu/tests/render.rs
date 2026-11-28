@@ -1845,3 +1845,68 @@ fn flow_dashes_move_along_lines_and_off_matches_plain_lines() {
         assert_eq!(diff_pixels(&plain.image, &render(r, &scene, &cam, &other).image), 0);
     });
 }
+
+#[test]
+fn modulate_scalars_lets_the_texture_show_through_the_colour_map() {
+    with_renderer(|r| {
+        // A unit quad facing the camera, textured black on the left and white on the right, and a constant scalar.
+        let quad = MeshData {
+            name: "lic".into(),
+            positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            scalars: vec![ScalarArray {
+                name: "s".into(),
+                location: ScalarLocation::Point,
+                components: 1,
+                values: vec![1.0; 4],
+                units: None,
+            }],
+            ..Default::default()
+        };
+        let scene = |modulate: bool| {
+            let mut s = Scene::new("modulate");
+            s.textures.push(Texture {
+                name: "bw".into(),
+                width: 4,
+                height: 1,
+                srgb: true,
+                rgba8: [[0, 0, 0, 255], [0, 0, 0, 255], [255; 4], [255; 4]].concat(),
+            });
+            s.materials.push(PbrMaterial {
+                unlit: true,
+                base_color_texture: Some(0),
+                modulate_scalars: modulate,
+                ..Default::default()
+            });
+            s.add_mesh(quad.clone(), Some(0));
+            s
+        };
+        let mut cam = camera_at([0.0; 3], 3.0);
+        cam.projection = igv_scene::Projection::Orthographic { height: 2.5 };
+        let mut o = opts(100, 100);
+        o.tone_mapping = ToneMapping::None;
+        o.anti_aliasing = AntiAliasing::None;
+        let (left, right) = ((30, 50), (70, 50));
+        let at = |img: &igv_scene::Image, (x, y): (u32, u32)| pixel(img, x, y);
+
+        // Without colouring the texture shows, modulated or not.
+        let plain = render(r, &scene(true), &cam, &o);
+        let (l, rr) = (at(&plain.image, left), at(&plain.image, right));
+        assert!(l[0] < 10 && rr[0] > 245, "{l:?} {rr:?}");
+        assert_eq!(diff_pixels(&plain.image, &render(r, &scene(false), &cam, &o).image), 0);
+
+        // Scalar colouring replaces the texture, unless the material modulates.
+        o.scalar_coloring = Some("s".into());
+        o.colormap = "viridis".into();
+        let replaced = render(r, &scene(false), &cam, &o);
+        assert_eq!(at(&replaced.image, left), at(&replaced.image, right));
+        let modulated = render(r, &scene(true), &cam, &o);
+        let (l, rr) = (at(&modulated.image, left), at(&modulated.image, right));
+        let luma = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+        assert!(luma(l) * 3 < luma(rr) * 2, "dark texel darkens the colour: {l:?} vs {rr:?}");
+        assert!(luma(rr) >= luma(at(&replaced.image, right)), "a white texel keeps the colour");
+        save_png("modulate_scalars", &modulated.image);
+    });
+}

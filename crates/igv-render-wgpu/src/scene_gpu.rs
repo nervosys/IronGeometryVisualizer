@@ -361,7 +361,8 @@ fn material_uniform(m: &PbrMaterial, tex_ok: &dyn Fn(Option<usize>) -> bool) -> 
     };
     MaterialUniform {
         base_color: m.base_color,
-        emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
+        // w: scalar colouring multiplies the base colour texture (`modulate_scalars`).
+        emissive: [m.emissive[0], m.emissive[1], m.emissive[2], f32::from(u8::from(m.modulate_scalars))],
         params: [m.metallic, m.roughness, m.alpha_cutoff, m.normal_scale],
         extra: [m.clearcoat, m.clearcoat_roughness, 1.0, m.ior],
         flags: [

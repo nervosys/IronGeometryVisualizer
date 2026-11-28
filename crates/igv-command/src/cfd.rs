@@ -1,9 +1,10 @@
 //! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `field_lines`,
-//! `pathlines`, `probe`, `line_plot`, `boundary_plot`, `calculate` (field calculator, adds an array) and `report`
-//! (per-patch statistics, data only).
+//! `pathlines`, `lic` (line integral convolution on a planar mesh), `probe`, `line_plot`, `boundary_plot`,
+//! `calculate` (field calculator, adds an array) and `report` (per-patch statistics, data only).
 //!
-//! Each runs a pure CPU pass from `igv_scene::volume` over a volume (or, for `slice` and `clip`, a surface mesh) and
-//! adds the result to the scene as a new mesh, so colouring, export and the agent tools apply to it unchanged.
+//! Each runs a pure CPU pass from `igv_scene` over a volume (or a surface mesh, given by index or name) and adds the
+//! result to the scene as a new mesh, so colouring, export and the agent tools apply to it unchanged. `lic` also adds
+//! the texture and material of its mesh.
 //! Planes are in the source's own coordinates (instance transforms are not applied).
 
 use crate::{CommandError, CommandSpec, Session, num, obj, str_param, vec3_param};
@@ -169,6 +170,22 @@ fn command_specs() -> Vec<CommandSpec> {
         },
         crate::pathlines::spec(&vec3),
         CommandSpec {
+            name: "lic",
+            summary: "Line integral convolution (LIC) of a vector field on a planar mesh, such as a slice: white noise smeared along the streamlines of the field projected onto the plane, which shows the flow's direction everywhere as streaks. The mesh is rasterised in its plane at resolution pixels along its longer side; each pixel averages the noise along its streamline over kernel_length pixels (half each way, Hann window), so longer kernels give longer streaks. Point data is interpolated, cell data is constant per triangle; only the direction matters. The result is a copy of the mesh with plane UVs and an unlit material whose base colour texture is the grey LIC image; with scalar colouring on, the colour map is multiplied by it (modulate_scalars), so e.g. colouring by U shows speed and direction together. The source mesh's instances are hidden (hide_source) to avoid z-fighting. The same seed gives the same texture. Non-planar meshes are an error.",
+            params: obj(
+                json!({
+                    "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Index or name (the last mesh of that name) of a planar mesh with triangles, e.g. a named slice."},
+                    "field": {"type": "string", "description": "Name of a 2- or 3-component point or cell array."},
+                    "resolution": {"type": "integer", "minimum": 16, "maximum": igv_scene::lic::MAX_RESOLUTION, "default": 512, "description": "Pixels along the longer side of the mesh."},
+                    "kernel_length": {"type": "number", "minimum": 1, "default": 30, "description": "Convolution length along the streamline, in pixels."},
+                    "seed": {"type": "integer", "minimum": 0, "default": 0, "description": "Seed of the white noise."},
+                    "hide_source": {"type": "boolean", "default": true, "description": "Hide the instances of the source mesh."},
+                    "name": {"type": "string"},
+                }),
+                &["mesh", "field"],
+            ),
+        },
+        CommandSpec {
             name: "probe",
             summary: "Read fields at a point. A volume probe samples the containing tetrahedron. A mesh probe interpolates on the closest triangle or line segment and returns its position and distance from the query.",
             params: obj(
@@ -312,6 +329,7 @@ impl Session {
             "contour" => return self.contour_command(p),
             "calculate" => return self.calculate_command(p),
             "report" => return self.report_command(p),
+            "lic" => return self.lic_command(p),
             _ => {}
         }
         let (mesh, from) = if name == "glyphs" {
@@ -612,6 +630,85 @@ impl Session {
 }
 
 impl Session {
+    /// Hide the visible instances of mesh `i`; returns their indices.
+    pub(crate) fn hide_mesh_instances(&mut self, i: usize) -> Vec<usize> {
+        let mut hidden = Vec::new();
+        for (k, inst) in self.scene.instances.iter_mut().enumerate() {
+            if inst.visible && inst.geometry == igv_scene::Geometry::Mesh(i) {
+                inst.visible = false;
+                hidden.push(k);
+            }
+        }
+        if !hidden.is_empty() {
+            self.scene.touch();
+        }
+        hidden
+    }
+
+    fn lic_command(&mut self, p: &Value) -> Result<Value, CommandError> {
+        let field = str_param(p, "field")?;
+        let i = self
+            .mesh_param(p)?
+            .ok_or_else(|| CommandError::params("mesh is required: an index or a name, such as a slice's"))?;
+        let mesh = self.scene.meshes.get(i).ok_or_else(|| {
+            CommandError::new("not_found", format!("no mesh {i} (the scene has {} meshes)", self.scene.meshes.len()))
+        })?;
+        let mut o = igv_scene::LicOptions::default();
+        if let Some(r) = index(p, "resolution")? {
+            if !(16..=igv_scene::lic::MAX_RESOLUTION as usize).contains(&r) {
+                return Err(CommandError::params(format!(
+                    "resolution must be between 16 and {}",
+                    igv_scene::lic::MAX_RESOLUTION
+                )));
+            }
+            o.resolution = r as u32;
+        }
+        if let Some(v) = p.get("kernel_length") {
+            o.kernel_length = v
+                .as_f64()
+                .filter(|x| x.is_finite() && *x >= 1.0)
+                .ok_or_else(|| CommandError::params("kernel_length must be a number of at least 1 (pixels)"))?;
+        }
+        if let Some(v) = p.get("seed") {
+            o.seed = v.as_u64().ok_or_else(|| CommandError::params("seed must be a non-negative integer"))?;
+        }
+        let hide = match p.get("hide_source") {
+            None => true,
+            Some(v) => v.as_bool().ok_or_else(|| CommandError::params("hide_source must be a boolean"))?,
+        };
+        let l = igv_scene::lic_mesh(mesh, field, &o).map_err(|e| CommandError::new("invalid_params", e))?;
+        let texture = self.scene.textures.len();
+        let material = igv_scene::PbrMaterial {
+            name: l.texture.name.clone(),
+            unlit: true,
+            double_sided: true,
+            base_color_texture: Some(texture),
+            modulate_scalars: true,
+            ..Default::default()
+        };
+        self.scene.textures.push(l.texture);
+        self.scene.materials.push(material);
+        let mut mesh = l.mesh;
+        if let Some(n) = p.get("name").and_then(Value::as_str) {
+            mesh.name = n.to_string();
+        }
+        let mut out = summarize(&mesh);
+        let instance = self.scene.add_mesh(mesh, Some(self.scene.materials.len() - 1));
+        out["added"] = json!(true);
+        out["source"] = json!(format!("mesh {i}"));
+        out["instance"] = json!(instance);
+        out["mesh"] = json!(self.scene.meshes.len() - 1);
+        out["texture"] = json!({"width": l.width, "height": l.height, "pixel_size": l.pixel_size});
+        out["normal"] = json!(l.normal);
+        out["axes"] = json!(l.axes);
+        out["coverage"] = json!(l.inside.iter().filter(|&&b| b).count() as f64 / l.inside.len() as f64);
+        if hide {
+            out["hide_mesh"] = json!(i);
+            out["hidden_instances"] = json!(self.hide_mesh_instances(i));
+        }
+        Ok(out)
+    }
+
     fn contour_command(&mut self, p: &Value) -> Result<Value, CommandError> {
         let field = str_param(p, "field")?;
         let levels = match (p.get("values"), p.get("count")) {
@@ -1192,6 +1289,57 @@ mod tests {
         assert_eq!(code(&mut s, json!({"mesh": "mid", "field": "U", "seed": 3})), "invalid_params");
         assert_eq!(code(&mut s, json!({"mesh": "mid", "field": "U", "stride": 0})), "invalid_params");
         assert_eq!(code(&mut s, json!({"mesh": "mid", "field": "U", "count": 0})), "invalid_params");
+    }
+
+    #[test]
+    fn lic_textures_a_named_slice() {
+        let mut s = session();
+        let mut v = cube();
+        v.scalars.push(ScalarArray {
+            name: "U".into(),
+            location: ScalarLocation::Point,
+            components: 3,
+            values: v.positions.iter().flat_map(|p| [0.5 - p[1], p[0] - 0.5, 0.0]).collect(),
+            units: None,
+        });
+        s.scene.add_volume(v);
+        assert_eq!(s.execute("lic", json!({"mesh": "mid", "field": "U"})).unwrap_err().code, "not_found");
+        s.execute("slice", json!({"origin": [0.5, 0.5, 0.5], "normal": [0, 0, 1], "name": "mid"})).unwrap();
+        let r = s.execute("lic", json!({"mesh": "mid", "field": "U", "resolution": 64, "seed": 2})).unwrap();
+        assert_eq!(r["added"], true);
+        assert_eq!(r["name"], "mid lic");
+        assert_eq!(r["source"], "mesh 0");
+        assert_eq!(r["texture"]["width"], 64);
+        assert_eq!(r["hidden_instances"], json!([0]));
+        assert!(!s.scene.instances[0].visible && s.scene.instances[1].visible);
+        let inst = &s.scene.instances[r["instance"].as_u64().unwrap() as usize];
+        let mat = &s.scene.materials[inst.material.unwrap()];
+        assert!(mat.unlit && mat.modulate_scalars);
+        let tex = &s.scene.textures[mat.base_color_texture.unwrap()];
+        assert_eq!((tex.width, tex.height), (64, 64));
+        let lic = &s.scene.meshes[1];
+        assert!(lic.uvs.is_some());
+        assert!(lic.scalars.iter().any(|a| a.name == "U"), "the slice's arrays stay for colouring");
+
+        // hide_source false keeps the source visible; the same seed gives the same texture
+        s.execute("set_visibility", json!({"instances": [0], "visible": true})).unwrap();
+        let r2 = s
+            .execute("lic", json!({"mesh": 0, "field": "U", "resolution": 64, "seed": 2, "hide_source": false}))
+            .unwrap();
+        assert!(r2.get("hidden_instances").is_none() && s.scene.instances[0].visible);
+        assert_eq!(s.scene.textures[0].rgba8, s.scene.textures[1].rgba8);
+
+        let code = |s: &mut crate::Session, p: serde_json::Value| s.execute("lic", p).unwrap_err().code;
+        assert_eq!(code(&mut s, json!({"field": "U"})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": 0})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": 0, "field": "p"})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": 0, "field": "U", "resolution": 8})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": 0, "field": "U", "kernel_length": 0})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": 9, "field": "U"})), "not_found");
+        // the outer surface of a clip is not planar
+        s.execute("clip", json!({"normal": [1, 0, 0], "name": "half"})).unwrap();
+        let e = s.execute("lic", json!({"mesh": "half", "field": "U"})).unwrap_err();
+        assert!(e.message.contains("planar"), "{}", e.message);
     }
 
     #[test]

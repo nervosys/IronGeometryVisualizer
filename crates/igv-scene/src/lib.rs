@@ -12,6 +12,7 @@ pub mod calc;
 pub mod camera;
 pub mod coloring;
 pub mod glyphs;
+pub mod lic;
 pub mod options;
 pub mod pathlines;
 pub mod probe;
@@ -25,6 +26,7 @@ pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
 pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
 pub use glyphs::{GlyphOptions, GlyphSample, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
+pub use lic::{Lic, LicOptions, lic_mesh};
 pub use options::{
     AntiAliasing, BackfaceType, FLOW_ARRAYS, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
     step_light_intensity,

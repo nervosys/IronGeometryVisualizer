@@ -293,6 +293,11 @@ pub struct PbrMaterial {
     /// `KHR_texture_transform` per texture slot (absent = identity).
     #[serde(default)]
     pub uv_transforms: TextureTransforms,
+    /// Scalar colouring is multiplied by the base colour texture instead of replacing it (igv extension; the LIC
+    /// texture of the `lic` command, so the streaks show through the colour map). The wgpu renderer's factor is
+    /// `0.3 + 0.9 x` the texture's display (sRGB) value.
+    #[serde(default)]
+    pub modulate_scalars: bool,
 }
 
 /// `KHR_texture_transform`: `uv' = T * R * S * uv` (glTF spec order).
@@ -395,6 +400,7 @@ impl Default for PbrMaterial {
             emissive_texture: None,
             unlit: false,
             uv_transforms: TextureTransforms::default(),
+            modulate_scalars: false,
         }
     }
 }

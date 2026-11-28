@@ -237,6 +237,10 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
         } else {
             albedo = textureSampleLevel(cmap_lut, samp_clamp, lut_uv(scalar_t(in.scalar)), 0.0).rgb;
         }
+        // modulate_scalars (emissive.w): the base colour texture shows through the colour map (LIC). The factor
+        // follows the texture's display value, 0.3 for black to 1.2 for white, so a mid-grey texture keeps most of
+        // the colour.
+        if (mat.emissive.w != 0.0 && has_base) { albedo = albedo * (0.3 + 0.9 * srgb_encode(base_s.rgb)); }
         metallic = 0.0;
     }
     // KHR_materials_unlit: plain colour, no lighting / IBL / shadows / AO.

@@ -1,7 +1,7 @@
 //! Background execution of CFD filters and queries.
 
 use crate::{CommandError, FileGroups, Filter, Session};
-use igv_scene::{Loader, MeshData, VolumeMesh};
+use igv_scene::{Loader, MeshData, PbrMaterial, Texture, VolumeMesh};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -24,6 +24,8 @@ pub struct PreparedCfd {
     /// The command, when it joins the filter pipeline.
     filters: Vec<Filter>,
     mesh: Option<Arc<MeshData>>,
+    /// The material of the new mesh (`lic`), with its textures; texture indices count from 0 in `textures`.
+    material: Option<Box<(PbrMaterial, Vec<Texture>)>>,
     output: Value,
 }
 
@@ -50,6 +52,7 @@ impl CfdJob {
                 | "line_plot"
                 | "boundary_plot"
                 | "report"
+                | "lic"
         )
     }
 
@@ -61,8 +64,16 @@ impl CfdJob {
         scratch.scene.meshes = meshes;
         scratch.scene.volumes = volumes;
         let output = scratch.execute(&name, params)?;
+        // The scratch scene starts without materials or textures, so any it has belong to the new mesh.
+        let material = scratch
+            .scene
+            .instances
+            .last()
+            .and_then(|inst| inst.material)
+            .and_then(|m| scratch.scene.materials.get(m).cloned())
+            .map(|m| Box::new((m, std::mem::take(&mut scratch.scene.textures))));
         let mesh = scratch.scene.meshes.into_iter().nth(source_meshes);
-        Ok(PreparedCfd { revision, history: scratch.history, filters: scratch.filters, mesh, output })
+        Ok(PreparedCfd { revision, history: scratch.history, filters: scratch.filters, mesh, material, output })
     }
 }
 
@@ -85,14 +96,34 @@ impl Session {
 
     /// Publish the result and preserve the regular command's replay behavior.
     pub fn finish_cfd_job(&mut self, result: PreparedCfd) -> Result<Value, CommandError> {
-        let PreparedCfd { revision, history, filters, mesh, mut output } = result;
+        let PreparedCfd { revision, history, filters, mesh, material, mut output } = result;
         if revision != self.scene.revision {
             return Err(CommandError::new("scene_changed", "the scene changed while the CFD command was running"));
         }
         if let Some(mesh) = mesh {
-            let instance = self.scene.add_mesh(mesh, None);
+            let material = material.map(|boxed| {
+                let (mut m, textures) = *boxed;
+                let offset = self.scene.textures.len();
+                for slot in [
+                    &mut m.base_color_texture,
+                    &mut m.metallic_roughness_texture,
+                    &mut m.normal_texture,
+                    &mut m.occlusion_texture,
+                    &mut m.emissive_texture,
+                ] {
+                    *slot = slot.map(|t| t + offset);
+                }
+                self.scene.textures.extend(textures);
+                self.scene.materials.push(m);
+                self.scene.materials.len() - 1
+            });
+            let instance = self.scene.add_mesh(mesh, material);
             output["instance"] = json!(instance);
             output["mesh"] = json!(self.scene.meshes.len() - 1);
+            // `lic` hides its source mesh, which the worker's scene had no instances of.
+            if let Some(i) = output.get("hide_mesh").and_then(Value::as_u64) {
+                output["hidden_instances"] = json!(self.hide_mesh_instances(i as usize));
+            }
         }
         self.history.extend(history);
         for f in filters {
@@ -196,6 +227,38 @@ mod tests {
         }
         assert_eq!(session.scene.meshes.len(), 2);
         assert_eq!(session.execute("history", json!({})).unwrap(), reference.execute("history", json!({})).unwrap());
+
+        // lic: the texture and material come back with the mesh, and the source is hidden as in the session
+        let mut reference = Session::new(Arc::new(NoLoader));
+        reference.scene = session.scene.clone();
+        let cut = session.scene.meshes.len() - 1;
+        {
+            let m = Arc::make_mut(&mut session.scene.meshes[cut]);
+            m.scalars.push(ScalarArray {
+                name: "U".into(),
+                location: ScalarLocation::Point,
+                components: 3,
+                values: m.positions.iter().flat_map(|p| [-p[2], p[1], 0.0]).collect(),
+                units: None,
+            });
+        }
+        reference.scene = session.scene.clone();
+        session.scene.textures.push(Texture {
+            name: "other".into(),
+            width: 1,
+            height: 1,
+            srgb: true,
+            rgba8: vec![0; 4],
+        });
+        reference.scene.textures = session.scene.textures.clone();
+        let lic = json!({"mesh": "cut", "field": "U", "resolution": 16});
+        let prepared = session.cfd_job("lic", &lic).unwrap().run().unwrap();
+        let result = session.finish_cfd_job(prepared).unwrap();
+        assert_eq!(result, reference.execute("lic", lic).unwrap());
+        assert_eq!(session.scene.instances, reference.scene.instances);
+        assert_eq!(session.scene.materials, reference.scene.materials);
+        assert_eq!(session.scene.textures, reference.scene.textures);
+        assert_eq!(session.scene.materials.last().unwrap().base_color_texture, Some(1));
 
         let prepared = session.cfd_job("slice", &params).unwrap().run().unwrap();
         session.execute("clear", json!({})).unwrap();
