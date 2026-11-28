@@ -397,9 +397,25 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         pointing to `grad(U.x)` and the dedicated functions. Volumes only: on surface meshes the derivative functions
         return a "needs a volume" error (a tangential surface gradient is not implemented). Vortex identification is
         iso-surfaces of `Q` or `lambda2`, using the existing contour command.
-  - [ ] Vector-field display: glyphs on slices and seeded subsets (every Nth point, or a uniform random sample by
-        count), animated flow along streamlines and pathlines (moving dashes or particles driven by `integration time`
-        and the time uniform in the line shader), and line integral convolution (LIC) on slices and surfaces.
+  - [x] Vector-field display. Glyphs on any mesh, slices included (CFD commands take `mesh` as an index or a name,
+        the last mesh of that name); subsets: `stride` (every Nth point or cell by index), then `count` + `seed` (a
+        uniform random sample, partial Fisher-Yates on the shared SplitMix64) or the old even `max_count` cap; the
+        automatic arrow size is over every site, so subsets keep the full set's sizes. Animated flow: render options
+        `flow_animation`, `flow_array` (a name or a preference list; default `integration time`, `particle time`,
+        `arc length`, resolved per line mesh), `flow_speed`, `flow_spacing` (default a twentieth of each mesh's
+        parameter range), `flow_dash`, `flow_time`; the parameter goes to a bind group of the lines pipeline and the
+        line shader draws dashes moving towards increasing values (head bright, tail dim), phase
+        `fract(flow_time * flow_speed)` from the frame uniform; the window advances `flow_time` and redraws
+        continuously only while it is on; headless renders use `--flow-time` (golden: two phases differ, a period
+        repeats, off matches plain lines). LIC: the `lic` command (pipeline and background job) rasterises a planar
+        mesh in its plane, convolves seeded white noise along the projected field in both directions (Hann window,
+        `kernel_length` px, RK2 half-pixel steps), contrast-stretches, and adds a copy of the mesh with plane UVs and an
+        unlit material whose base colour texture is the LIC image, hiding the source; `PbrMaterial.modulate_scalars`
+        multiplies scalar colouring by the texture (wgpu only). Tests: rotation field streaks (autocorrelation along
+        the flow > 0.6, across < 0.25), uniform field, determinism, pipeline re-run. Not done: dashes on tube
+        meshes (lines only), particles (dashes only), LIC on curved surfaces (planar meshes only; non-planar is an
+        error), LIC or flow in the RTX backend, LIC animation (phase-shifted kernels), and a flow default spacing
+        that ignores outliers (lines that loop many times give a large range: set `flow_spacing`).
   - [ ] Render goldens: a pathline set and a field-line set, and playback frames of the cavity series.
 - [ ] Native OpenFOAM case import (polyMesh and time directories) in the converter and render goldens for a cavity.
 - [ ] Rendering precedence: ray tracing over volume over point sprites.

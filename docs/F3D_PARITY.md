@@ -525,6 +525,9 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 3. **Phase 8 vs Phase 6.** Per your instruction, every unsupported format is phase 8. `PLAN.md` puts 3D Gaussian splats and volumes (DICOM, NRRD, MetaImage, VDB) in Phase 6, because they need new `Document` data. Splats are now read and rendered: 3DGS `.ply` on wgpu, with `.splat` and `.spz` read through the converter. The RTX path tracer composites splats on the CPU after tracing, depth-tested against primary hits, not lit by or visible to secondary rays (noted in FrameMeta). Volumes are not started.
 4. **Doc-comment errors in `options.rs`: resolved.** The doc comments no longer cite non-F3D names (`crates/igv-scene/src/options.rs`):
    - `shadows` is documented as an igv extension with no F3D equivalent (line 149).
+   - The `flow_*` options (animated flow dashes on line meshes, CLI `--flow-animation`, `--flow-array`,
+     `--flow-speed`, `--flow-spacing`, `--flow-dash`, `--flow-time`) and `PbrMaterial.modulate_scalars` (used by the
+     `lic` command) are igv extensions with no F3D equivalent.
    - `scalar_bar` cites `--coloring-scalar-bar` (line 185), `scalar_component` cites `--coloring-component` (line 172), and `scalar_range` cites `--coloring-range` (line 174).
 5. **Default differences.** These are not parity bugs by themselves but affect image comparison:
    - Frame rate: 03 says 30.0; 05 says 60 FPS.

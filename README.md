@@ -63,13 +63,28 @@ Use `boundary_plot` with a mesh index and point field to sample at equal distanc
 segments. Set `path` to select a curve when the mesh contains several paths. A closed loop repeats its
 starting point at the final sample.
 
+Commands that take a `mesh` also accept a mesh name, so a named slice can feed the vector displays:
+
+```json
+[{"name": "slice", "params": {"origin": [0.05, 0.05, 0.005], "normal": [0, 0, 1], "name": "mid"}},
+ {"name": "glyphs", "params": {"mesh": "mid", "field": "U", "count": 500, "seed": 1}},
+ {"name": "lic", "params": {"mesh": "mid", "field": "U", "resolution": 512, "kernel_length": 30}}]
+```
+
+`glyphs` keeps every Nth point with `stride`, or a uniform random sample with `count` and `seed`; arrows keep the
+sizes of the full set. `lic` (line integral convolution) smears white noise along the in-plane streamlines of a
+planar mesh and adds a textured copy of it (the source is hidden); with scalar colouring on, the colour map is
+multiplied by the streaks. `--flow-animation` moves dashes along streamline, field-line and pathline meshes by their
+`integration time` (or `particle time`, `arc length`; `--flow-array`), so they travel with the flow; the window
+animates them, and `--output` renders them at `--flow-time` (with `--flow-speed`, `--flow-spacing`, `--flow-dash`).
+
 For a transient run, open the ParaView `.series` manifest, such as OpenFOAM's `case.vtm.series`.
 IGV loads the first snapshot and follows the manifest order. Left and Right step through snapshots.
 Hold Ctrl while stepping to retain the camera. The title and `stats` show the declared time. Scripts can
 select a zero-based `frame` on the `open` command or use the file-group commands to step.
 [ParaView file series format](https://www.kitware.com/paraview-5-5-0-release-notes/)
 
-Slices, clips, iso-surfaces, contours, glyphs, streamlines and calculated fields follow the time steps: each one
+Slices, clips, iso-surfaces, contours, glyphs, streamlines, LIC and calculated fields follow the time steps: each one
 joins a filter pipeline that runs again on every snapshot you load (`list_filters`, `remove_filter`,
 `clear_filters`; give a command `"persist": false` to apply it once). Space plays the snapshots over solver time
 and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
