@@ -250,13 +250,19 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
       camera and lights.
 - [ ] Load glTF skinning and morph targets, starting with the static pose (a phase 3 gap). RiggedSimple.usdz posing
       is in the converter's queue.
-- [ ] Playback: play, pause, backward, seek and speed (`--animation-autoplay`, `-indices`, `-speed-factor`, `-time`,
-      `--frame-rate`, `--animation-progress`), plus Space, Ctrl + Shift + Space and W.
-- [ ] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames.
+- [~] Playback: play, pause, backward, seek and speed (`--animation-autoplay`, `-indices`, `-speed-factor`, `-time`,
+      `--frame-rate`, `--animation-progress`), plus Space, Ctrl + Shift + Space and W. Done for snapshot groups (M8
+      4D): `--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--frame-rate`, Space, Ctrl +
+      Shift + Space, and the `toggle_animation`, `toggle_animation_backward` and `jump_to_frame` commands. Missing:
+      animation tracks inside a document, `--animation-indices`, W, `--animation-progress`.
+- [~] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames. `jump_to_frame` steps by snapshot
+      over snapshot groups; `jump_to_keyframe` and frame export are todo.
 - [ ] RTX: refit the BLAS and rebuild the TLAS per frame; reset accumulation on time change.
 - [ ] `--armature` and Shift + A.
 - [ ] COLLADA lights (animatedLights.dae, dE 8.6): converter document model first, then igv.
-- [ ] Colouring range across time steps.
+- [x] Colouring range across time steps: the `coloring_range` command and `--coloring-range-mode` (per snapshot,
+      fixed, or the union over the snapshots of a series, grown as they load as F3D does, or computed at once with
+      `scan`). Done with M8 4D.
 
 ### M7: rendering completeness (phases 3 and 4)
 
@@ -338,16 +344,28 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] SU2 ParaView exports load as VTU or VTM, with connected edges and point fields on 2D boundary patches.
 - [x] ParaView `.series` manifests open as ordered snapshot groups and expose each snapshot's time.
 - [x] FluidX3D binary VTK field snapshots load as a volume on a 3D lattice or a surface on a 2D lattice.
-- [ ] 4D (time-resolved 3D) visualisation. Today a `.series` steps snapshot by snapshot by hand, and each step
-      replaces the scene, so slices, glyphs and streamlines vanish. Ordered by dependency:
-  - [ ] Derived outputs follow time: CFD commands (`slice`, `clip`, `iso_surface`, `contour`, `glyphs`,
-        `streamlines`, `calculate`) become a filter pipeline kept on the session and re-run on every snapshot load
-        (in the background through `cfd_job`), with list, edit and remove commands. One colour range across time steps
-        (fixed, or the union over all snapshots) so colours compare between steps; this also closes M6 "Colouring
-        range across time steps".
-  - [ ] Time playback over snapshot groups: play, pause, step, loop and speed, keyed to solver time, not to the frame
-        index. It shares the M6 controls (`--animation-autoplay`, `-speed-factor`, `-time`, `--frame-rate`, Space,
-        W). Prefetch the next snapshot on a background thread so playback does not stall on loads.
+- [ ] 4D (time-resolved 3D) visualisation. Ordered by dependency:
+  - [x] Derived outputs follow time (`crates/igv-command/src/pipeline.rs`): CFD commands (`slice`, `clip`,
+        `iso_surface`, `contour`, `glyphs`, `streamlines`, `calculate`) join a filter pipeline kept on the session
+        and re-run on every load that replaces the scene (snapshot step, file group, `open`, `reload`, playback). A
+        filter that fails on a snapshot (missing field) is skipped with a warning in the load result's `filters`; the
+        load succeeds. `list_filters`, `remove_filter` and `clear_filters` (they rebuild the current snapshot by
+        reading its files again); `"persist": false` keeps a command out. Pipeline edits replay from the history.
+        In the window the pipeline runs on the background file-load worker with the snapshot, so a step installs a
+        filtered scene at once (instead of a separate `cfd_job` pass after the load). Appending a file with a
+        pipeline reads the whole group again so the filters see every file. One colour range across time steps:
+        `coloring_range` (per snapshot, fixed, union; `scan` loads every snapshot with the pipeline) and
+        `--coloring-range-mode`. Not done: editing a filter's params in place (remove and add again); `scan` runs on
+        the event loop in the window.
+  - [x] Time playback over snapshot groups (`crates/igv-command/src/playback.rs`, `crates/igv-app/src/playback.rs`):
+        play, pause, step, loop and speed, keyed to solver time (each snapshot shows until the next one starts; the
+        last lasts the mean interval), with the `--frame-rate` fallback for groups without times. Commands
+        `animation_status`, `set_animation`, `toggle_animation`, `toggle_animation_backward`, `seek_time`,
+        `jump_to_frame`, `advance_animation`; flags `--animation-autoplay`, `--animation-speed-factor`,
+        `--animation-time`, `--frame-rate`; Space and Ctrl + Shift + Space. The window prefetches the next snapshot
+        on a worker thread, holds the clock rather than skipping a snapshot when a load is slow, and drops loads
+        prepared before the user stepped or edited the pipeline (`Session::load_epoch`). The status overlay and title
+        show the solver time. W (cycle animations) does not apply to snapshot groups.
   - [ ] Unsteady particle tracing across snapshots: pathlines (particles advected through the time-varying field,
         linear interpolation in time between the two bracketing snapshots, RK4 in space and time), streaklines
         (particles released continuously from seeds) and timelines (a seed line released at once). It keeps two

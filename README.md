@@ -69,6 +69,14 @@ Hold Ctrl while stepping to retain the camera. The title and `stats` show the de
 select a zero-based `frame` on the `open` command or use the file-group commands to step.
 [ParaView file series format](https://www.kitware.com/paraview-5-5-0-release-notes/)
 
+Slices, clips, iso-surfaces, contours, glyphs, streamlines and calculated fields follow the time steps: each one
+joins a filter pipeline that runs again on every snapshot you load (`list_filters`, `remove_filter`,
+`clear_filters`; give a command `"persist": false` to apply it once). Space plays the snapshots over solver time
+and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
+`--animation-autoplay`, `--animation-speed-factor`, `--animation-time` and `--frame-rate` work as in F3D.
+`--coloring-range-mode=union` keeps one colour range over the snapshots (`coloring_range` with `scan` computes it
+at once).
+
 The desktop loads the initial dataset, dropped files, and timestep changes on a background Rust thread.
 On Windows, the GPU device and render pipelines start on a worker while the native window processes events.
 You can continue using the viewport while a new dataset loads. Add `--loading-progress` to show the loading indicator.

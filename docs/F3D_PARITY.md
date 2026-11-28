@@ -22,11 +22,11 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 129 | 98 | 31 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 58 | 18 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 35 | 12 |
+| 1. Options (`03-OPTIONS.md`) | 129 | 102 | 27 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 60 | 16 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 38 | 9 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
-| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 14 | 10 |
+| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 17 | 7 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 6 | 5 |
 
 Counts are the number of table rows in this file, verified by script after writing.
@@ -53,7 +53,7 @@ Of the 31 todo options, 3 are plugin options marked `n/a`.
 | `--no-render` | bool, false | — | 1 | mapped |
 | `--max-size=<size in MiB>` | int, -1 | — | 1 | mapped |
 | `--watch` | bool, false | no flag. Window mode always polls loaded files' mtimes every 500 ms and reloads (`app.rs` `poll_files`, `WATCH_PERIOD`); `reload` is the manual form (igv has no off switch, so F3D's `--watch=false` default is not reproduced) | 1 | mapped |
-| `--frame-rate=<fps>` | double, 30.0 | — | 5 | todo |
+| `--frame-rate=<fps>` | double, 30.0 | `--frame-rate` (`set_animation` `frame_rate`): playback ticks per second in the window and the frame duration of file groups without solver times; it does not pace watch or the UI | 5 | partial |
 | `--load-plugins=<paths or names>` | string | — (no plugin system; readers live in IronGeometryConverter) | n/a | todo |
 | `--plugins-path=<path>` | string | — | n/a | todo |
 | `--scan-plugins` | flag | — | n/a | todo |
@@ -90,10 +90,10 @@ Of the 31 todo options, 3 are plugin options marked `n/a`.
 | `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key and `scene.camera.index` are wired, but the converter's `Document` has no cameras, so nothing selects a camera yet; partial, see note 17) | 3 | todo |
 | `-k`, `--interaction-style=<default/trackball/2d>` | string, `default` | `RenderOptions.interaction_style` (`InteractionStyle`; CLI `-k` / `--interaction-style`, config key `interaction-style`, `cycle_interactor_style`) | 5 | mapped |
 | `--invert-zoom` | bool, false | `RenderOptions.invert_zoom` (`interactor.invert_zoom`; inverts the right-button drag, `input.rs` `PointerMode`) | 5 | mapped |
-| `--animation-autoplay` | bool, false | — | 5 | todo |
+| `--animation-autoplay` | bool, false | `--animation-autoplay` (`set_animation` `playing`): plays the snapshots of a series, or the file groups, in the window; document animation tracks are todo (M6) | 5 | partial |
 | `--animation-indices=<idx1,idx2>` | vector of int, `0` | — | 5 | todo |
-| `--animation-speed-factor=<ratio>` | ratio, 1 | — | 5 | todo |
-| `--animation-time=<time>` | double | — | 5 | todo |
+| `--animation-speed-factor=<ratio>` | ratio, 1 | `--animation-speed-factor` (`set_animation` `speed`): solver time per second of wall time over snapshot groups; negative plays backward | 5 | partial |
+| `--animation-time=<time>` | double | `--animation-time` (`seek_time`): loads the snapshot at that solver time, clamped with a warning as F3D does | 5 | partial |
 | `--font-file=<font file>` | path | `--font-file` (`font_file`, window only) | 5 | mapped |
 | `--font-scale=<ratio>` | ratio, 1.0 | `--font-scale` (`font_scale`, window only) | 5 | mapped |
 | `--font-color=<color>` | color, `0.957,0.957,0.957` | `--font-color` (`font_color`, window only) | 5 | mapped |
@@ -298,8 +298,8 @@ Of the 31 todo options, 3 are plugin options marked `n/a`.
 | Esc | Show the console, or hide console/minimal console | key Esc opens the console or closes it (also the minimal one); backtick does the same; Esc no longer quits, Ctrl + Q does | 5 | mapped |
 | : (colon) | Show the minimal console | key `:` opens a one-line console; results appear as toasts; Enter runs the line and closes it (see note 18) | 5 | mapped |
 | Ctrl + K | Toggle notifications | `notifications` option (`input.rs`) | 5 | mapped |
-| Space | Play/pause the animation | — | 5 | todo |
-| Ctrl + Shift + Space | Play/pause the animation backward | — | 5 | todo |
+| Space | Play/pause the animation | `toggle_animation` over snapshot groups (`input.rs`, `playback.rs`) | 5 | partial |
+| Ctrl + Shift + Space | Play/pause the animation backward | `toggle_animation_backward` over snapshot groups | 5 | partial |
 | Shift + V | Cycle verbosity levels | — | 1 | todo |
 | Left arrow | Load previous file, reset camera | `Action::StepFile` runs `load_previous_file_group` (wraps around) | 1 | mapped |
 | Ctrl + Left arrow | Load previous file, keep camera | `load_previous_file_group` with `keep_camera` | 1 | mapped |
@@ -346,9 +346,9 @@ layer); both are listed.
 | `cycle_interactor_style` | Cycle default, trackball, 2d | `cycle_interactor_style` (returns the new style) | 5 | mapped |
 | `stop_interactor` | Stop the interactor and quit | same as `exit` (`script.rs:130`) | 5 | mapped |
 | `reset_camera` | Reset the camera | `reset_camera` | 1 | mapped |
-| `toggle_animation` | Start/stop animation | — | 5 | todo |
-| `toggle_animation_backward` | Start/stop animation backward | — | 5 | todo |
-| `jump_to_frame n backward` | Jump to an animation frame | — | 5 | todo |
+| `toggle_animation` | Start/stop animation | `toggle_animation` (snapshot groups; scripts too) | 5 | partial |
+| `toggle_animation_backward` | Start/stop animation backward | `toggle_animation_backward` (snapshot groups; scripts too) | 5 | partial |
+| `jump_to_frame n backward` | Jump to an animation frame | `jump_to_frame` by snapshot index (relative, or from the end when negative), not by frame duration | 5 | partial |
 | `jump_to_keyframe n backward` | Jump to a keyframe | — | 5 | todo |
 | `cycle_verbose_level` | Cycle verbose levels | `cycle_verbose_level` command (also Shift + V) | 1 | mapped |
 | `add_files [file...]` (libf3d layer) | Add files to the scene | `open` (`append` true) | 1 | mapped |
@@ -437,12 +437,12 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 
 | Feature | Source | Summary | Phase | Status |
 |---|---|---|---|---|
-| Interactive playback | 05 | Space plays/pauses; Ctrl+Shift+Space plays backward | 5 | todo |
+| Interactive playback | 05 | Space plays/pauses; Ctrl+Shift+Space plays backward. igv: snapshot groups over solver time, looping, next snapshot prefetched on a worker | 5 | partial |
 | Cycling animations | 05 | W cycles: multiple/all, index 0..N, all (if supported), none | 5 | todo |
 | Animation selection | 05 | `--animation-indices` picks animations; -1 plays all at once (only for MULTI readers) | 5 | todo |
 | Exporting animation frames | 05 | `{frame}` in `--output` exports frames at `--frame-rate` from `--animation-time` | 5 | todo |
-| Time units | 05 | Animation time is in seconds; `--animation-speed-factor` scales it | 5 | todo |
-| Coloring range over time | 05 | Colouring range expands across loaded time values | 6 | todo |
+| Time units | 05 | Animation time is in seconds; `--animation-speed-factor` scales it. igv: one second of wall time is one unit of solver time at speed 1 | 5 | partial |
+| Coloring range over time | 05 | Colouring range expands across loaded time values. igv: `coloring_range` `union` (or `--coloring-range-mode=union`); the default stays per snapshot | 6 | mapped |
 | Animation support levels | 05, 02 | NONE/UNIQUE/SINGLE/MULTI per reader; warning when mixing SINGLE and non-SINGLE files | 5 | todo |
 | Keyframe jumping | 05, 07 | `jump_to_keyframe`; only glTF and QuakeMDL readers | 5 | todo |
 | Config JSON structure | 06 | Array of blocks with `match`, `match-type`, `options`, `bindings` | 2 | mapped |
