@@ -10,6 +10,18 @@ use igv_scene::{GlyphOptions, GlyphShape, Levels, MeshData, Plane, Seeds, Stream
 use serde_json::{Value, json};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
+    let mut all = command_specs();
+    for spec in all.iter_mut().filter(|s| crate::PIPELINE_COMMANDS.contains(&s.name)) {
+        spec.params["properties"]["persist"] = json!({
+            "type": "boolean",
+            "default": true,
+            "description": "Keep the command in the filter pipeline, so it runs again on every snapshot or file group loaded later (list_filters). false applies it to the current scene only.",
+        });
+    }
+    all
+}
+
+fn command_specs() -> Vec<CommandSpec> {
     let vec3 = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
     let plane_source = |extra: Value| {
         let mut props = json!({

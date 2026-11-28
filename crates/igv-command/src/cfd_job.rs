@@ -1,6 +1,6 @@
 //! Background execution of CFD filters and queries.
 
-use crate::{CommandError, Session};
+use crate::{CommandError, Filter, Session};
 use igv_scene::{Loader, MeshData, VolumeMesh};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -19,6 +19,8 @@ pub struct CfdJob {
 pub struct PreparedCfd {
     revision: u64,
     history: Vec<Value>,
+    /// The command, when it joins the filter pipeline.
+    filters: Vec<Filter>,
     mesh: Option<Arc<MeshData>>,
     output: Value,
 }
@@ -55,7 +57,7 @@ impl CfdJob {
         scratch.scene.volumes = volumes;
         let output = scratch.execute(&name, params)?;
         let mesh = scratch.scene.meshes.into_iter().nth(source_meshes);
-        Ok(PreparedCfd { revision, history: scratch.history, mesh, output })
+        Ok(PreparedCfd { revision, history: scratch.history, filters: scratch.filters, mesh, output })
     }
 }
 
@@ -77,7 +79,7 @@ impl Session {
 
     /// Publish the result and preserve the regular command's replay behavior.
     pub fn finish_cfd_job(&mut self, result: PreparedCfd) -> Result<Value, CommandError> {
-        let PreparedCfd { revision, history, mesh, mut output } = result;
+        let PreparedCfd { revision, history, filters, mesh, mut output } = result;
         if revision != self.scene.revision {
             return Err(CommandError::new("scene_changed", "the scene changed while the CFD command was running"));
         }
@@ -87,6 +89,10 @@ impl Session {
             output["mesh"] = json!(self.scene.meshes.len() - 1);
         }
         self.history.extend(history);
+        for f in filters {
+            self.push_filter(&f.name, &f.params);
+        }
+        self.refresh_union(false);
         Ok(output)
     }
 }

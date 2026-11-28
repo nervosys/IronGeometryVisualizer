@@ -10,6 +10,8 @@ pub mod filegroups;
 mod fileload;
 mod optmap;
 mod pick;
+mod pipeline;
+pub mod playback;
 pub mod reference;
 mod script;
 mod series;
@@ -33,6 +35,8 @@ pub use filegroups::{FileGroups, GroupOptions, MultiFileMode};
 pub use fileload::{FileLoad, PreparedFileLoad};
 pub use optmap::option_names;
 pub use pick::{PickHit, pick};
+pub use pipeline::{Filter, PIPELINE_COMMANDS};
+pub use playback::{Playback, Timeline};
 pub use script::{SCRIPT_COMMANDS, expand_alias_line, tokenize, valid_alias_name};
 
 /// Creates a backend on first use.
@@ -96,13 +100,16 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "clear",
-            summary: "Remove everything from the scene and all file groups.",
+            summary: "Remove everything from the scene and all file groups, and empty the filter pipeline.",
             params: obj(json!({}), &[]),
         },
         CommandSpec {
             name: "load_file_group",
-            summary: "Load the file group with this index (0-based) and reset the camera. Groups are built from the files given with open, the CLI and dropped files (multi-file-mode).",
-            params: obj(json!({"index": {"type": "integer", "minimum": 0}}), &["index"]),
+            summary: "Load the file group with this index (0-based) and reset the camera unless keep_camera. Groups are built from the files given with open, the CLI and dropped files (multi-file-mode).",
+            params: obj(
+                json!({"index": {"type": "integer", "minimum": 0}, "keep_camera": {"type": "boolean", "default": false}}),
+                &["index"],
+            ),
         },
         CommandSpec {
             name: "load_next_file_group",
@@ -351,6 +358,83 @@ pub fn specs() -> Vec<CommandSpec> {
             summary: "Distance between two world points, or the bounds of an instance.",
             params: obj(json!({"a": vec3, "b": vec3, "instance": {"type": "integer"}}), &[]),
         },
+        CommandSpec {
+            name: "list_filters",
+            summary: "The filter pipeline: the CFD commands (slice, clip, iso_surface, contour, glyphs, streamlines, calculate) that derived scene content, with their params, in order. Every load that replaces the scene (a snapshot step, a file group, open, reload) runs them again; a filter that fails on the new scene is skipped with a warning in the load result's `filters`. Give a CFD command \"persist\": false to keep it out.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "remove_filter",
+            summary: "Remove one filter from the pipeline. With rebuild (the default) the loaded files are read again so the current snapshot shows the remaining pipeline; results of non-persistent commands are dropped too.",
+            params: obj(
+                json!({"index": {"type": "integer", "minimum": 0}, "rebuild": {"type": "boolean", "default": true}}),
+                &["index"],
+            ),
+        },
+        CommandSpec {
+            name: "clear_filters",
+            summary: "Empty the filter pipeline. With rebuild (the default) the loaded files are read again without the derived content.",
+            params: obj(json!({"rebuild": {"type": "boolean", "default": true}}), &[]),
+        },
+        CommandSpec {
+            name: "coloring_range",
+            summary: "Colouring range across time steps. per_snapshot: automatic for each snapshot (the default). fixed: range [min, max] for every snapshot (F3D --coloring-range; setting the range option directly also selects it). union: the min and max of the active colouring array over the snapshots of the series, grown as snapshots load (as F3D does while an animation plays); with scan, every snapshot of the series is loaded now (with the filter pipeline) to compute it. Without mode, report the current mode and range.",
+            params: obj(
+                json!({
+                    "mode": {"type": "string", "enum": ["per_snapshot", "fixed", "union"]},
+                    "range": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "scan": {"type": "boolean", "default": false},
+                }),
+                &[],
+            ),
+        },
+        CommandSpec {
+            name: "animation_status",
+            summary: "Playback state over the file groups: playing, direction, speed, loop, frame_rate, the clock time and the snapshot shown. The snapshots of a .series are keyed to their solver time; other groups are one frame each at frame_rate.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "set_animation",
+            summary: "Set playback state: playing, backward, speed (F3D --animation-speed-factor: solver time per second of wall time; negative plays backward), loop (wrap at the ends; default true, as F3D), frame_rate (F3D --frame-rate: ticks per second, and the frame duration of groups without solver times).",
+            params: obj(
+                json!({
+                    "playing": {"type": "boolean"},
+                    "backward": {"type": "boolean"},
+                    "speed": {"type": "number"},
+                    "loop": {"type": "boolean"},
+                    "frame_rate": {"type": "number", "exclusiveMinimum": 0},
+                }),
+                &[],
+            ),
+        },
+        CommandSpec {
+            name: "toggle_animation",
+            summary: "Start playing forward, or stop (F3D toggle_animation, Space).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "toggle_animation_backward",
+            summary: "Start playing backward, or stop (F3D toggle_animation_backward, Ctrl + Shift + Space).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "seek_time",
+            summary: "Show the snapshot at this time, clamped to the timeline (F3D --animation-time). Keeps the camera.",
+            params: obj(json!({"time": {"type": "number"}}), &["time"]),
+        },
+        CommandSpec {
+            name: "jump_to_frame",
+            summary: "Show a snapshot by index (F3D jump_to_frame): relative steps from the current one (wrapping when looping), otherwise from the start, or from the end when negative (-1 is the last). Keeps the camera.",
+            params: obj(
+                json!({"frame": {"type": "integer"}, "relative": {"type": "boolean", "default": false}}),
+                &["frame"],
+            ),
+        },
+        CommandSpec {
+            name: "advance_animation",
+            summary: "Advance the playback clock by seconds of wall time, as playing would (speed, direction, loop), and show the snapshot it reaches. Keeps the camera. `ended` is true when a non-looping playback reached its end.",
+            params: obj(json!({"seconds": {"type": "number", "minimum": 0}}), &["seconds"]),
+        },
         CommandSpec { name: "history", summary: "Commands executed so far (replayable).", params: obj(json!({}), &[]) },
         CommandSpec {
             name: "replay",
@@ -383,6 +467,14 @@ pub struct Session {
     aliases: BTreeMap<String, String>,
     /// (revision, content hash) of the last hashed scene.
     hash_cache: Option<(u64, u64)>,
+    /// CFD commands re-run on every load that replaces the scene.
+    filters: Vec<Filter>,
+    /// The union colouring range, when that mode is on.
+    union_range: Option<pipeline::UnionRange>,
+    /// Time playback over the file groups.
+    pub playback: Playback,
+    /// See [`Session::load_epoch`].
+    load_epoch: u64,
 }
 
 impl Session {
@@ -402,6 +494,10 @@ impl Session {
             history: Vec::new(),
             aliases: BTreeMap::new(),
             hash_cache: None,
+            filters: Vec::new(),
+            union_range: None,
+            playback: Playback::default(),
+            load_epoch: 0,
         }
     }
 
@@ -462,18 +558,31 @@ impl Session {
         if !params.is_object() {
             return Err(CommandError::params("params must be a JSON object"));
         }
+        let persist = pipeline::persist_param(name, &params)?;
         let result = self.dispatch(name, &params);
+        if persist && result.is_ok() {
+            self.push_filter(name, &params);
+            self.refresh_union(false);
+        }
+        if result.is_ok() && matches!(name, "cycle_coloring" | "set_options" | "set" | "reset" | "toggle") {
+            self.refresh_union(false);
+        }
         // Group navigation depends on state a replay does not have, so it is recorded as the `open` commands that
-        // rebuild the scene it produced.
+        // rebuild the scene it produced. Playback commands that stayed on the same snapshot loaded nothing.
+        let playback_load = matches!(name, "seek_time" | "jump_to_frame" | "advance_animation");
+        if playback_load && result.as_ref().is_ok_and(|r| r["loaded"] != true) {
+            return result;
+        }
         if result.is_ok()
-            && matches!(
-                name,
-                "load_file_group"
-                    | "load_next_file_group"
-                    | "load_previous_file_group"
-                    | "remove_current_file_group"
-                    | "add_current_directories"
-            )
+            && (playback_load
+                || matches!(
+                    name,
+                    "load_file_group"
+                        | "load_next_file_group"
+                        | "load_previous_file_group"
+                        | "remove_current_file_group"
+                        | "add_current_directories"
+                ))
         {
             if self.files.is_empty() {
                 self.history.push(json!({"name": "clear", "params": {}}));
@@ -507,7 +616,10 @@ impl Session {
                     | "line_plot"
                     | "boundary_plot"
                     | "report"
+                    | "list_filters"
+                    | "animation_status"
             )
+            && !(name == "coloring_range" && params.get("mode").is_none())
         {
             self.history.push(json!({"name": name, "params": params}));
         }
@@ -530,26 +642,17 @@ impl Session {
                     .transpose()?;
                 self.open_at(Path::new(path), append, frame)
             }
-            "reload" => {
-                // Load into a scratch state first; on failure the current scene and file list stay intact.
-                let files = self.files.clone();
-                let mut fresh = Scene::new("empty");
-                for (i, f) in files.iter().enumerate() {
-                    let loaded = self.loader.load(f).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
-                    if i == 0 {
-                        fresh = loaded;
-                    } else {
-                        fresh.merge(loaded);
-                    }
-                }
-                add_frame_metadata(&mut fresh, self.groups.current_frame());
-                self.scene = fresh;
-                Ok(self.scene.stats())
-            }
+            "reload" => self.reload_files(),
             "clear" => {
                 self.scene = Scene::new("empty");
                 self.files.clear();
                 self.groups.clear();
+                self.filters.clear();
+                if self.union_range.is_some() {
+                    self.union_range = Some(pipeline::UnionRange::default());
+                }
+                self.playback.time = None;
+                self.load_epoch += 1;
                 Ok(json!({"cleared": true}))
             }
             "load_file_group" => {
@@ -563,7 +666,8 @@ impl Session {
                         format!("file group {i} does not exist ({} groups)", self.groups.len()),
                     ));
                 }
-                self.load_file_group(Some(i as usize), false)
+                let keep = p.get("keep_camera").and_then(Value::as_bool).unwrap_or(false);
+                self.load_file_group(Some(i as usize), keep)
             }
             "load_next_file_group" | "load_previous_file_group" => {
                 let keep = p.get("keep_camera").and_then(Value::as_bool).unwrap_or(false);
@@ -923,6 +1027,16 @@ impl Session {
             }
             "slice" | "clip" | "iso_surface" | "contour" | "glyphs" | "streamlines" | "probe" | "line_plot"
             | "boundary_plot" | "calculate" | "report" => self.cfd_command(name, p),
+            "list_filters" => Ok(self.list_filters()),
+            "remove_filter" | "clear_filters" => self.edit_filters(name, p),
+            "coloring_range" => self.coloring_range(p),
+            "animation_status" => Ok(self.animation_status()),
+            "set_animation" => self.set_animation(p),
+            "toggle_animation" => Ok(self.toggle_animation(false)),
+            "toggle_animation_backward" => Ok(self.toggle_animation(true)),
+            "seek_time" => self.seek_time(p),
+            "jump_to_frame" => self.jump_to_frame(p),
+            "advance_animation" => self.advance_animation(p),
             "history" => Ok(json!({"commands": self.history})),
             "replay" => {
                 let cmds = p
@@ -996,6 +1110,7 @@ impl Session {
             return Err(CommandError::params("emissive_factor must be three numbers >= 0"));
         }
         self.options = next;
+        self.range_patched(patch);
         if self.options.up != old_up {
             self.reset_camera();
         }
@@ -1103,6 +1218,20 @@ impl Session {
             return Err(CommandError::params("frame requires a .series manifest"));
         }
         let t = Instant::now();
+        if append && !self.filters.is_empty() {
+            // The pipeline applies on top of the loaded files: read them all again with the new one, then filter.
+            let previous = (self.files.clone(), self.groups.clone());
+            self.files.push(path.to_path_buf());
+            self.register_open(path, true);
+            let result = self.reload_files();
+            if result.is_err() {
+                (self.files, self.groups) = previous;
+            }
+            return result.map(|mut stats| {
+                stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
+                stats
+            });
+        }
         let loaded = self.loader.load(path).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
         if append {
             self.scene.merge(loaded);
@@ -1112,11 +1241,41 @@ impl Session {
         }
         self.files.push(path.to_path_buf());
         self.register_open(path, append);
+        let mut stats = Value::Null;
         if !append {
+            self.after_load(Some(&mut stats));
             self.reset_camera();
         }
+        let filters = stats.get("filters").cloned();
         let mut stats = self.scene.stats();
+        if let Some(filters) = filters {
+            stats["filters"] = filters;
+        }
         stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
+        Ok(stats)
+    }
+
+    /// Read the loaded files again into a fresh scene and run the pipeline on it. On failure the current scene and
+    /// file list stay intact.
+    fn reload_files(&mut self) -> Result<Value, CommandError> {
+        let files = self.files.clone();
+        let mut fresh = Scene::new("empty");
+        for (i, f) in files.iter().enumerate() {
+            let loaded = self.loader.load(f).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+            if i == 0 {
+                fresh = loaded;
+            } else {
+                fresh.merge(loaded);
+            }
+        }
+        add_frame_metadata(&mut fresh, self.groups.current_frame());
+        self.scene = fresh;
+        let mut report = Value::Null;
+        self.after_load(Some(&mut report));
+        let mut stats = self.scene.stats();
+        if let Some(filters) = report.get("filters") {
+            stats["filters"] = filters.clone();
+        }
         Ok(stats)
     }
 
@@ -1160,6 +1319,8 @@ impl Session {
             let Some(cur) = self.groups.current() else {
                 self.scene = Scene::new("empty");
                 self.files.clear();
+                self.playback.time = None;
+                self.load_epoch += 1;
                 return Ok(json!({"cleared": true, "groups": self.groups.len()}));
             };
             let paths = self.groups.paths(cur).map(<[PathBuf]>::to_vec).unwrap_or_default();
@@ -1184,12 +1345,17 @@ impl Session {
                     let cam = self.camera;
                     self.scene = scene;
                     self.files = paths;
+                    let mut report = Value::Null;
+                    self.after_load(Some(&mut report));
                     if keep_camera {
                         self.camera = cam;
                     } else {
                         self.reset_camera();
                     }
                     let mut stats = self.scene.stats();
+                    if let Some(filters) = report.get("filters") {
+                        stats["filters"] = filters.clone();
+                    }
                     stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
                     stats["file_group"] = json!({"index": cur, "count": self.groups.len()});
                     if let Some(frame) = self.groups.frame(cur) {
@@ -1441,6 +1607,9 @@ fn vec3_param(p: &Value, k: &str) -> Result<Option<[f64; 3]>, CommandError> {
     }
     Ok(Some(out))
 }
+
+#[cfg(test)]
+mod timeline_tests;
 
 #[cfg(test)]
 mod tests {

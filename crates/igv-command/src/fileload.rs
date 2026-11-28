@@ -7,6 +7,8 @@ pub struct FileLoad {
     groups: FileGroups,
     group_opts: GroupOptions,
     files: Vec<PathBuf>,
+    filters: Vec<Filter>,
+    playback: Playback,
 }
 
 pub struct PreparedFileLoad {
@@ -16,6 +18,7 @@ pub struct PreparedFileLoad {
     history: Vec<Value>,
     update: Update,
     output: Value,
+    clock: Option<f64>,
 }
 
 enum Update {
@@ -32,16 +35,20 @@ impl Session {
             groups: self.groups.clone(),
             group_opts: self.group_opts.clone(),
             files: self.files.clone(),
+            filters: self.filters.clone(),
+            playback: self.playback,
         }
     }
 
     /// Install the prepared scene on its owning thread. Camera changes made during a keep-camera load survive.
     /// Commit file loads in order with respect to other file commands.
     pub fn finish_file_load(&mut self, load: PreparedFileLoad) -> Value {
-        let PreparedFileLoad { scene, groups, files, history, update, mut output } = load;
+        let PreparedFileLoad { scene, groups, files, history, update, mut output, clock } = load;
         self.groups = groups;
         self.files = files;
         self.history.extend(history);
+        // The clock follows the loaded snapshot; the transport state (playing, speed) stays as it is now.
+        self.playback.time = clock;
         match update {
             Update::Keep => {}
             Update::Replace { fit } => {
@@ -51,11 +58,13 @@ impl Session {
                 if fit {
                     self.reset_camera();
                 }
+                self.after_install();
             }
             Update::Append { started } => {
                 self.scene.merge(scene.expect("append scene"));
                 output = self.scene.stats();
                 output["load_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
+                self.after_install();
             }
         }
         output
@@ -74,14 +83,20 @@ impl FileLoad {
                 | "load_previous_file_group"
                 | "remove_current_file_group"
                 | "add_current_directories"
+                | "seek_time"
+                | "jump_to_frame"
+                | "advance_animation"
         )
     }
 
-    fn scratch(self) -> Session {
+    /// A session with the file state, the filter pipeline and the playback clock, but no scene or backends.
+    pub(crate) fn scratch(self) -> Session {
         let mut scratch = Session::new(self.loader);
         scratch.files = self.files;
         scratch.groups = self.groups;
         scratch.group_opts = self.group_opts;
+        scratch.filters = self.filters;
+        scratch.playback = self.playback;
         scratch
     }
 
@@ -114,16 +129,25 @@ impl Session {
         let mut update = match name {
             "add_current_directories" if self.files.is_empty() => Update::Keep,
             "reload" | "clear" => Update::Replace { fit: false },
-            "load_next_file_group" | "load_previous_file_group" => {
+            "load_next_file_group" | "load_previous_file_group" | "load_file_group" => {
                 Update::Replace { fit: !self.groups.is_empty() && params["keep_camera"] != true }
+            }
+            "seek_time" | "jump_to_frame" | "advance_animation" => Update::Replace { fit: false },
+            "open"
+                if params["append"] == true
+                    && !params["path"].as_str().is_some_and(|p| series::is_manifest(Path::new(p))) =>
+            {
+                Update::Replace { fit: false }
             }
             _ => Update::Replace { fit: true },
         };
-        // Load only the appended file. Merge it into the live scene once it is ready.
-        let append = (name == "open" && params["append"] == true && params.get("frame").is_none())
-            .then(|| params["path"].as_str().map(Path::new))
-            .flatten()
-            .filter(|path| !series::is_manifest(path));
+        // Load only the appended file and merge it into the live scene once it is ready. With a filter pipeline every
+        // file is read again instead, so the filters run on the whole group (see `open_at`).
+        let append =
+            (name == "open" && params["append"] == true && params.get("frame").is_none() && self.filters.is_empty())
+                .then(|| params["path"].as_str().map(Path::new))
+                .flatten()
+                .filter(|path| !series::is_manifest(path));
         let output = if let Some(path) = append {
             let started = Instant::now();
             self.scene = self.loader.load(path).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
@@ -137,6 +161,9 @@ impl Session {
             if output["cleared"] == true {
                 update = Update::Replace { fit: false };
             }
+            if output["loaded"] == false {
+                update = Update::Keep;
+            }
             output
         };
         Ok(PreparedFileLoad {
@@ -146,6 +173,7 @@ impl Session {
             history: self.history,
             update,
             output,
+            clock: self.playback.time,
         })
     }
 }

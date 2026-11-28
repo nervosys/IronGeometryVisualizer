@@ -115,6 +115,9 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "render",
     "exit",
     "stop_interactor",
+    "toggle_animation",
+    "toggle_animation_backward",
+    "jump_to_frame",
 ];
 
 /// One translated script command: the igv command(s) it runs, or a request to stop the script.
@@ -201,6 +204,23 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
                 return Err(bad("alias takes a name and a command".into()));
             }
             one("alias", json!({"name": args[0], "command": args[1..].join(" ")}))
+        }
+        "toggle_animation" | "toggle_animation_backward" => {
+            argc(name, args, 0, 0).map_err(bad)?;
+            one(name, json!({}))
+        }
+        // F3D `jump_to_frame n relative`; igv steps by snapshot (see the `jump_to_frame` command).
+        "jump_to_frame" => {
+            argc(name, args, 1, 2).map_err(bad)?;
+            let frame =
+                args[0].parse::<i64>().map_err(|_| bad(format!("jump_to_frame: '{}' is not an integer", args[0])))?;
+            let relative = match args.get(1).map(|a| a.to_ascii_lowercase()) {
+                None => false,
+                Some(a) if matches!(a.as_str(), "true" | "1" | "yes" | "on") => true,
+                Some(a) if matches!(a.as_str(), "false" | "0" | "no" | "off") => false,
+                Some(a) => return Err(bad(format!("jump_to_frame: '{a}' is not a boolean (relative)"))),
+            };
+            one(name, json!({"frame": frame, "relative": relative}))
         }
         "cycle_point_sprites" | "cycle_verbose_level" => {
             argc(name, args, 0, 0).map_err(bad)?;
