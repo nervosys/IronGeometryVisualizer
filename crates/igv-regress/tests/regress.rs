@@ -377,6 +377,9 @@ fn run_suite(set: &str, backend: &str, cases: Vec<Case>, session: &mut Session, 
             RenderOptions { width: case.size.0, height: case.size.1, deterministic: true, ..Default::default() };
         session.scene = igv_scene::Scene::new("empty");
         session.files.clear();
+        // The camera too: a projection or field of view set by one case (orthographic_cube, the CFD views) must not
+        // carry into the next.
+        session.camera = Camera::default();
         if let Err(e) = (case.setup)(session, models) {
             if e == "SKIP" {
                 println!("SKIP {set}/{}: model not available", case.name);
