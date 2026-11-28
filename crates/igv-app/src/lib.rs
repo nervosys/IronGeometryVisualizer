@@ -7,12 +7,14 @@
 //! * `console`: console-line parsing and small pure helpers.
 //! * `gfx`: surface, device, scene texture, blit and egui rendering.
 //! * `ui`: overlays (info, FPS, cheat sheet, console, error toasts).
+//! * `playback`: the playback clock in the window, with background prefetch of the next snapshot (no window).
 //! * `app`: the event loop, rendering policy (redraw only on change; progressive ray tracing) and watch mode.
 
 mod app;
 mod console;
 mod gfx;
 mod input;
+mod playback;
 mod ui;
 mod userconf;
 

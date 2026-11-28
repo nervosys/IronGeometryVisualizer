@@ -292,9 +292,30 @@ struct Cli {
     /// Look for the colouring array on the cells instead of the points (F3D -c/--coloring-by-cells).
     #[arg(long = "coloring-by-cells", short = 'c')]
     coloring_by_cells: bool,
-    /// Scalar range MIN,MAX (F3D --coloring-range).
+    /// Scalar range MIN,MAX (F3D --coloring-range). It holds for every time step.
     #[arg(long = "coloring-range")]
     coloring_range: Option<String>,
+    /// Colouring range across the snapshots of a series: `per-snapshot` (automatic for each one, the default),
+    /// `fixed` (needs --coloring-range) or `union` (the min and max of the colouring array over the snapshots, grown as
+    /// they load, as F3D does while playing) (igv; the `coloring_range` command).
+    #[arg(long = "coloring-range-mode")]
+    coloring_range_mode: Option<String>,
+
+    // ---- animation (snapshot groups) ----
+    /// Start playing the snapshots of a series (or the file groups) at once in the window (F3D --animation-autoplay).
+    #[arg(long = "animation-autoplay")]
+    animation_autoplay: bool,
+    /// Solver time per second of wall time while playing; negative plays backward (F3D --animation-speed-factor;
+    /// default 1).
+    #[arg(long = "animation-speed-factor", allow_negative_numbers = true)]
+    animation_speed_factor: Option<f64>,
+    /// Show the snapshot at this solver time on start (F3D --animation-time).
+    #[arg(long = "animation-time", allow_negative_numbers = true)]
+    animation_time: Option<f64>,
+    /// Playback ticks per second, and the frame duration of file groups without solver times (F3D --frame-rate;
+    /// default 30).
+    #[arg(long = "frame-rate")]
+    frame_rate: Option<f64>,
     /// Colour map: a name (f3d [default], cividis, cubehelix, gist_earth, hot, inferno, magma, plasma, seismic,
     /// viridis, turbo, coolwarm) or custom stops `val,color,val,color,...` / `val,r,g,b,...` (F3D --colormap).
     #[arg(long)]
@@ -627,6 +648,41 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     Ok(Value::Object(o))
 }
 
+/// The playback and colouring-range commands for the animation flags, run before the files load.
+fn time_commands(cli: &Cli) -> Result<Vec<(&'static str, Value)>, CommandError> {
+    let mut out = Vec::new();
+    let mut anim = serde_json::Map::new();
+    if cli.animation_autoplay {
+        anim.insert("playing".into(), json!(true));
+    }
+    if let Some(s) = cli.animation_speed_factor {
+        anim.insert("speed".into(), json!(s));
+    }
+    if let Some(r) = cli.frame_rate {
+        if !(r.is_finite() && r > 0.0) {
+            return Err(CommandError::new("invalid_params", "--frame-rate must be a positive number"));
+        }
+        anim.insert("frame_rate".into(), json!(r));
+    }
+    if !anim.is_empty() {
+        out.push(("set_animation", Value::Object(anim)));
+    }
+    if let Some(mode) = &cli.coloring_range_mode {
+        let mode = match mode.as_str() {
+            "per-snapshot" | "per_snapshot" => "per_snapshot",
+            "fixed" | "union" => mode.as_str(),
+            other => {
+                return Err(CommandError::new(
+                    "invalid_params",
+                    format!("--coloring-range-mode takes per-snapshot, fixed or union, got '{other}'"),
+                ));
+            }
+        };
+        out.push(("coloring_range", json!({"mode": mode})));
+    }
+    Ok(out)
+}
+
 fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
     let mut c = serde_json::Map::new();
     if let Some(s) = &cli.camera_position {
@@ -816,6 +872,9 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     }
     // Imperative (`!`) config options win over the command line.
     config::run_sets(&mut session, &cfg.post);
+    for (name, params) in time_commands(cli)? {
+        session.execute(name, params)?;
+    }
 
     // Choose the grouping before dispatching to the desktop or loading synchronously for a terminal caller.
     let (group_opts, warnings) = GroupOptions::from_strings(
@@ -844,6 +903,10 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     if !session.groups.is_empty() {
         let r = session.execute("load_file_group", json!({"index": 0}))?;
         emit(cli, "open", &r);
+        if let Some(time) = cli.animation_time {
+            let r = session.execute("seek_time", json!({"time": time}))?;
+            emit(cli, "seek_time", &r);
+        }
     }
     finish_loaded_scene(cli, &mut session)?;
     if cli.no_render {
@@ -904,6 +967,7 @@ fn run_window(cli: &Cli, cfg: &config::Applied, session: Session) -> Result<(), 
         max_size_mib: cli.max_size,
         screenshot_template: cli.screenshot_filename.clone(),
         bindings: cfg.bindings.clone(),
+        animation_time: cli.animation_time,
     });
     igv_app::run_with_files(session, cli.files.clone(), deferred, |session, open| {
         if let Some(result) = open {
@@ -1190,9 +1254,52 @@ mod tests {
             "--grid-subdivisions",
             "--grid-color",
             "--grid-absolute",
+            "--animation-autoplay",
+            "--animation-speed-factor",
+            "--animation-time",
+            "--frame-rate",
+            "--coloring-range-mode",
         ] {
             assert!(help.contains(opt), "--help does not mention {opt}");
         }
+    }
+
+    #[test]
+    fn animation_flags_become_playback_commands() {
+        let c = cli(&[
+            "--animation-autoplay",
+            "--animation-speed-factor=-2",
+            "--frame-rate",
+            "12",
+            "--animation-time=1.5",
+            "--coloring-range-mode=per-snapshot",
+        ]);
+        assert_eq!(c.animation_time, Some(1.5));
+        let cmds = time_commands(&c).unwrap();
+        assert_eq!(cmds[0], ("set_animation", json!({"playing": true, "speed": -2.0, "frame_rate": 12.0})));
+        assert_eq!(cmds[1], ("coloring_range", json!({"mode": "per_snapshot"})));
+        assert!(time_commands(&cli(&[])).unwrap().is_empty());
+        assert_eq!(time_commands(&cli(&["--frame-rate=0"])).unwrap_err().code, "invalid_params");
+        assert_eq!(time_commands(&cli(&["--coloring-range-mode=all"])).unwrap_err().code, "invalid_params");
+
+        // The commands reach a session: union mode, then a fixed range from --coloring-range.
+        let mut s = Session::new(Arc::new(igv_load::ConverterLoader::new()));
+        for (name, params) in time_commands(&c).unwrap() {
+            s.execute(name, params).unwrap();
+        }
+        assert!(s.playback.playing && !s.playback.backward && s.playback.speed == -2.0);
+        assert_eq!(s.playback.frame_rate, 12.0);
+        let union = cli(&["--coloring-range-mode", "union"]);
+        for (name, params) in time_commands(&union).unwrap() {
+            s.execute(name, params).unwrap();
+        }
+        assert_eq!(s.execute("coloring_range", json!({})).unwrap()["mode"], "union");
+        let fixed = cli(&["--coloring-range=0,5", "--coloring-range-mode=fixed"]);
+        s.execute("set_options", json!({"options": options_patch(&fixed).unwrap()})).unwrap();
+        for (name, params) in time_commands(&fixed).unwrap() {
+            s.execute(name, params).unwrap();
+        }
+        assert_eq!(s.execute("coloring_range", json!({})).unwrap()["range"], json!([0.0, 5.0]));
     }
 
     fn norm(a: &[&str]) -> Vec<String> {

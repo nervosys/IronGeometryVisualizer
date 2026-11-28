@@ -13,6 +13,8 @@ pub struct AppConfig {
     /// `(bind, commands)` from config `bindings` blocks, e.g. `("Ctrl+Shift+O", ["toggle ui.filename"])`. Each
     /// command is one line of F3D command-script syntax.
     pub bindings: Vec<(String, Vec<String>)>,
+    /// `--animation-time`: show the snapshot at this time once the startup files are loaded.
+    pub animation_time: Option<f64>,
 }
 
 /// A parsed bind.
@@ -48,6 +50,7 @@ struct Parsed {
     max_size_mib: Option<f64>,
     screenshot_template: Option<String>,
     bindings: Vec<(Bind, Vec<String>)>,
+    animation_time: Option<f64>,
 }
 
 static CONFIG: OnceLock<Parsed> = OnceLock::new();
@@ -65,7 +68,12 @@ pub fn configure(c: AppConfig) {
             }
         })
         .collect();
-    let _ = CONFIG.set(Parsed { max_size_mib: c.max_size_mib, screenshot_template: c.screenshot_template, bindings });
+    let _ = CONFIG.set(Parsed {
+        max_size_mib: c.max_size_mib,
+        screenshot_template: c.screenshot_template,
+        bindings,
+        animation_time: c.animation_time,
+    });
 }
 
 /// Commands of the user binding for this key press: an exact modifier match first, then an `Any+` bind.
@@ -86,6 +94,11 @@ pub fn user_binding(key: Key, mods: Modifiers) -> Option<Vec<String>> {
 pub fn within_max_size(path: &std::path::Path) -> bool {
     let Some(max) = CONFIG.get().and_then(|c| c.max_size_mib).filter(|m| *m >= 0.0) else { return true };
     std::fs::metadata(path).map_or(true, |m| (m.len() as f64) <= max * 1_048_576.0)
+}
+
+/// `--animation-time`, if given.
+pub fn animation_time() -> Option<f64> {
+    CONFIG.get().and_then(|c| c.animation_time)
 }
 
 /// The screenshot filename template in effect.

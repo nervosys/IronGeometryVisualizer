@@ -6,6 +6,7 @@ use crate::console::{
 };
 use crate::gfx::{Gfx, GraphicsTarget, PreparedGfx, SCENE_FORMAT};
 use crate::input::{Action, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
+use crate::playback::{FetchRequest, Fetched, Player};
 use crate::ui::{self, Ui, UiStyle, ViewInfo, notification_text};
 use igv_command::{CfdJob, CommandError, FileLoad, PreparedCfd, PreparedFileLoad, Session};
 use igv_scene::{FrameMeta, Projection};
@@ -94,6 +95,8 @@ enum AppEvent {
     Graphics(Result<Option<Box<PreparedGfx>>, String>),
     Files(Box<FilesReady>),
     Cfd(Result<(PreparedCfd, Option<String>), CommandError>),
+    /// A snapshot loaded in the background for playback.
+    Prefetch(Box<Fetched>),
 }
 
 type AfterStartup<'a> = Box<dyn FnOnce(&mut Session, Option<&Value>) -> Result<(), CommandError> + 'a>;
@@ -176,6 +179,9 @@ struct App<'a> {
     // pointer
     was_down: bool,
     drag_ok: bool,
+    // playback
+    player: Player,
+    next_tick: Instant,
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -235,6 +241,8 @@ impl<'a> App<'a> {
             fps: 0.0,
             was_down: false,
             drag_ok: false,
+            player: Player::default(),
+            next_tick: now,
         }
     }
 
@@ -512,9 +520,12 @@ impl<'a> App<'a> {
     fn finish_file_request(&mut self, el: &ActiveEventLoop, ready: FilesReady) {
         self.ui.loading = None;
         let result = ready.result.map(|load| load.map(|load| self.session.finish_file_load(load)));
-        if matches!(&result, Ok(Some(_))) {
+        if let Ok(Some(value)) = &result {
             self.dirty = true;
             self.sync_files();
+            if let Some(warning) = crate::playback::filter_warning(value) {
+                self.ui.toast(warning, true);
+            }
         }
         match ready.feedback {
             LoadFeedback::Startup => {
@@ -534,6 +545,13 @@ impl<'a> App<'a> {
                     }
                     self.dirty = true;
                     self.sync_files();
+                }
+                if let Some(time) = crate::userconf::animation_time() {
+                    self.queue(Queued::File(FileRequest::Command {
+                        name: "seek_time".into(),
+                        params: json!({"time": time}),
+                        console: false,
+                    }));
                 }
                 self.run_pending_script(el);
             }
@@ -626,7 +644,11 @@ impl<'a> App<'a> {
             ConsoleCmd::Run { name, params } => {
                 if FileLoad::supports(&name) {
                     self.queue(Queued::File(FileRequest::Command { name, params, console: true }));
-                } else if CfdJob::supports(&name) || matches!(name.as_str(), "calculate" | "replay" | "run_script") {
+                } else if matches!(name.as_str(), "remove_filter" | "clear_filters") {
+                    self.edit_filters(&name, params);
+                } else if CfdJob::supports(&name)
+                    || matches!(name.as_str(), "calculate" | "replay" | "run_script" | "coloring_range")
+                {
                     self.queue(Queued::ConsoleCommand { name, params });
                 } else {
                     let result = self.exec(&name, params, false);
@@ -639,6 +661,69 @@ impl<'a> App<'a> {
             ConsoleCmd::Script(text) => self.queue(Queued::ConsoleScript(text)),
         }
         false
+    }
+
+    /// `remove_filter` / `clear_filters`: edit the pipeline now and rebuild the snapshot with a background reload, so
+    /// the window does not wait for the files. The history records the edit without rebuild, then the reload.
+    fn edit_filters(&mut self, name: &str, mut params: Value) {
+        let rebuild = match params.get("rebuild") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => false,
+        };
+        if params.get("rebuild").is_none_or(Value::is_boolean) {
+            params["rebuild"] = json!(false);
+        }
+        let result = self.exec(name, params, false);
+        let removed = result.as_ref().is_ok_and(|v| v["removed"].as_array().is_some_and(|r| !r.is_empty()));
+        self.show_console_result(result);
+        if rebuild && removed && !self.session.files.is_empty() {
+            self.queue(Queued::File(FileRequest::Command { name: "reload".into(), params: json!({}), console: true }));
+        }
+    }
+
+    // ---- playback ----
+
+    /// Advance playback by the wall time since the last tick: install a prefetched snapshot or start a load.
+    fn tick_playback(&mut self, now: Instant) {
+        if self.working {
+            // Another file command is running; its result decides what is shown next.
+            self.player.hold(now);
+            return;
+        }
+        let tick = self.player.tick(&mut self.session, now);
+        if let Some(applied) = &tick.applied {
+            log::debug!("playback: {}", result_preview(applied));
+            self.dirty = true;
+            self.sync_files();
+            if let Some(g) = &self.gfx {
+                g.window.request_redraw();
+            }
+        }
+        if let Some(e) = tick.error {
+            self.ui.toast(format!("playback stopped: {e}"), true);
+            self.dirty = true;
+        }
+        if let Some(request) = tick.fetch {
+            self.start_prefetch(request);
+        }
+    }
+
+    fn start_prefetch(&mut self, request: FetchRequest) {
+        let proxy = self.proxy.clone();
+        let (group, epoch) = (request.group, request.epoch);
+        let spawned =
+            std::thread::Builder::new().name("igv-prefetch".into()).spawn(move || {
+                let fetched =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| request.run())).unwrap_or_else(|_| {
+                        Fetched { group, epoch, result: Err(CommandError::new("load_error", "file loader panicked")) }
+                    });
+                let _ = proxy.send_event(AppEvent::Prefetch(Box::new(fetched)));
+            });
+        if let Err(e) = spawned {
+            let result = Err(CommandError::new("load_error", format!("cannot start loader: {e}")));
+            self.player.arrived(Fetched { group, epoch, result }, &self.session);
+        }
     }
 
     fn run_console_script(&mut self, text: &str) -> bool {
@@ -780,6 +865,9 @@ impl<'a> App<'a> {
             let n = if name.is_empty() { "first array" } else { name.as_str() };
             let field = if o.coloring_by_cells { "cell" } else { "point" };
             v.status_lines.push(format!("scalars: {field} {n} ({comp}, {})", o.colormap));
+        }
+        if let Some(line) = crate::playback::status_line(&self.session) {
+            v.status_lines.push(line);
         }
         v.style = UiStyle::from_options(o);
         v.loading = self.ui.loading.clone();
@@ -1127,6 +1215,13 @@ impl ApplicationHandler<AppEvent> for App<'_> {
                     Err(e) => self.show_console_result(Err(e)),
                 }
             }
+            AppEvent::Prefetch(fetched) => {
+                self.player.arrived(*fetched, &self.session);
+                // A held clock can go on now.
+                if self.session.playback.playing && !self.working {
+                    self.tick_playback(Instant::now());
+                }
+            }
         }
         if !el.exiting() {
             self.pump_queue(el);
@@ -1197,6 +1292,17 @@ impl ApplicationHandler<AppEvent> for App<'_> {
         let mut wake: Option<Instant> = self.egui_wake;
         if !self.watched.is_empty() && !self.working {
             wake = Some(wake.map_or(self.next_poll, |w| w.min(self.next_poll)));
+        }
+        if self.session.playback.playing {
+            if now >= self.next_tick {
+                self.next_tick = now + Player::period(&self.session);
+                self.tick_playback(now);
+            }
+            if self.session.playback.playing {
+                wake = Some(wake.map_or(self.next_tick, |w| w.min(self.next_tick)));
+            }
+        } else {
+            self.player.tick(&mut self.session, now);
         }
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

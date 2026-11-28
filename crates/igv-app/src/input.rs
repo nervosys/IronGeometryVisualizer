@@ -90,6 +90,14 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
     if let Some(a) = camera_digit(key, c) {
         return Some(a);
     }
+    if key == Key::Space {
+        // F3D: Space plays or pauses, Ctrl + Shift + Space plays backward.
+        return match (mods.ctrl, mods.shift) {
+            (false, false) => cmd("toggle_animation", json!({})),
+            (true, true) => cmd("toggle_animation_backward", json!({})),
+            _ => None,
+        };
+    }
     if mods.ctrl && !mods.shift {
         return match key {
             Key::P => cmd("increase_opacity", json!({})),
@@ -110,7 +118,6 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::Colon => Some(Action::OpenMinimalConsole),
         Key::Semicolon if mods.shift => Some(Action::OpenMinimalConsole),
         Key::Enter => cmd("reset_camera", json!({})),
-        Key::Space => None, // reserved for animation playback
         Key::E => set(json!({"edges": !o.edges})),
         Key::G => set(json!({"grid": !o.grid})),
         Key::X => set(json!({"axes": !o.axes})),
@@ -313,6 +320,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Ctrl+K", "Notifications"),
     ("Shift+V", "Cycle verbosity"),
     ("Left / Right", "Previous / next file group (Ctrl keeps the camera)"),
+    ("Space", "Play / pause the snapshots over solver time (Ctrl+Shift+Space: backward)"),
     ("Up", "Reload"),
     ("Down", "Add the directories of the loaded files, reload"),
     ("F12", "Screenshot (PNG in the pictures folder)"),
@@ -373,6 +381,8 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Others", "Right", "Load the next file group"),
     ("Others", "Ctrl+Left", "Load the previous file group, keeping the camera"),
     ("Others", "Ctrl+Right", "Load the next file group, keeping the camera"),
+    ("Others", "Space", "Play the animation (snapshot groups) if any"),
+    ("Others", "Ctrl+Shift+Space", "Play the animation backward if any"),
     ("Others", "Up", "Reload the current file group"),
     ("Others", "Down", "Add the directories of the loaded files and reload"),
     ("Others", "F11", "Toggle full screen"),
@@ -486,7 +496,13 @@ mod tests {
         assert_eq!(act(Key::F12, n, &o), Some(Action::Screenshot));
         assert_eq!(act(Key::F11, n, &o), Some(Action::Fullscreen));
         assert_eq!(act(Key::F, n, &o).map(|a| matches!(a, Action::Fullscreen)), Some(false), "F is HDRI ambient now");
-        assert_eq!(act(Key::Space, n, &o), None);
+        assert_eq!(act(Key::Space, n, &o), Some(Action::Command { name: "toggle_animation", params: json!({}) }));
+        let both = Modifiers { ctrl: true, shift: true, ..Default::default() };
+        assert_eq!(
+            act(Key::Space, both, &o),
+            Some(Action::Command { name: "toggle_animation_backward", params: json!({}) })
+        );
+        assert_eq!(act(Key::Space, ctrl, &o), None);
         assert_eq!(act(Key::Escape, n, &o), Some(Action::ToggleConsole), "Esc shows the console, it no longer quits");
         assert_eq!(act(Key::Q, Modifiers::CTRL, &o), Some(Action::Quit));
         assert_eq!(act(Key::Colon, n, &o), Some(Action::OpenMinimalConsole));
