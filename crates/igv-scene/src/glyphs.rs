@@ -3,8 +3,12 @@
 //! per-vertex magnitude array, so the usual colouring, export and agent tools apply to it.
 //!
 //! Sizing: an arrow's length is `magnitude * scale`. With no explicit `scale`, the longest arrow is 5% of the source
-//! bounds diagonal (times `relative_scale`). When more than `max_count` arrows qualify, `max_count` of them are kept
-//! at an even, deterministic stride. Zero, non-finite and missing vectors get no arrow.
+//! bounds diagonal (times `relative_scale`), over every valid site, so a subset keeps the sizes of the full set.
+//! Zero, non-finite and missing vectors get no arrow.
+//!
+//! Subsets: `stride` keeps every Nth point (or cell) of the source by index. Then either `sample` draws a uniform
+//! random subset of the remaining sites, the same for the same seed (an inline SplitMix64), or, without it, when more
+//! than `max_count` arrows qualify, `max_count` of them are kept at an even, deterministic stride.
 //! Arrows are built in the source's own coordinates, so they share its `origin`.
 //!
 //! Each glyph ends with its base centre and then its tip, so the tip is the last vertex of the glyph.
@@ -51,18 +55,38 @@ pub struct GlyphOptions {
     pub scale: Option<f64>,
     /// Multiplier on the automatic scale (ignored when `scale` is given).
     pub relative_scale: f64,
-    /// At most this many arrows (at least 1).
+    /// At most this many arrows (at least 1), kept at an even stride. Ignored with `sample`.
     pub max_count: usize,
     pub shape: GlyphShape,
+    /// Keep every `stride`-th point or cell of the source, by index (1 keeps all; 0 counts as 1).
+    pub stride: usize,
+    /// A uniform random subset instead of the even `max_count` cap.
+    pub sample: Option<GlyphSample>,
+}
+
+/// A uniform random sample of `count` glyph sites (all of them when fewer qualify), deterministic per `seed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphSample {
+    pub count: usize,
+    pub seed: u64,
 }
 
 impl Default for GlyphOptions {
     fn default() -> Self {
-        GlyphOptions { scale: None, relative_scale: 1.0, max_count: 2000, shape: GlyphShape::Arrow }
+        GlyphOptions {
+            scale: None,
+            relative_scale: 1.0,
+            max_count: 2000,
+            shape: GlyphShape::Arrow,
+            stride: 1,
+            sample: None,
+        }
     }
 }
 
 struct Site {
+    /// Point or cell index in the source.
+    index: usize,
     pos: [f32; 3],
     v: [f32; 3],
 }
@@ -106,7 +130,7 @@ fn sites_for(
             }
             for (i, p) in positions.iter().enumerate() {
                 if let Some(v) = tuple3(a, i) {
-                    out.push(Site { pos: *p, v });
+                    out.push(Site { index: i, pos: *p, v });
                 }
             }
         }
@@ -116,7 +140,7 @@ fn sites_for(
             }
             for (i, ids) in cells.enumerate() {
                 if let (Some(c), Some(v)) = (centroid(positions, &ids), tuple3(a, i)) {
-                    out.push(Site { pos: c, v });
+                    out.push(Site { index: i, pos: c, v });
                 }
             }
         }
@@ -164,7 +188,8 @@ pub fn glyphs_normals(mesh: &MeshData, opts: &GlyphOptions) -> Result<MeshData, 
     if normals.is_empty() {
         return Err(format!("mesh '{}' has no normals and no triangles to compute them from", mesh.name));
     }
-    let sites = mesh.positions.iter().zip(&normals).map(|(p, n)| Site { pos: *p, v: *n }).collect();
+    let sites =
+        mesh.positions.iter().zip(&normals).enumerate().map(|(index, (p, n))| Site { index, pos: *p, v: *n }).collect();
     Ok(build(format!("{} normals", mesh.name), mesh.origin, mesh.bounds().diagonal(), sites, "Normals", None, opts))
 }
 
@@ -196,12 +221,11 @@ fn build(
     let scale =
         opts.scale.unwrap_or(DEFAULT_LENGTH_FRACTION * diag * opts.relative_scale / max_mag.max(f64::MIN_POSITIVE));
 
-    let keep = opts.max_count.max(1);
-    let n = valid.len();
-    let chosen: Vec<&Site> = if n > keep {
-        (0..keep).map(|k| valid[(k as u128 * n as u128 / keep as u128) as usize]).collect()
-    } else {
-        valid
+    let stride = opts.stride.max(1);
+    let valid: Vec<&Site> = valid.into_iter().filter(|s| s.index % stride == 0).collect();
+    let chosen = match opts.sample {
+        Some(GlyphSample { count, seed }) => random_subset(valid, count, seed),
+        None => even_subset(valid, opts.max_count.max(1)),
     };
 
     let mut m = MeshData { name, origin, ..Default::default() };
@@ -234,6 +258,34 @@ fn build(
         });
     }
     m
+}
+
+/// `keep` items at an even stride (all of them when there are no more than `keep`).
+fn even_subset<T: Copy>(items: Vec<T>, keep: usize) -> Vec<T> {
+    let n = items.len();
+    if n <= keep {
+        return items;
+    }
+    (0..keep).map(|k| items[(k as u128 * n as u128 / keep as u128) as usize]).collect()
+}
+
+/// A uniform random subset of `count` items (all of them when there are no more), in their original order. A partial
+/// Fisher-Yates shuffle driven by SplitMix64, so the same seed gives the same subset.
+fn random_subset<T: Copy>(items: Vec<T>, count: usize, seed: u64) -> Vec<T> {
+    let n = items.len();
+    if count >= n {
+        return items;
+    }
+    let mut rng = crate::streamlines::SplitMix64(seed);
+    let mut order: Vec<usize> = (0..n).collect();
+    for i in 0..count {
+        // multiply-shift maps 64 random bits to [0, n - i) with negligible bias
+        let j = i + ((u128::from(rng.next_u64()) * (n - i) as u128) >> 64) as usize;
+        order.swap(i, j);
+    }
+    let mut picked = order[..count].to_vec();
+    picked.sort_unstable();
+    picked.into_iter().map(|i| items[i]).collect()
 }
 
 /// Append one glyph of the given length with its base at `base`, pointing along the unit vector `dir`.
@@ -344,6 +396,60 @@ mod tests {
         assert_eq!(xs, (0..10).map(|k| (k * 10) as f32).collect::<Vec<_>>());
         let all = glyphs_mesh(&m, "U", &GlyphOptions { max_count: 1000, ..Default::default() }).unwrap();
         assert_eq!(all.positions.len(), 100 * PER);
+    }
+
+    /// x of each glyph base (the vertex before each tip).
+    fn base_xs(g: &MeshData) -> Vec<f32> {
+        (0..g.positions.len() / PER).map(|k| g.positions[(k + 1) * PER - 2][0].round()).collect()
+    }
+
+    #[test]
+    fn stride_keeps_every_nth_point_by_index() {
+        let mut vs: Vec<[f32; 3]> = (0..20).map(|_| [1.0, 0.0, 0.0]).collect();
+        vs[6] = [0.0; 3]; // a zero vector at a kept index gets no arrow
+        let m = points(&vs);
+        let g = glyphs_mesh(&m, "U", &GlyphOptions { stride: 3, ..Default::default() }).unwrap();
+        assert_eq!(base_xs(&g), vec![0.0, 3.0, 9.0, 12.0, 15.0, 18.0]);
+        // stride, then the even max_count cap
+        let g = glyphs_mesh(&m, "U", &GlyphOptions { stride: 3, max_count: 3, ..Default::default() }).unwrap();
+        assert_eq!(base_xs(&g), vec![0.0, 9.0, 15.0]);
+        // stride 0 and 1 keep everything valid
+        let all = glyphs_mesh(&m, "U", &GlyphOptions { stride: 0, ..Default::default() }).unwrap();
+        assert_eq!(all.positions.len(), 19 * PER);
+        // the automatic size is over every valid site, so a subset keeps the full set's arrow length
+        let (b, t) = tip_of(&g, 0);
+        let (b1, t1) = tip_of(&all, 0);
+        assert!(((t - b).length() - (t1 - b1).length()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn random_sample_is_uniform_deterministic_and_ordered() {
+        let vs: Vec<[f32; 3]> = (0..1000).map(|_| [0.0, 1.0, 0.0]).collect();
+        let m = points(&vs);
+        let opts = |count, seed| GlyphOptions { sample: Some(GlyphSample { count, seed }), ..Default::default() };
+        let a = glyphs_mesh(&m, "U", &opts(100, 7)).unwrap();
+        assert_eq!(a.positions.len(), 100 * PER);
+        assert_eq!(a, glyphs_mesh(&m, "U", &opts(100, 7)).unwrap(), "same seed, same subset");
+        let xs = base_xs(&a);
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "distinct and in source order");
+        let b = base_xs(&glyphs_mesh(&m, "U", &opts(100, 8)).unwrap());
+        assert_ne!(xs, b, "another seed, another subset");
+        // roughly uniform: each tenth of the points holds about a tenth of the sample
+        let big = base_xs(&glyphs_mesh(&m, "U", &opts(500, 1)).unwrap());
+        for decile in 0..10 {
+            let lo = decile as f32 * 100.0;
+            let n = big.iter().filter(|&&x| x >= lo && x < lo + 100.0).count();
+            assert!((25..=75).contains(&n), "decile {decile}: {n} of 500");
+        }
+        // max_count is ignored with a sample; a count above the qualifying sites keeps them all
+        let o = GlyphOptions { max_count: 10, ..opts(50, 0) };
+        assert_eq!(glyphs_mesh(&m, "U", &o).unwrap().positions.len(), 50 * PER);
+        assert_eq!(glyphs_mesh(&m, "U", &opts(5000, 0)).unwrap().positions.len(), 1000 * PER);
+        // stride and sample combine: the sample is drawn from every 10th point
+        let o = GlyphOptions { stride: 10, ..opts(20, 3) };
+        let xs = base_xs(&glyphs_mesh(&m, "U", &o).unwrap());
+        assert_eq!(xs.len(), 20);
+        assert!(xs.iter().all(|x| x % 10.0 == 0.0));
     }
 
     /// (base, tip) of the glyph with the given index.

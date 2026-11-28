@@ -7,7 +7,9 @@
 //! Planes are in the source's own coordinates (instance transforms are not applied).
 
 use crate::{CommandError, CommandSpec, Session, num, obj, str_param, vec3_param};
-use igv_scene::{GlyphOptions, GlyphShape, Levels, MeshData, Plane, Seeds, StopReason, StreamDirection, StreamOptions};
+use igv_scene::{
+    GlyphOptions, GlyphSample, GlyphShape, Levels, MeshData, Plane, Seeds, StopReason, StreamDirection, StreamOptions,
+};
 use serde_json::{Value, json};
 
 /// The JSON Schema of the `seeds` parameter of `streamlines`, `field_lines` and `pathlines`.
@@ -63,7 +65,7 @@ fn command_specs() -> Vec<CommandSpec> {
     let plane_source = |extra: Value| {
         let mut props = json!({
             "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
-            "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes (surface slice or clip) instead of a volume."},
+            "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Index into the scene's meshes, or a mesh name (the last mesh of that name, such as a named slice), instead of a volume: a surface slice or clip."},
             "origin": vec3.clone(),
             "normal": vec3.clone(),
             "name": {"type": "string", "description": "Name of the new mesh."},
@@ -108,7 +110,7 @@ fn command_specs() -> Vec<CommandSpec> {
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
-                    "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes (iso-lines) instead of a volume."},
+                    "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Index into the scene's meshes, or a mesh name (the last mesh of that name, such as a named slice), instead of a volume: iso-lines."},
                     "field": {"type": "string", "description": "Name of a point array."},
                     "values": {"type": "array", "items": {"type": "number"}, "minItems": 1, "maxItems": 1000, "description": "Explicit levels. Give this or count."},
                     "count": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Number of evenly spaced levels inside the field's range. Give this or values."},
@@ -119,16 +121,19 @@ fn command_specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "glyphs",
-            summary: "Add arrow glyphs for a vector array of a volume or mesh as a new mesh. Arrows sit at the points (point arrays) or cell centres (cell arrays), point along the vector and are as long as magnitude * scale; by default the longest is 5% of the bounds diagonal. More than max_count arrows are subsampled at an even stride. The glyph vertices carry '<field> magnitude' and the vector, so they can be coloured. normals: true uses the mesh normals as the vector (F3D --normal-glyphs).",
+            summary: "Add arrow glyphs for a vector array of a volume or mesh as a new mesh. Arrows sit at the points (point arrays) or cell centres (cell arrays), point along the vector and are as long as magnitude * scale; by default the longest (over every site, so subsets keep the same sizes) is 5% of the bounds diagonal. Any mesh works, including a slice: mesh takes an index or a name, e.g. {mesh: \"mid\"} after slice {name: \"mid\"}. Subsets: stride N keeps every Nth point (or cell) by index; then count draws a uniform random sample of that many sites (the same seed gives the same sample), or, without count, more than max_count arrows are subsampled at an even stride. The glyph vertices carry '<field> magnitude' and the vector, so they can be coloured. normals: true uses the mesh normals as the vector (F3D --normal-glyphs).",
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
-                    "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes instead of a volume."},
+                    "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Index into the scene's meshes, or a mesh name (the last mesh of that name, such as a named slice), instead of a volume."},
                     "field": {"type": "string", "description": "Name of a 2- or 3-component array. Not needed with normals."},
                     "normals": {"type": "boolean", "default": false, "description": "Use the mesh vertex normals as the vector field."},
                     "scale": {"type": "number", "exclusiveMinimum": 0, "description": "Arrow length per unit of magnitude, in source units. Default: the longest arrow is 5% of the bounds diagonal."},
                     "relative_scale": {"type": "number", "exclusiveMinimum": 0, "default": 1, "description": "Multiplier on the default scale (ignored when scale is given)."},
-                    "max_count": {"type": "integer", "minimum": 1, "default": 2000},
+                    "max_count": {"type": "integer", "minimum": 1, "default": 2000, "description": "Cap, kept at an even stride. Not with count."},
+                    "stride": {"type": "integer", "minimum": 1, "default": 1, "description": "Keep every Nth point (or cell) of the source, by index."},
+                    "count": {"type": "integer", "minimum": 1, "description": "A uniform random sample of this many sites (after stride) instead of the max_count cap."},
+                    "seed": {"type": "integer", "minimum": 0, "default": 0, "description": "Random seed of the count sample."},
                     "mode": {"type": "string", "enum": ["arrow", "cone"], "default": "arrow"},
                     "name": {"type": "string"},
                 }),
@@ -169,7 +174,7 @@ fn command_specs() -> Vec<CommandSpec> {
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
-                    "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes instead of a volume."},
+                    "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Index into the scene's meshes, or a mesh name (the last mesh of that name, such as a named slice), instead of a volume."},
                     "point": vec3.clone(),
                 }),
                 &["point"],
@@ -181,7 +186,7 @@ fn command_specs() -> Vec<CommandSpec> {
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
-                    "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes instead of a volume."},
+                    "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Index into the scene's meshes, or a mesh name (the last mesh of that name, such as a named slice), instead of a volume."},
                     "a": vec3.clone(),
                     "b": vec3.clone(),
                     "samples": {"type": "integer", "minimum": 2, "maximum": 100000, "default": 50},
@@ -196,7 +201,7 @@ fn command_specs() -> Vec<CommandSpec> {
             summary: "Sample a point field at equal arc-length intervals along a connected line path. Returns the path length, closure, sample coordinates and values. Both endpoints are included. Vector fields are plotted by magnitude.",
             params: obj(
                 json!({
-                    "mesh": {"type": "integer", "minimum": 0, "default": 0, "description": "Index of the boundary or streamline mesh."},
+                    "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "default": 0, "description": "Index or name (the last mesh of that name) of the boundary or streamline mesh."},
                     "path": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based path index. Junctions split the mesh into separate paths."},
                     "samples": {"type": "integer", "minimum": 2, "maximum": 100000, "default": 50},
                     "field": {"type": "string", "description": "Name of a point array."},
@@ -210,7 +215,7 @@ fn command_specs() -> Vec<CommandSpec> {
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
-                    "mesh": {"type": "integer", "minimum": 0, "description": "Index into the scene's meshes instead of a volume."},
+                    "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Index into the scene's meshes, or a mesh name (the last mesh of that name, such as a named slice), instead of a volume."},
                     "expression": {"type": "string"},
                     "result_name": {"type": "string", "description": "Name of the new array."},
                     "location": {"type": "string", "enum": ["point", "cell"], "description": "Where to evaluate. Default: where the arrays in the expression live (point when there are none); required to mix point and cell arrays."},
@@ -249,8 +254,21 @@ pub(crate) fn index(p: &Value, k: &str) -> Result<Option<usize>, CommandError> {
 }
 
 impl Session {
+    /// The `mesh` param: an index, or a mesh name (the last mesh of that name, so a re-run filter's newest result).
+    pub(crate) fn mesh_param(&self, p: &Value) -> Result<Option<usize>, CommandError> {
+        match p.get("mesh") {
+            Some(Value::String(name)) => {
+                self.scene.meshes.iter().rposition(|m| m.name == *name).map(Some).ok_or_else(|| {
+                    let names: Vec<&str> = self.scene.meshes.iter().map(|m| m.name.as_str()).collect();
+                    CommandError::new("not_found", format!("no mesh named '{name}' (meshes: {})", names.join(", ")))
+                })
+            }
+            _ => index(p, "mesh"),
+        }
+    }
+
     fn cfd_source(&self, p: &Value) -> Result<Source, CommandError> {
-        match (index(p, "volume")?, index(p, "mesh")?) {
+        match (index(p, "volume")?, self.mesh_param(p)?) {
             (Some(_), Some(_)) => Err(CommandError::params("give volume or mesh, not both")),
             (Some(i), None) if i < self.scene.volumes.len() => Ok(Source::Volume(i)),
             (Some(i), None) => Err(CommandError::new(
@@ -299,7 +317,7 @@ impl Session {
         let (mesh, from) = if name == "glyphs" {
             let opts = glyph_options(p)?;
             let normals = p.get("normals").and_then(Value::as_bool).unwrap_or(false);
-            let src = if normals && index(p, "volume")?.is_none() && index(p, "mesh")?.is_none() {
+            let src = if normals && index(p, "volume")?.is_none() && p.get("mesh").is_none() {
                 if self.scene.meshes.is_empty() {
                     return Err(CommandError::new("not_found", "the scene has no meshes"));
                 }
@@ -518,7 +536,7 @@ impl Session {
         let field = str_param(p, "field")?;
         let samples = plot_sample_count(p)?;
         let path = index(p, "path")?.unwrap_or(0);
-        let mesh_index = index(p, "mesh")?.unwrap_or(0);
+        let mesh_index = self.mesh_param(p)?.unwrap_or(0);
         let mesh = self.scene.meshes.get(mesh_index).ok_or_else(|| {
             CommandError::new(
                 "not_found",
@@ -762,11 +780,29 @@ fn glyph_options(p: &Value) -> Result<GlyphOptions, CommandError> {
     if let Some(r) = positive("relative_scale")? {
         o.relative_scale = r;
     }
-    if let Some(n) = index(p, "max_count")? {
-        if n == 0 {
-            return Err(CommandError::params("max_count must be at least 1"));
+    let at_least_one = |k: &str| -> Result<Option<usize>, CommandError> {
+        match index(p, k)? {
+            Some(0) => Err(CommandError::params(format!("{k} must be at least 1"))),
+            n => Ok(n),
         }
+    };
+    if let Some(n) = at_least_one("max_count")? {
         o.max_count = n;
+    }
+    if let Some(n) = at_least_one("stride")? {
+        o.stride = n;
+    }
+    match (at_least_one("count")?, p.get("max_count")) {
+        (Some(_), Some(_)) => return Err(CommandError::params("give count (a random sample) or max_count, not both")),
+        (Some(count), None) => {
+            let seed = match p.get("seed") {
+                None => 0,
+                Some(v) => v.as_u64().ok_or_else(|| CommandError::params("seed must be a non-negative integer"))?,
+            };
+            o.sample = Some(GlyphSample { count, seed });
+        }
+        (None, _) if p.get("seed").is_some() => return Err(CommandError::params("seed needs count")),
+        (None, _) => {}
     }
     if let Some(m) = p.get("mode") {
         o.shape =
@@ -1112,6 +1148,50 @@ mod tests {
         let r = s.execute("glyphs", json!({"field": "U"})).unwrap();
         assert_eq!(r["empty"], true);
         assert_eq!(s.scene.meshes.len(), n);
+    }
+
+    #[test]
+    fn glyphs_on_a_named_slice_with_subsets() {
+        let mut s = session();
+        let mut v = cube();
+        v.scalars.push(ScalarArray {
+            name: "U".into(),
+            location: ScalarLocation::Point,
+            components: 3,
+            values: v.positions.iter().flat_map(|p| [1.0 - p[1], p[0], 0.0]).collect(),
+            units: None,
+        });
+        s.scene.add_volume(v);
+        s.execute("slice", json!({"origin": [0.5, 0.5, 0.5], "normal": [0, 0, 1], "name": "mid"})).unwrap();
+        let slice_points = s.scene.meshes[0].positions.len();
+        assert!(slice_points >= 4);
+        let per = igv_scene::GlyphShape::Arrow.vertex_count();
+        // by name; the slice carries the interpolated point field
+        let r = s.execute("glyphs", json!({"mesh": "mid", "field": "U"})).unwrap();
+        assert_eq!(r["source"], "mesh 0");
+        let all = r["vertices"].as_u64().unwrap() as usize / per;
+        assert!(all >= 3, "{all} arrows on the slice");
+        // the arrows lie in the slice plane
+        assert!(s.scene.meshes[1].positions.iter().all(|p| (p[2] - 0.5).abs() < 0.1));
+        let r = s.execute("glyphs", json!({"mesh": "mid", "field": "U", "stride": 2})).unwrap();
+        assert!((r["vertices"].as_u64().unwrap() as usize / per) < all);
+        let a = s.execute("glyphs", json!({"mesh": "mid", "field": "U", "count": 2, "seed": 5})).unwrap();
+        assert_eq!(a["vertices"].as_u64().unwrap() as usize, 2 * per);
+        let i = a["mesh"].as_u64().unwrap() as usize;
+        let b = s.execute("glyphs", json!({"mesh": "mid", "field": "U", "count": 2, "seed": 5})).unwrap();
+        let j = b["mesh"].as_u64().unwrap() as usize;
+        assert_eq!(s.scene.meshes[i].positions, s.scene.meshes[j].positions, "same seed, same sample");
+        // a name resolves to the last mesh of that name
+        s.execute("slice", json!({"origin": [0.5, 0.5, 0.25], "normal": [0, 0, 1], "name": "mid"})).unwrap();
+        let r = s.execute("glyphs", json!({"mesh": "mid", "field": "U"})).unwrap();
+        assert_eq!(r["source"], format!("mesh {}", s.scene.meshes.len() - 2));
+
+        let code = |s: &mut crate::Session, p: serde_json::Value| s.execute("glyphs", p).unwrap_err().code;
+        assert_eq!(code(&mut s, json!({"mesh": "nope", "field": "U"})), "not_found");
+        assert_eq!(code(&mut s, json!({"mesh": "mid", "field": "U", "count": 3, "max_count": 3})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": "mid", "field": "U", "seed": 3})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": "mid", "field": "U", "stride": 0})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"mesh": "mid", "field": "U", "count": 0})), "invalid_params");
     }
 
     #[test]
