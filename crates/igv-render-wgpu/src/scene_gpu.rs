@@ -52,21 +52,63 @@ pub struct FlowGpu {
     pub array: String,
     /// Smallest and largest finite value.
     pub range: (f32, f32),
+    /// Mean rate of change of the parameter along the lines, per unit of (mesh-local) arc length; see
+    /// [`flow_param_rate`].
+    pub rate: Option<f64>,
     pub _buf: wgpu::Buffer,
     pub bg: wgpu::BindGroup,
 }
 
 impl FlowGpu {
-    /// Dash spacing: `spacing` when given and positive, else a twentieth of the parameter range.
-    pub fn spacing(&self, spacing: Option<f32>) -> f32 {
-        match spacing {
-            Some(s) if s.is_finite() && s > 0.0 => s,
-            _ => {
-                let span = self.range.1 - self.range.0;
-                if span.is_finite() && span > 0.0 { span / 20.0 } else { 1.0 }
-            }
+    /// Dash spacing in parameter units for a scene of diagonal `diag`; see [`flow_spacing`].
+    pub fn spacing(&self, spacing: Option<f32>, diag: f64) -> f32 {
+        flow_spacing(spacing, self.rate, self.range, diag)
+    }
+}
+
+/// Default dash periods per scene diagonal: the dashes of every line mesh repeat every `diag / 30` of arc length.
+pub const FLOW_DASHES_PER_DIAGONAL: f64 = 30.0;
+
+/// Mean rate of change of a line mesh's flow parameter `values` per unit arc length: the total parameter change
+/// over the total length of the segments `lines` (pairs of vertex indices into `positions`), segments with a
+/// non-finite value or no length left out. `None` when nothing is left or the parameter does not change. For
+/// `arc length` it is 1; for `integration time` it is the length-weighted mean of 1 / speed.
+pub fn flow_param_rate(positions: &[[f32; 3]], lines: &[u32], values: &[f32]) -> Option<f64> {
+    let (mut dv, mut ds) = (0.0f64, 0.0f64);
+    for seg in lines.chunks_exact(2) {
+        let (a, b) = (seg[0] as usize, seg[1] as usize);
+        let (Some(pa), Some(pb), Some(va), Some(vb)) =
+            (positions.get(a), positions.get(b), values.get(a), values.get(b))
+        else {
+            continue;
+        };
+        let len = (0..3).map(|k| (f64::from(pb[k]) - f64::from(pa[k])).powi(2)).sum::<f64>().sqrt();
+        let d = (f64::from(*vb) - f64::from(*va)).abs();
+        if len > 0.0 && len.is_finite() && d.is_finite() {
+            dv += d;
+            ds += len;
         }
     }
+    let r = dv / ds;
+    (ds > 0.0 && r.is_finite() && r > 0.0).then_some(r)
+}
+
+/// Dash spacing in units of the flow parameter. An explicit positive `spacing` is used as it is. Otherwise the
+/// dashes are spaced evenly in space: `diag / FLOW_DASHES_PER_DIAGONAL` of arc length, converted to parameter units
+/// with the line mesh's mean `rate` (so lines that loop many times, whose parameter range is large, still get short
+/// dashes). Without a rate or a diagonal it falls back to a twentieth of the parameter `range`, then to 1.
+pub fn flow_spacing(spacing: Option<f32>, rate: Option<f64>, range: (f32, f32), diag: f64) -> f32 {
+    if let Some(s) = spacing.filter(|s| s.is_finite() && *s > 0.0) {
+        return s;
+    }
+    if let Some(r) = rate.filter(|r| r.is_finite() && *r > 0.0) {
+        let s = (r * diag / FLOW_DASHES_PER_DIAGONAL) as f32;
+        if diag.is_finite() && s.is_finite() && s > 0.0 {
+            return s;
+        }
+    }
+    let span = range.1 - range.0;
+    if span.is_finite() && span > 0.0 { span / 20.0 } else { 1.0 }
 }
 
 pub struct PointChunk {
@@ -593,7 +635,8 @@ pub fn ensure_flow(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData, prefer: &[&st
         usage: wgpu::BufferUsages::STORAGE,
     });
     let bg = flow_bind_group(ctx.device, &ctx.layouts.flow, &buf);
-    g.flow = Some(FlowGpu { array: arr.name.clone(), range, _buf: buf, bg });
+    let rate = flow_param_rate(&m.positions, &m.lines, &arr.values);
+    g.flow = Some(FlowGpu { array: arr.name.clone(), range, rate, _buf: buf, bg });
     true
 }
 
@@ -803,4 +846,49 @@ pub fn upload_point_scalars(
         start = end;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A circle of radius `r` traversed `turns` times at speed `speed`, as segments, with its integration time.
+    fn looping(r: f32, turns: usize, speed: f32) -> (Vec<[f32; 3]>, Vec<u32>, Vec<f32>) {
+        let n = 64 * turns;
+        let step = std::f32::consts::TAU / 64.0;
+        let pos: Vec<[f32; 3]> =
+            (0..=n).map(|i| [r * (i as f32 * step).cos(), r * (i as f32 * step).sin(), 0.0]).collect();
+        let chord = 2.0 * r * (step / 2.0).sin();
+        let time: Vec<f32> = (0..=n).map(|i| i as f32 * chord / speed).collect();
+        let lines = (0..n as u32).flat_map(|i| [i, i + 1]).collect();
+        (pos, lines, time)
+    }
+
+    #[test]
+    fn default_flow_spacing_follows_the_geometry() {
+        let diag = 3.0;
+        let (pos, lines, t1) = looping(1.0, 1, 2.0);
+        let (pos10, lines10, t10) = looping(1.0, 10, 2.0);
+        // integration time per unit length is 1 / speed, however often the line loops
+        let r1 = flow_param_rate(&pos, &lines, &t1).unwrap();
+        let r10 = flow_param_rate(&pos10, &lines10, &t10).unwrap();
+        assert!((r1 - 0.5).abs() < 1e-5 && (r10 - 0.5).abs() < 1e-5, "{r1} {r10}");
+        let range = |t: &[f32]| (t[0], *t.last().unwrap());
+        let s1 = flow_spacing(None, Some(r1), range(&t1), diag);
+        let s10 = flow_spacing(None, Some(r10), range(&t10), diag);
+        // a dash period is diag / 30 of arc length in both, where a twentieth of the range grew tenfold
+        assert!((s1 - 0.05).abs() < 1e-5 && (s10 - 0.05).abs() < 1e-5, "{s1} {s10}");
+        assert!(range(&t10).1 / 20.0 > 10.0 * s10);
+        // an explicit spacing is kept as it is; without a rate or diagonal it falls back to the range, then to 1
+        assert_eq!(flow_spacing(Some(0.4), Some(r10), range(&t10), diag), 0.4);
+        assert_eq!(flow_spacing(Some(-1.0), None, (0.0, 2.0), diag), 0.1);
+        assert_eq!(flow_spacing(None, Some(0.5), (0.0, 2.0), f64::NAN), 0.1);
+        assert_eq!(flow_spacing(None, None, (1.0, 1.0), diag), 1.0);
+        // arc length has rate 1; constant or broken parameters have none
+        let arc: Vec<f32> = (0..pos.len()).map(|i| i as f32 * 2.0 * (std::f32::consts::TAU / 128.0).sin()).collect();
+        assert!((flow_param_rate(&pos, &lines, &arc).unwrap() - 1.0).abs() < 1e-5);
+        assert_eq!(flow_param_rate(&pos, &lines, &vec![3.0; pos.len()]), None);
+        assert_eq!(flow_param_rate(&pos, &[0, 9999], &t1), None);
+        assert_eq!(flow_param_rate(&pos, &[], &t1), None);
+    }
 }

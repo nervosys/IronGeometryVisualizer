@@ -312,7 +312,7 @@ struct Cli {
     /// Flow dash periods per second (igv; default 0.5).
     #[arg(long = "flow-speed", allow_negative_numbers = true)]
     flow_speed: Option<f32>,
-    /// Distance between flow dashes, in flow-parameter units (igv; default a twentieth of each mesh's range).
+    /// Distance between flow dashes, in flow-parameter units (igv; default 1/30 of the scene diagonal in arc length).
     #[arg(long = "flow-spacing")]
     flow_spacing: Option<f32>,
     /// Lit fraction of each flow dash period, in (0, 1] (igv; default 0.35).

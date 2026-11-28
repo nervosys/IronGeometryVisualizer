@@ -404,9 +404,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         uniform random sample, partial Fisher-Yates on the shared SplitMix64) or the old even `max_count` cap; the
         automatic arrow size is over every site, so subsets keep the full set's sizes. Animated flow: render options
         `flow_animation`, `flow_array` (a name or a preference list; default `integration time`, `particle time`,
-        `arc length`, resolved per line mesh), `flow_speed`, `flow_spacing` (default a twentieth of each mesh's
-        parameter range), `flow_dash`, `flow_time`; the parameter goes to a bind group of the lines pipeline and the
-        line shader draws dashes moving towards increasing values (head bright, tail dim), phase
+        `arc length`, resolved per line mesh), `flow_speed`, `flow_spacing` (default 1/30 of the scene diagonal in
+        arc length, converted to each mesh's parameter units with its mean d(param)/d(arc length), so lines that loop
+        many times still get short dashes; a twentieth of the parameter range when that rate is unknown),
+        `flow_dash`, `flow_time`; the parameter goes to a bind group of the lines pipeline and the line shader draws
+        dashes moving towards increasing values (head bright, tail dim), phase
         `fract(flow_time * flow_speed)` from the frame uniform; the window advances `flow_time` and redraws
         continuously only while it is on; headless renders use `--flow-time` (golden: two phases differ, a period
         repeats, off matches plain lines). LIC: the `lic` command (pipeline and background job) rasterises a planar
@@ -416,8 +418,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         multiplies scalar colouring by the texture (wgpu only). Tests: rotation field streaks (autocorrelation along
         the flow > 0.6, across < 0.25), uniform field, determinism, pipeline re-run. Not done: dashes on tube
         meshes (lines only), particles (dashes only), LIC on curved surfaces (planar meshes only; non-planar is an
-        error), LIC or flow in the RTX backend, LIC animation (phase-shifted kernels), and a flow default spacing
-        that ignores outliers (lines that loop many times give a large range: set `flow_spacing`).
+        error), LIC or flow in the RTX backend and LIC animation (phase-shifted kernels).
   - [x] Render goldens (wgpu, `crates/igv-regress`, 320 x 200, RASTER thresholds, top-down camera with the slab's
         boundary surface hidden). Fixtures are procedural (`models.rs`), not the cavity case: ASCII legacy VTK
         unstructured grids of 20 x 20 x 2 hexahedra over [-1, 1]^2 x [0, 0.3]; a `.series` of three snapshots

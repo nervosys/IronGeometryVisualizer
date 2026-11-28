@@ -363,8 +363,9 @@ pub struct RenderOptions {
     pub flow_array: Option<String>,
     /// Dash periods per second of `flow_time`.
     pub flow_speed: f32,
-    /// Distance between dash starts, in units of the flow parameter. `None`: a twentieth of each mesh's parameter
-    /// range.
+    /// Distance between dash starts, in units of the flow parameter. `None`: one thirtieth of the scene diagonal in
+    /// arc length, converted to each mesh's parameter units with its mean rate of change along the lines (a
+    /// twentieth of the parameter range when that is unknown).
     pub flow_spacing: Option<f32>,
     /// Lit fraction of each dash period, in (0, 1].
     pub flow_dash: f32,

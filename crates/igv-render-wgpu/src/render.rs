@@ -1307,8 +1307,11 @@ impl WgpuRenderer {
                     if g.lines.is_some() && ensure_pos_buffer(&ctx, g, mesh) {
                         ensure_mesh_bg(&ctx, g);
                         let flow = flow_prefs.as_ref().is_some_and(|names| ensure_flow(&ctx, g, mesh, names));
-                        let spacing =
-                            if flow { g.flow.as_ref().map_or(1.0, |f| f.spacing(options.flow_spacing)) } else { 0.0 };
+                        let spacing = if flow {
+                            g.flow.as_ref().map_or(1.0, |f| f.spacing(options.flow_spacing, diag))
+                        } else {
+                            0.0
+                        };
                         let flags =
                             if point_scalars { INST_FLAG_SCALAR } else { 0 } | if flow { INST_FLAG_FLOW } else { 0 };
                         aux.push(Aux {
