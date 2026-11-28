@@ -381,7 +381,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         error otherwise). Output is one line or tube mesh with the arrays interpolated in space and time,
         `<field> magnitude`, `particle time`, `release time` and `particle`. Not done: moving or changing meshes,
         cell-data vectors (point arrays only; `field_lines` averages cells, pathlines do not yet), a timeline
-        surface for 2D seed sets, and a render golden (below).
+        surface for 2D seed sets. Render golden: `cfd_pathlines` (see Render goldens).
   - [x] Field lines: `igv_scene::field_lines` and the `field_lines` command, a thin layer over the streamlines
         integrator (RK4, arc-length step). Both directions by default; closed-loop detection (a line that returns
         within a tolerance of its seed after a minimum arc length ends on the seed with stop reason `closed`, and the
@@ -389,7 +389,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         a cell-data vector averaged to the points once per source cell, reported in `note`; `{type: magnitude, count,
         seed}` seeds (also accepted by `streamlines`) with probability proportional to |F| times the cell volume,
         deterministic per seed through an inline SplitMix64. Lines carry `<field> magnitude`, `arc length`,
-        `integration time` and `streamline`. A per-snapshot field-line golden is still open (see Render goldens).
+        `integration time` and `streamline`. Render golden: `cfd_field_lines` (see Render goldens).
   - [x] Derived vector-calculus fields in the calculator: `grad(s)`, `div`, `curl` (vorticity), `Q` criterion,
         `lambda2` (closed-form symmetric 3x3 eigenvalues, robust to repeated roots) and `helicity`, from the
         per-tetrahedron linear gradient (degenerate tetrahedra skipped) averaged to points once per source cell; `Q`,
@@ -416,7 +416,20 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         meshes (lines only), particles (dashes only), LIC on curved surfaces (planar meshes only; non-planar is an
         error), LIC or flow in the RTX backend, LIC animation (phase-shifted kernels), and a flow default spacing
         that ignores outliers (lines that loop many times give a large range: set `flow_spacing`).
-  - [ ] Render goldens: a pathline set and a field-line set, and playback frames of the cavity series.
+  - [x] Render goldens (wgpu, `crates/igv-regress`, 320 x 200, RASTER thresholds, top-down camera with the slab's
+        boundary surface hidden). Fixtures are procedural (`models.rs`), not the cavity case: ASCII legacy VTK
+        unstructured grids of 20 x 20 x 2 hexahedra over [-1, 1]^2 x [0, 0.3]; a `.series` of three snapshots
+        (t = 0, 1, 2) of a Lamb-Oseen vortex (circulation 2 (1 + t / 2), core 0.35) whose centre drifts with a uniform
+        (0.3, 0.05) flow, with `U` and a pressure-like `p`; and one static file of two parallel smoothed wires, `B`.
+        Cases: `cfd_pathlines` (line seeds, by `particle time`), `cfd_field_lines` (closed loops around each wire and
+        around both), `cfd_playback_t0` / `cfd_playback_t2` (a `calculate` of curl(U).z then a named slice, union
+        colouring range with `scan`, `seek_time`; the frames differ, the scalar bar is the same pixel for pixel and
+        the setup checks the range does not change on seeking), `cfd_glyphs_slice` (`count` + `seed` on the named
+        slice), `cfd_flow_dashes` (streamlines with `flow_animation` at a fixed `flow_time`, `flow_spacing` set) and
+        `cfd_lic` (LIC on the slice, modulated by |U|). `IGV_REGRESS_ONLY` runs or blesses a subset by name prefix;
+        the suite now clears the filter pipeline and the union range between cases. No RTX CFD cases: flow dashes
+        and LIC are wgpu only. Not done: goldens of a real cavity series (needs the OpenFOAM import below),
+        streaklines, timelines and tubes.
 - [ ] Native OpenFOAM case import (polyMesh and time directories) in the converter and render goldens for a cavity.
 - [ ] Rendering precedence: ray tracing over volume over point sprites.
 - [ ] Physicality field status: hatch or dim fields that are not certified.

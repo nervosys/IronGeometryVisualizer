@@ -2,10 +2,11 @@
 //!
 //! * [`metric`]: dependency-free perceptual metric (per-pixel CIE76 delta-E in Lab) with mean and 99th percentile.
 //! * [`golden`]: golden-image comparison, `IGV_BLESS=1` blessing, `actual`/`diff` output on failure.
-//! * [`models`]: procedural test models (STL, OBJ+MTL, PLY, HDR) written to a temp directory, plus in-memory scenes.
+//! * [`models`]: procedural test models (STL, OBJ+MTL, PLY, HDR, legacy VTK CFD grids and a `.series`) written to a temp directory, plus in-memory scenes.
 //!
 //! Environment variables: `IGV_BLESS=1` (re)writes goldens, `IGV_REGRESS_OUT` (default `<tmp>/regress-out`), `IGV_TMP` (scratch root, default
-//! `<temp dir>/igv-tmp`), `IGV_GOLDEN_SET` (force a golden sub-directory), `IGV_REGRESS_SOFT_ADVISORY=1`
+//! `<temp dir>/igv-tmp`), `IGV_GOLDEN_SET` (force a golden sub-directory), `IGV_REGRESS_ONLY`
+//! (comma-separated case-name prefixes to run), `IGV_REGRESS_SOFT_ADVISORY=1`
 //! (mismatches on a software adapter without its own goldens are warnings), `F3D_EXE` (vs-F3D report).
 
 pub mod golden;

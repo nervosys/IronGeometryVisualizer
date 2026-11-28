@@ -12,6 +12,10 @@ pub struct Models {
     pub floor_obj: PathBuf,
     pub cloud_ply: PathBuf,
     pub sky_hdr: PathBuf,
+    /// `.series` manifest of an unsteady vortex (legacy VTK snapshots; see [`write_cfd_series`]).
+    pub cfd_series: PathBuf,
+    /// Static two-wire magnetic field `B` on the same grid (see [`write_cfd_field`]).
+    pub cfd_field: PathBuf,
 }
 
 /// Write all procedural files into `<temp>/igv-regress-models`.
@@ -24,6 +28,8 @@ pub fn generate() -> Result<Models, String> {
         floor_obj: dir.join("floor.obj"),
         cloud_ply: dir.join("cloud.ply"),
         sky_hdr: dir.join("sky.hdr"),
+        cfd_series: dir.join("cfd").join("vortex.series"),
+        cfd_field: dir.join("cfd").join("wires.vtk"),
         dir,
     };
     write_sphere_stl(&m.sphere_stl)?;
@@ -35,6 +41,8 @@ pub fn generate() -> Result<Models, String> {
     .map_err(|e| e.to_string())?;
     write_cloud_ply(&m.cloud_ply)?;
     write_sky_hdr(&m.sky_hdr, false)?;
+    write_cfd_series(&m.cfd_series)?;
+    write_cfd_field(&m.cfd_field)?;
     Ok(m)
 }
 
@@ -162,6 +170,142 @@ pub fn write_sky_hdr(path: &Path, flat: bool) -> Result<(), String> {
         }
     }
     image::DynamicImage::ImageRgb32F(img).save_with_format(path, image::ImageFormat::Hdr).map_err(e)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// CFD fixtures: legacy VTK unstructured grids of hexahedra over the slab [-1, 1]^2 x [0, CFD_DEPTH].
+
+/// Grid points along x, y and z.
+pub const CFD_GRID: [usize; 3] = [21, 21, 3];
+/// Thickness of the slab in z.
+pub const CFD_DEPTH: f32 = 0.3;
+/// Solver times of the vortex snapshots.
+pub const CFD_TIMES: [f64; 3] = [0.0, 1.0, 2.0];
+
+/// A point array's values at a position.
+type PointFn = dyn Fn([f32; 3]) -> Vec<f32>;
+
+/// Point positions of the slab grid, x fastest.
+fn cfd_points() -> Vec<[f32; 3]> {
+    let [nx, ny, nz] = CFD_GRID;
+    let mut pts = Vec::with_capacity(nx * ny * nz);
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                pts.push([
+                    -1.0 + 2.0 * i as f32 / (nx - 1) as f32,
+                    -1.0 + 2.0 * j as f32 / (ny - 1) as f32,
+                    CFD_DEPTH * k as f32 / (nz - 1) as f32,
+                ]);
+            }
+        }
+    }
+    pts
+}
+
+/// ASCII legacy VTK `UNSTRUCTURED_GRID` of the slab's hexahedra (VTK type 12) with point arrays: `(name, components,
+/// values per point)`.
+fn write_cfd_grid(path: &Path, title: &str, arrays: &[(&str, usize, &PointFn)]) -> Result<(), String> {
+    use std::fmt::Write;
+    let [nx, ny, nz] = CFD_GRID;
+    let pts = cfd_points();
+    let mut s =
+        format!("# vtk DataFile Version 3.0\n{title}\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS {} float\n", pts.len());
+    for p in &pts {
+        let _ = writeln!(s, "{} {} {}", p[0], p[1], p[2]);
+    }
+    let id = |i: usize, j: usize, k: usize| i + nx * (j + ny * k);
+    let cells = (nx - 1) * (ny - 1) * (nz - 1);
+    let _ = writeln!(s, "CELLS {cells} {}", cells * 9);
+    for k in 0..nz - 1 {
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let _ = writeln!(
+                    s,
+                    "8 {} {} {} {} {} {} {} {}",
+                    id(i, j, k),
+                    id(i + 1, j, k),
+                    id(i + 1, j + 1, k),
+                    id(i, j + 1, k),
+                    id(i, j, k + 1),
+                    id(i + 1, j, k + 1),
+                    id(i + 1, j + 1, k + 1),
+                    id(i, j + 1, k + 1)
+                );
+            }
+        }
+    }
+    let _ = writeln!(s, "CELL_TYPES {cells}");
+    s += &"12\n".repeat(cells);
+    let _ = writeln!(s, "POINT_DATA {}", pts.len());
+    for (name, components, f) in arrays {
+        if *components == 3 {
+            let _ = writeln!(s, "VECTORS {name} float");
+        } else {
+            let _ = writeln!(s, "SCALARS {name} float {components}\nLOOKUP_TABLE default");
+        }
+        for p in &pts {
+            let v = f(*p);
+            let line: Vec<String> = v.iter().map(|x| format!("{x:.6}")).collect();
+            s += &line.join(" ");
+            s.push('\n');
+        }
+    }
+    std::fs::write(path, s).map_err(e)
+}
+
+/// Lamb-Oseen vortex at time `t`: circulation `2 (1 + 0.5 t)`, core radius 0.35, centre `(-0.3 + 0.3 t, 0)` moving
+/// with a uniform drift `(0.3, 0.05)`. Returns the velocity `U` (no z component) and a pressure-like `p`.
+pub fn cfd_vortex(p: [f32; 3], t: f32) -> ([f32; 3], f32) {
+    let (gamma, rc, drift) = (2.0 * (1.0 + 0.5 * t), 0.35f32, [0.3f32, 0.05]);
+    let (dx, dy) = (p[0] - (-0.3 + drift[0] * t), p[1] - drift[1] * t);
+    let r2 = dx * dx + dy * dy;
+    let core = (-r2 / (rc * rc)).exp();
+    // u_theta / r, finite at the centre (the limit is gamma / (2 pi rc^2)).
+    let w = if r2 < 1e-10 { gamma / (TAU * rc * rc) } else { gamma * (1.0 - core) / (TAU * r2) };
+    ([drift[0] - w * dy, drift[1] + w * dx, 0.0], -0.5 * gamma * core)
+}
+
+/// Snapshots `vortex_<k>.vtk` of [`cfd_vortex`] at [`CFD_TIMES`] and the ParaView `.series` manifest listing them.
+pub fn write_cfd_series(manifest: &Path) -> Result<(), String> {
+    let dir = manifest.parent().ok_or("manifest has no folder")?;
+    std::fs::create_dir_all(dir).map_err(e)?;
+    let mut files = Vec::new();
+    for (k, t) in CFD_TIMES.iter().enumerate() {
+        let name = format!("vortex_{k}.vtk");
+        let tf = *t as f32;
+        write_cfd_grid(
+            &dir.join(&name),
+            &format!("igv regress vortex t={t}"),
+            &[("U", 3, &move |p| cfd_vortex(p, tf).0.to_vec()), ("p", 1, &move |p| vec![cfd_vortex(p, tf).1])],
+        )?;
+        files.push(format!("{{\"name\": \"{name}\", \"time\": {t:?}}}"));
+    }
+    let json = format!("{{\"file-series-version\": \"1.0\", \"files\": [{}]}}\n", files.join(", "));
+    std::fs::write(manifest, json).map_err(e)
+}
+
+/// Two parallel wires along z at `(+-0.45, 0)` carrying the same current, with a smoothed core (radius 0.15): the field
+/// lines are closed loops around each wire inside a figure-eight separatrix through the origin and loops around both
+/// outside it.
+pub fn cfd_wires(p: [f32; 3]) -> [f32; 3] {
+    let mut b = [0.0f32; 3];
+    for cx in [-0.45f32, 0.45] {
+        let (dx, dy) = (p[0] - cx, p[1]);
+        let r2 = dx * dx + dy * dy;
+        let w = if r2 < 1e-10 { 1.0 / (0.15 * 0.15) } else { (1.0 - (-r2 / (0.15 * 0.15)).exp()) / r2 };
+        b[0] -= 0.2 * w * dy;
+        b[1] += 0.2 * w * dx;
+    }
+    b
+}
+
+/// The static field [`cfd_wires`] as the point vector `B` of one legacy VTK file.
+pub fn write_cfd_field(path: &Path) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(e)?;
+    }
+    write_cfd_grid(path, "igv regress two wires", &[("B", 3, &|p| cfd_wires(p).to_vec())])
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -182,6 +182,8 @@ fn wgpu_cases() -> Vec<Case> {
         }),
     );
 
+    cfd_cases(&mut add);
+
     // F3D test models, only when reference/ is present (it is gitignored, so CI skips them).
     for (name, file, th) in [
         ("f3d_checkerboard_colorful", "checkerboard_colorful.obj", RASTER),
@@ -203,6 +205,129 @@ fn wgpu_cases() -> Vec<Case> {
         );
     }
     v
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 4D / CFD cases on the procedural slab fixtures (models::write_cfd_series, models::write_cfd_field).
+
+/// Open a CFD fixture, hide what the file itself shows (the slab's boundary surface, which would cover the flow from
+/// above) and look straight down the z axis. Returns how many instances the file brought, to hide again after a
+/// snapshot step (the loaded instances come first, the pipeline's results after them).
+fn open_cfd(s: &mut Session, path: &std::path::Path) -> Result<usize, String> {
+    open(s, path, false)?;
+    let n = s.scene.instances.len();
+    hide_loaded(s, n)?;
+    ex(
+        s,
+        "set_camera",
+        json!({"eye": [0.0, 0.0, 4.6], "target": [0.0, 0.0, 0.15], "up": [0.0, 1.0, 0.0], "orthographic": false, "fov_y_deg": 30.0}),
+    )?;
+    Ok(n)
+}
+
+fn hide_loaded(s: &mut Session, n: usize) -> Result<(), String> {
+    ex(s, "set_visibility", json!({"instances": (0..n).collect::<Vec<_>>(), "visible": false}))
+}
+
+/// Mid-depth horizontal cut of the slab (between grid planes, so no triangle is degenerate).
+fn mid_slice(s: &mut Session) -> Result<(), String> {
+    ex(s, "slice", json!({"origin": [0.0, 0.0, 0.1], "normal": [0.0, 0.0, 1.0], "name": "mid"}))
+}
+
+/// Playback over the vortex series with a vorticity slice and a union colouring range scanned over every snapshot,
+/// then shown at `time`: the frames at different times share one colour scale.
+fn cfd_playback(s: &mut Session, m: &Models, time: f64) -> Result<(), String> {
+    let n = open_cfd(s, &m.cfd_series)?;
+    ex(s, "calculate", json!({"expression": "dot(curl(U), vec(0, 0, 1))", "result_name": "vorticity"}))?;
+    mid_slice(s)?;
+    ex(
+        s,
+        "set_options",
+        json!({"options": {"scalar_coloring": "vorticity", "colormap": "viridis", "scalar_bar": true, "override_roughness": 1.0}}),
+    )?;
+    ex(s, "coloring_range", json!({"mode": "union", "scan": true}))?;
+    let scanned = s.options.scalar_range;
+    ex(s, "seek_time", json!({"time": time}))?;
+    if scanned.is_none() || s.options.scalar_range != scanned {
+        return Err(format!("union range {scanned:?} changed to {:?} on seeking", s.options.scalar_range));
+    }
+    hide_loaded(s, n)
+}
+
+fn cfd_cases(add: &mut impl FnMut(&'static str, Threshold, Setup)) {
+    add(
+        "cfd_pathlines",
+        RASTER,
+        Box::new(|s, m| {
+            open_cfd(s, &m.cfd_series)?;
+            ex(
+                s,
+                "pathlines",
+                json!({"field": "U", "seeds": {"type": "line", "a": [-0.8, -0.8, 0.1], "b": [0.8, 0.8, 0.1], "count": 15}}),
+            )?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"scalar_coloring": "particle time", "colormap": "turbo", "line_width": 2.0}}),
+            )
+        }),
+    );
+    add(
+        "cfd_field_lines",
+        RASTER,
+        Box::new(|s, m| {
+            open_cfd(s, &m.cfd_field)?;
+            ex(
+                s,
+                "field_lines",
+                json!({"field": "B", "seeds": {"type": "line", "a": [-0.95, 0.0, 0.12], "b": [0.95, 0.0, 0.12], "count": 16}}),
+            )?;
+            ex(s, "set_options", json!({"options": {"scalar_coloring": "B", "colormap": "plasma", "line_width": 2.0}}))
+        }),
+    );
+    add("cfd_playback_t0", RASTER, Box::new(|s, m| cfd_playback(s, m, 0.0)));
+    add("cfd_playback_t2", RASTER, Box::new(|s, m| cfd_playback(s, m, 2.0)));
+    add(
+        "cfd_glyphs_slice",
+        RASTER,
+        Box::new(|s, m| {
+            open_cfd(s, &m.cfd_series)?;
+            mid_slice(s)?;
+            ex(s, "glyphs", json!({"mesh": "mid", "field": "U", "count": 120, "seed": 3, "relative_scale": 2.0}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"scalar_coloring": "p", "colormap": "coolwarm", "override_roughness": 1.0}}),
+            )
+        }),
+    );
+    add(
+        "cfd_flow_dashes",
+        RASTER,
+        Box::new(|s, m| {
+            open_cfd(s, &m.cfd_series)?;
+            ex(
+                s,
+                "streamlines",
+                json!({"field": "U", "max_length": 4.0, "seeds": {"type": "line", "a": [-0.95, -0.9, 0.1], "b": [-0.95, 0.9, 0.1], "count": 18}}),
+            )?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"scalar_coloring": "U", "colormap": "viridis", "line_width": 2.0, "flow_animation": true, "flow_spacing": 0.4, "flow_time": 0.6}}),
+            )
+        }),
+    );
+    add(
+        "cfd_lic",
+        RASTER,
+        Box::new(|s, m| {
+            open_cfd(s, &m.cfd_series)?;
+            mid_slice(s)?;
+            ex(s, "lic", json!({"mesh": "mid", "field": "U", "resolution": 256, "kernel_length": 20, "seed": 1}))?;
+            ex(s, "set_options", json!({"options": {"scalar_coloring": "U", "colormap": "viridis"}}))
+        }),
+    );
 }
 
 fn rtx_opts() -> Value {
@@ -237,7 +362,17 @@ fn rtx_cases() -> Vec<Case> {
 fn run_suite(set: &str, backend: &str, cases: Vec<Case>, session: &mut Session, models: &Models) {
     let mut failures = Vec::new();
     let (mut passed, mut skipped, mut blessed) = (0, 0, 0);
+    // `IGV_REGRESS_ONLY=cfd_,splats` runs (and blesses) only the cases whose names start with one of the prefixes.
+    let only: Vec<String> = std::env::var("IGV_REGRESS_ONLY")
+        .map(|v| v.split(',').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect())
+        .unwrap_or_default();
     for case in cases {
+        if !only.is_empty() && !only.iter().any(|p| case.name.starts_with(p.as_str())) {
+            continue;
+        }
+        // Session state a case may leave behind: the filter pipeline and a union colouring range.
+        let _ = session.execute("clear_filters", json!({"rebuild": false}));
+        let _ = session.execute("coloring_range", json!({"mode": "per_snapshot"}));
         session.options =
             RenderOptions { width: case.size.0, height: case.size.1, deterministic: true, ..Default::default() };
         session.scene = igv_scene::Scene::new("empty");
