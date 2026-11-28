@@ -1,7 +1,7 @@
 use super::*;
 
 /// `n`^3 hexahedra on the box `[lo, hi]^3` with a 3-component point array "U" = `f(x, y, z)` and a scalar "p" = x.
-fn grid(n: usize, lo: f32, hi: f32, f: impl Fn(f32, f32, f32) -> [f32; 3]) -> VolumeMesh {
+pub(crate) fn grid(n: usize, lo: f32, hi: f32, f: impl Fn(f32, f32, f32) -> [f32; 3]) -> VolumeMesh {
     let m = n + 1;
     let id = |i: usize, j: usize, k: usize| (i + m * (j + m * k)) as u32;
     let mut v = VolumeMesh { name: "box".into(), ..Default::default() };

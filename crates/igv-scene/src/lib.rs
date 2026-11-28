@@ -13,6 +13,7 @@ pub mod camera;
 pub mod coloring;
 pub mod glyphs;
 pub mod options;
+pub mod pathlines;
 pub mod probe;
 pub mod report;
 pub mod scene;
@@ -28,6 +29,7 @@ pub use options::{
     AntiAliasing, BackfaceType, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
     step_light_intensity,
 };
+pub use pathlines::{ParticleStop, PathOptions, Pathlines, TraceMode, pathlines};
 pub use probe::{
     FieldValue, LineSample, Probe, ProbeMethod, line_plot_mesh, line_plot_volume, probe_mesh, probe_volume,
 };

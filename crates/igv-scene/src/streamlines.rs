@@ -25,7 +25,7 @@ use std::collections::HashMap;
 
 const NONE: u32 = u32::MAX;
 const TOL: f64 = 1e-9;
-const MAX_SEEDS: usize = 100_000;
+pub(crate) const MAX_SEEDS: usize = 100_000;
 
 /// Which way to integrate from a seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,17 +239,26 @@ impl Seeds {
         }
         Ok(pts)
     }
+
+    /// The row generated seed `i` belongs to, for joining seeds into curves: a rectangle has `nv` rows of `nu`
+    /// seeds, every other kind one row.
+    pub(crate) fn row_of(&self, i: usize) -> usize {
+        match self {
+            Seeds::Rect { nu, .. } => i / (*nu).max(1),
+            _ => 0,
+        }
+    }
 }
 
 /// The values of the 3-component point array `field`.
-fn vector_field<'a>(vol: &'a VolumeMesh, field: &str) -> Result<&'a [f32], String> {
+pub(crate) fn vector_field<'a>(vol: &'a VolumeMesh, field: &str) -> Result<&'a [f32], String> {
     let a = vol
         .scalars
         .iter()
         .find(|a| a.name == field && a.location == ScalarLocation::Point)
         .ok_or_else(|| format!("volume has no point array named '{field}'"))?;
     if a.components != 3 {
-        return Err(format!("'{field}' has {} components; streamlines need a 3-component vector", a.components));
+        return Err(format!("'{field}' has {} components; tracing needs a 3-component vector", a.components));
     }
     if a.values.len() != vol.positions.len() * 3 {
         return Err(format!("point array '{field}' does not have one tuple per vertex"));
@@ -269,7 +278,7 @@ struct Sample {
 struct Tracer<'a> {
     vol: &'a VolumeMesh,
     vecs: &'a [f32],
-    adj: Vec<[u32; 4]>,
+    loc: Locator,
 }
 
 fn corners(vol: &VolumeMesh, c: usize) -> Option<[DVec3; 4]> {
@@ -310,50 +319,76 @@ fn adjacency(vol: &VolumeMesh) -> Vec<[u32; 4]> {
     adj
 }
 
-impl Tracer<'_> {
-    /// Locate `p`, walking from `hint` and falling back to the scan.
-    fn locate(&self, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
+/// Point location in a tetrahedral mesh. It depends only on the topology, so one locator serves every snapshot of
+/// a series on the same mesh.
+pub(crate) struct Locator {
+    adj: Vec<[u32; 4]>,
+}
+
+impl Locator {
+    pub(crate) fn new(vol: &VolumeMesh) -> Self {
+        Locator { adj: adjacency(vol) }
+    }
+
+    /// Locate `p` (local coordinates) in `vol`, walking from `hint` and falling back to the scan.
+    pub(crate) fn locate(&self, vol: &VolumeMesh, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
         if let Some(mut c) = hint {
             for _ in 0..256 {
-                let Some(v) = corners(self.vol, c) else { break };
+                let Some(v) = corners(vol, c) else { break };
                 let Some(w) = tet_bary(p, v) else { break };
                 let (mi, mw) =
                     w.iter().enumerate().fold((0, f64::INFINITY), |m, (i, &x)| if x < m.1 { (i, x) } else { m });
                 if mw >= -TOL {
                     return Some((c, w));
                 }
-                let n = self.adj[c][mi];
+                let Some(&n) = self.adj.get(c).map(|a| &a[mi]) else { break };
                 if n == NONE {
                     break;
                 }
                 c = n as usize;
             }
         }
-        locate(self.vol, p)
+        locate(vol, p)
+    }
+}
+
+/// The vector array `vecs` (3 components per vertex) interpolated with corner weights `w` in tetrahedron `tet`.
+pub(crate) fn interp_vec(vecs: &[f32], tet: &[u32; 4], w: &[f64; 4]) -> DVec3 {
+    let mut v = DVec3::ZERO;
+    for (k, &i) in tet.iter().enumerate() {
+        let s = &vecs[i as usize * 3..i as usize * 3 + 3];
+        v += DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2])) * w[k];
+    }
+    v
+}
+
+/// Size (cube root of the volume) of tetrahedron `cell` and the Frobenius norm of the gradient of the vector array
+/// `vecs` in it.
+pub(crate) fn cell_scales(vol: &VolumeMesh, vecs: &[f32], cell: usize) -> (f64, f64) {
+    let Some(v) = corners(vol, cell) else { return (0.0, 0.0) };
+    let m = DMat3::from_cols(v[0] - v[3], v[1] - v[3], v[2] - v[3]);
+    let det = m.determinant();
+    let size = (det.abs() / 6.0).cbrt();
+    let f = |k: usize| {
+        let s = &vecs[vol.tets[cell][k] as usize * 3..][..3];
+        DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2]))
+    };
+    let g = DMat3::from_cols(f(0) - f(3), f(1) - f(3), f(2) - f(3)) * m.inverse();
+    let l = (g.x_axis.length_squared() + g.y_axis.length_squared() + g.z_axis.length_squared()).sqrt();
+    (size, if l.is_finite() { l } else { 0.0 })
+}
+
+impl Tracer<'_> {
+    fn locate(&self, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
+        self.loc.locate(self.vol, p, hint)
     }
 
     fn field(&self, cell: usize, w: &[f64; 4]) -> DVec3 {
-        let mut v = DVec3::ZERO;
-        for (k, &i) in self.vol.tets[cell].iter().enumerate() {
-            let s = &self.vecs[i as usize * 3..i as usize * 3 + 3];
-            v += DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2])) * w[k];
-        }
-        v
+        interp_vec(self.vecs, &self.vol.tets[cell], w)
     }
 
-    /// Size (cube root of the volume) and field gradient norm (Frobenius) of a tetrahedron.
     fn cell_scales(&self, cell: usize) -> (f64, f64) {
-        let Some(v) = corners(self.vol, cell) else { return (0.0, 0.0) };
-        let m = DMat3::from_cols(v[0] - v[3], v[1] - v[3], v[2] - v[3]);
-        let det = m.determinant();
-        let size = (det.abs() / 6.0).cbrt();
-        let f = |k: usize| {
-            let s = &self.vecs[self.vol.tets[cell][k] as usize * 3..][..3];
-            DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2]))
-        };
-        let g = DMat3::from_cols(f(0) - f(3), f(1) - f(3), f(2) - f(3)) * m.inverse();
-        let l = (g.x_axis.length_squared() + g.y_axis.length_squared() + g.z_axis.length_squared()).sqrt();
-        (size, if l.is_finite() { l } else { 0.0 })
+        cell_scales(self.vol, self.vecs, cell)
     }
 
     /// Velocity (times `sign`) at `p`; `None` outside the volume.
@@ -486,7 +521,7 @@ pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptio
     let max_mag =
         vecs.chunks_exact(3).map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max);
     let min_speed = o.min_speed.unwrap_or(1e-6 * max_mag);
-    let tracer = Tracer { vol, vecs, adj: adjacency(vol) };
+    let tracer = Tracer { vol, vecs, loc: Locator::new(vol) };
     let origin = DVec3::from(vol.origin);
 
     let mut curves: Vec<Vec<Sample>> = Vec::new();
@@ -526,74 +561,194 @@ pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptio
 }
 
 fn build_mesh(vol: &VolumeMesh, field: &str, curves: &[Vec<Sample>], o: &StreamOptions) -> MeshData {
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    let point_arrays: Vec<&ScalarArray> = vol
-        .scalars
+    let arrays = point_arrays(vol);
+    let values: Vec<&[f32]> = arrays.iter().map(|a| a.values.as_slice()).collect();
+    let layout = ArrayLayout::new(arrays.iter().copied(), field);
+    let mut b = CurveBuilder::new(&layout, 2);
+    let mut row = vec![0.0; layout.width];
+    for (ci, curve) in curves.iter().enumerate() {
+        for s in curve {
+            row.fill(0.0);
+            layout.add_interpolated(&values, &vol.tets[s.cell], &s.w, 1.0, &mut row);
+            b.push(s.x, &row, &[s.t as f32, ci as f32]);
+        }
+        b.end_curve();
+    }
+    let tube = o.tube_radius.map(|r| (r, o.tube_sides));
+    b.finish(&layout, &["integration time", "streamline"], format!("{} streamlines", vol.name), vol.origin, tube)
+}
+
+/// The point arrays of `vol` with one tuple per vertex: the arrays traced curves carry.
+pub(crate) fn point_arrays(vol: &VolumeMesh) -> Vec<&ScalarArray> {
+    vol.scalars
         .iter()
         .filter(|a| {
             a.location == ScalarLocation::Point && a.values.len() == vol.positions.len() * a.components.max(1) as usize
         })
-        .collect();
-    let mut data: Vec<Vec<f32>> = vec![Vec::new(); point_arrays.len()];
-    let (mut mag, mut time, mut id) = (Vec::new(), Vec::new(), Vec::new());
-    let mut ranges = Vec::new();
-    let vec_idx = point_arrays.iter().position(|a| a.name == field);
-    for (ci, curve) in curves.iter().enumerate() {
-        let start = positions.len();
-        for s in curve {
-            positions.push(s.x.to_array().map(|v| v as f32));
-            let tet = &vol.tets[s.cell];
-            for (a, out) in point_arrays.iter().zip(data.iter_mut()) {
-                let k = a.components.max(1) as usize;
-                for c in 0..k {
-                    let v: f64 = tet.iter().zip(s.w).map(|(&i, w)| w * f64::from(a.values[i as usize * k + c])).sum();
-                    out.push(v as f32);
-                }
+        .collect()
+}
+
+/// The arrays a set of curves carries, laid out as one row of `width` values per vertex: the arrays in order, all
+/// components of each. It owns its names, so it outlives the volume it was read from.
+pub(crate) struct ArrayLayout {
+    pub(crate) names: Vec<String>,
+    pub(crate) components: Vec<u32>,
+    units: Vec<Option<String>>,
+    offsets: Vec<usize>,
+    pub(crate) width: usize,
+    /// Name, units and row offset of the traced vector field, for `<field> magnitude`.
+    field: (String, Option<String>, Option<usize>),
+}
+
+impl ArrayLayout {
+    pub(crate) fn new<'a>(arrays: impl IntoIterator<Item = &'a ScalarArray>, field: &str) -> Self {
+        let mut l = ArrayLayout {
+            names: Vec::new(),
+            components: Vec::new(),
+            units: Vec::new(),
+            offsets: Vec::new(),
+            width: 0,
+            field: (field.to_string(), None, None),
+        };
+        for a in arrays {
+            if a.name == field && a.components == 3 {
+                l.field = (field.to_string(), a.units.clone(), Some(l.width));
             }
-            let m = vec_idx.map_or(0.0, |i| {
-                let d = &data[i];
-                d[d.len() - 3..].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt() as f32
+            l.names.push(a.name.clone());
+            l.components.push(a.components.max(1));
+            l.units.push(a.units.clone());
+            l.offsets.push(l.width);
+            l.width += a.components.max(1) as usize;
+        }
+        l
+    }
+
+    /// Add `scale` times the arrays `values` (index-aligned with the layout), interpolated with corner weights `w`
+    /// in tetrahedron `tet`, to `row`.
+    pub(crate) fn add_interpolated(
+        &self,
+        values: &[&[f32]],
+        tet: &[u32; 4],
+        w: &[f64; 4],
+        scale: f64,
+        row: &mut [f64],
+    ) {
+        for ((v, &k), &off) in values.iter().zip(&self.components).zip(&self.offsets) {
+            let k = k as usize;
+            for c in 0..k {
+                let x: f64 = tet.iter().zip(w).map(|(&i, w)| w * f64::from(v[i as usize * k + c])).sum();
+                row[off + c] += scale * x;
+            }
+        }
+    }
+}
+
+/// Accumulates polylines whose vertices carry a row of interpolated arrays and some extra scalar channels, and
+/// turns them into one line (or tube) mesh.
+pub(crate) struct CurveBuilder {
+    positions: Vec<[f32; 3]>,
+    rows: Vec<f32>,
+    width: usize,
+    extra: Vec<Vec<f32>>,
+    ranges: Vec<std::ops::Range<usize>>,
+    start: usize,
+}
+
+impl CurveBuilder {
+    pub(crate) fn new(layout: &ArrayLayout, extra: usize) -> Self {
+        CurveBuilder {
+            positions: Vec::new(),
+            rows: Vec::new(),
+            width: layout.width,
+            extra: vec![Vec::new(); extra],
+            ranges: Vec::new(),
+            start: 0,
+        }
+    }
+
+    /// Append a vertex (local coordinates) to the current curve.
+    pub(crate) fn push(&mut self, x: DVec3, row: &[f64], extra: &[f32]) {
+        self.positions.push(x.to_array().map(|v| v as f32));
+        self.rows.extend(row[..self.width].iter().map(|v| *v as f32));
+        for (out, v) in self.extra.iter_mut().zip(extra) {
+            out.push(*v);
+        }
+    }
+
+    /// Close the current curve. A curve of fewer than two vertices is dropped.
+    pub(crate) fn end_curve(&mut self) {
+        let n = self.positions.len();
+        if n - self.start >= 2 {
+            self.ranges.push(self.start..n);
+        } else {
+            self.positions.truncate(self.start);
+            self.rows.truncate(self.start * self.width);
+            for e in &mut self.extra {
+                e.truncate(self.start);
+            }
+        }
+        self.start = self.positions.len();
+    }
+
+    /// Curves closed so far.
+    pub(crate) fn curves(&self) -> usize {
+        self.ranges.len()
+    }
+
+    /// The mesh: the arrays of `layout`, then `<field> magnitude`, then the extra channels named `extra`.
+    pub(crate) fn finish(
+        mut self,
+        layout: &ArrayLayout,
+        extra: &[&str],
+        name: String,
+        origin: [f64; 3],
+        tube: Option<(f64, usize)>,
+    ) -> MeshData {
+        self.end_curve();
+        let n = self.positions.len();
+        let w = self.width;
+        let mut scalars: Vec<ScalarArray> = Vec::new();
+        for (i, aname) in layout.names.iter().enumerate() {
+            let (off, k) = (layout.offsets[i], layout.components[i] as usize);
+            let values = (0..n).flat_map(|v| self.rows[v * w + off..][..k].iter().copied()).collect();
+            scalars.push(ScalarArray {
+                name: aname.clone(),
+                location: ScalarLocation::Point,
+                components: layout.components[i],
+                values,
+                units: layout.units[i].clone(),
             });
-            mag.push(m);
-            time.push(s.t as f32);
-            id.push(ci as f32);
         }
-        ranges.push(start..positions.len());
-    }
-    let mut scalars: Vec<ScalarArray> = point_arrays
-        .iter()
-        .zip(data)
-        .map(|(a, values)| ScalarArray {
-            name: a.name.clone(),
+        let (field, units, off) = &layout.field;
+        let magnitude = |v: usize| {
+            off.map_or(0.0, |o| self.rows[v * w + o..][..3].iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt())
+        };
+        scalars.push(ScalarArray {
+            name: format!("{field} magnitude"),
             location: ScalarLocation::Point,
-            components: a.components,
-            values,
-            units: a.units.clone(),
-        })
-        .collect();
-    let units = point_arrays.iter().find(|a| a.name == field).and_then(|a| a.units.clone());
-    for (name, values, units) in [
-        (format!("{field} magnitude"), mag, units),
-        ("integration time".to_string(), time, None),
-        ("streamline".to_string(), id, None),
-    ] {
-        scalars.push(ScalarArray { name, location: ScalarLocation::Point, components: 1, values, units });
-    }
-    let mut m = MeshData {
-        name: format!("{} streamlines", vol.name),
-        origin: vol.origin,
-        positions,
-        scalars,
-        ..Default::default()
-    };
-    for r in &ranges {
-        for i in r.start..r.end - 1 {
-            m.lines.extend_from_slice(&[i as u32, i as u32 + 1]);
+            components: 1,
+            values: (0..n).map(|v| magnitude(v) as f32).collect(),
+            units: units.clone(),
+        });
+        for (ename, values) in extra.iter().zip(self.extra) {
+            scalars.push(ScalarArray {
+                name: ename.to_string(),
+                location: ScalarLocation::Point,
+                components: 1,
+                values,
+                units: None,
+            });
         }
-    }
-    match o.tube_radius {
-        Some(r) => tubes(m, &ranges, r, o.tube_sides),
-        None => m,
+        let mut m = MeshData { name, origin, positions: self.positions, scalars, ..Default::default() };
+        for r in &self.ranges {
+            for i in r.start..r.end - 1 {
+                m.lines.extend_from_slice(&[i as u32, i as u32 + 1]);
+            }
+        }
+        match tube {
+            Some((r, sides)) => tubes(m, &self.ranges, r, sides),
+            None => m,
+        }
     }
 }
 
@@ -659,4 +814,4 @@ fn tubes(line: MeshData, ranges: &[std::ops::Range<usize>], radius: f64, sides: 
 
 #[cfg(test)]
 #[path = "streamlines_tests.rs"]
-mod tests;
+pub(crate) mod tests;
