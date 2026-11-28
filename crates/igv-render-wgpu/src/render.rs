@@ -902,7 +902,7 @@ impl WgpuRenderer {
             approx.push(format!("volume rendering: no volume carries the array '{name}'; no volume drawn"));
             return None;
         };
-        let (dims, bounds, array_range, ms) = (grid.dims, grid.bounds, grid.array_range, grid.resample_ms);
+        let (dims, bounds, array_range) = (grid.dims, grid.bounds, grid.array_range);
         if self.volumes.drawable().is_none() {
             approx.push("volume rendering: the resampled grid is empty; no volume drawn".into());
             return None;
@@ -922,7 +922,7 @@ impl WgpuRenderer {
             approx.push("opacity map empty or with an odd number of elements; the linear opacity ramp was used".into());
         }
         approx.push(format!(
-            "volume rendering: '{name}' resampled onto a {}x{}x{} grid (barycentric per tetrahedron, {ms:.0} ms),              emission-absorption ray marching at half the node spacing, unshaded",
+            "volume rendering: '{name}' resampled onto a {}x{}x{} grid (barycentric per tetrahedron), emission-absorption ray marching at half the node spacing, unshaded",
             dims[0], dims[1], dims[2]
         ));
         Some(VolumeFrame { bounds, color_range, opacity: igv_scene::opacity_table(&map, options.volume_inverse) })

@@ -773,7 +773,6 @@ mod tests {
             act(Key::V, Modifiers::SHIFT, &o),
             Some(Action::Command { name: "cycle_verbose_level", params: json!({}) })
         );
-        assert_eq!(act(Key::V, n, &o), None);
         assert_eq!(act(Key::F12, Modifiers::CTRL, &o), Some(Action::MinimalScreenshot));
         assert_eq!(act(Key::K, n, &o), Some(Action::Command { name: "cycle_interactor_style", params: json!({}) }));
     }

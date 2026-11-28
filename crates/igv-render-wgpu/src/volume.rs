@@ -41,7 +41,6 @@ pub(crate) struct GridGpu {
     pub data_range: (f32, f32),
     /// Range of the array itself over the volumes (the automatic colouring range).
     pub array_range: Option<(f32, f32)>,
-    pub resample_ms: f64,
 }
 
 pub(crate) struct VolumeRenderer {
@@ -212,15 +211,7 @@ impl VolumeRenderer {
                 );
                 tex.create_view(&wgpu::TextureViewDescriptor::default())
             });
-            self.grid = Some(GridGpu {
-                key,
-                view,
-                dims: grid.dims,
-                bounds: grid.bounds(),
-                data_range,
-                array_range,
-                resample_ms,
-            });
+            self.grid = Some(GridGpu { key, view, dims: grid.dims, bounds: grid.bounds(), data_range, array_range });
         }
         self.grid.as_ref()
     }

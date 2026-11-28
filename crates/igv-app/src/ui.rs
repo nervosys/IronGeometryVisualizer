@@ -182,6 +182,9 @@ pub fn notification_text(name: &str, params: &serde_json::Value, result: &serde_
         "cycle_verbose_level" => Some(format!("Verbose level changed to: {}", result["verbose"].as_str()?)),
         "cycle_point_sprites" => Some(format!("point sprites: {}", result["point_sprites"].as_str()?)),
         "cycle_interactor_style" => Some(format!("interaction style: {}", result["interaction_style"].as_str()?)),
+        "toggle_volume_rendering" => {
+            Some(format!("volume: {}", if result["volume"].as_bool()? { "ON" } else { "OFF" }))
+        }
         _ => None,
     }
 }
