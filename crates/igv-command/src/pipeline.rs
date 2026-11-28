@@ -1,9 +1,9 @@
 //! Derived outputs that follow time.
 //!
 //! * The filter pipeline: the CFD commands that derived scene content (`slice`, `clip`, `iso_surface`, `contour`,
-//!   `glyphs`, `streamlines`, `calculate`), with their params, in order. Every load that replaces the scene (a
-//!   snapshot step, a file group, `open`, `reload`) runs them again on the new scene. A filter that fails there (a
-//!   missing field, say) is skipped with a warning; the load still succeeds. `"persist": false` keeps a command out.
+//!   `glyphs`, `streamlines`, `field_lines`, `calculate`), with their params, in order. Every load that replaces the
+//!   scene (a snapshot step, a file group, `open`, `reload`) runs them again on the new scene. A filter that fails there
+//!   (a missing field, say) is skipped with a warning; the load still succeeds. `"persist": false` keeps a command out.
 //! * The colouring range across time: per snapshot (automatic, the default), fixed (`--coloring-range`), or the union
 //!   over the snapshots of the series for the active colouring array. The union grows as snapshots load (as F3D
 //!   expands the range while an animation plays), or is computed for every snapshot at once with `scan`.
@@ -14,8 +14,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 /// Commands that add or change scene content and so join the pipeline.
+/// `pathlines` stays out: it already spans the series, so it does not change with the current snapshot.
 pub const PIPELINE_COMMANDS: &[&str] =
-    &["slice", "clip", "iso_surface", "contour", "glyphs", "streamlines", "calculate"];
+    &["slice", "clip", "iso_surface", "contour", "glyphs", "streamlines", "field_lines", "calculate"];
 
 /// One pipeline step: a CFD command and its params (without `persist`).
 #[derive(Debug, Clone, PartialEq, Serialize)]

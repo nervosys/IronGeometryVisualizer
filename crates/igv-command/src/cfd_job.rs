@@ -1,13 +1,15 @@
 //! Background execution of CFD filters and queries.
 
-use crate::{CommandError, Filter, Session};
+use crate::{CommandError, FileGroups, Filter, Session};
 use igv_scene::{Loader, MeshData, VolumeMesh};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// Inputs to a CFD command. The worker shares the original geometry and fields.
+/// Inputs to a CFD command. The worker shares the original geometry and fields, and the file groups (`pathlines`
+/// loads the snapshots of the series through the loader).
 pub struct CfdJob {
     loader: Arc<dyn Loader>,
+    groups: FileGroups,
     meshes: Vec<Arc<MeshData>>,
     volumes: Vec<Arc<VolumeMesh>>,
     revision: u64,
@@ -42,6 +44,8 @@ impl CfdJob {
                 | "contour"
                 | "glyphs"
                 | "streamlines"
+                | "field_lines"
+                | "pathlines"
                 | "probe"
                 | "line_plot"
                 | "boundary_plot"
@@ -50,8 +54,9 @@ impl CfdJob {
     }
 
     pub fn run(self) -> Result<PreparedCfd, CommandError> {
-        let Self { loader, meshes, volumes, revision, name, params } = self;
+        let Self { loader, groups, meshes, volumes, revision, name, params } = self;
         let mut scratch = Session::new(loader);
+        scratch.groups = groups;
         let source_meshes = meshes.len();
         scratch.scene.meshes = meshes;
         scratch.scene.volumes = volumes;
@@ -69,6 +74,7 @@ impl Session {
         }
         Some(CfdJob {
             loader: Arc::clone(&self.loader),
+            groups: self.groups.clone(),
             meshes: self.scene.meshes.clone(),
             volumes: self.scene.volumes.clone(),
             revision: self.scene.revision,

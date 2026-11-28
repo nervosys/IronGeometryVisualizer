@@ -1,7 +1,7 @@
 use super::*;
 
 /// `n`^3 hexahedra on the box `[lo, hi]^3` with a 3-component point array "U" = `f(x, y, z)` and a scalar "p" = x.
-fn grid(n: usize, lo: f32, hi: f32, f: impl Fn(f32, f32, f32) -> [f32; 3]) -> VolumeMesh {
+pub(crate) fn grid(n: usize, lo: f32, hi: f32, f: impl Fn(f32, f32, f32) -> [f32; 3]) -> VolumeMesh {
     let m = n + 1;
     let id = |i: usize, j: usize, k: usize| (i + m * (j + m * k)) as u32;
     let mut v = VolumeMesh { name: "box".into(), ..Default::default() };
@@ -292,4 +292,128 @@ fn adjacency_is_symmetric() {
     }
     // the cube surface: 6 sides x 4 quads x 2 triangles
     assert_eq!(boundary, 48);
+}
+
+// -------------------------------------------------------------------------------------------------------------------
+// Field lines
+
+#[test]
+fn circular_field_lines_close() {
+    // B = (-y, x, 0): every field line is a circle about the z axis.
+    let v = grid(8, -1.0, 1.0, |x, y, _| [-y, x, 0.0]);
+    let seeds = Seeds::Points(vec![[0.5, 0.0, 0.0], [0.0, -0.7, 0.3], [0.25, 0.25, -0.5]]);
+    let r = field_lines(&v, "U", &seeds, &StreamOptions::field_lines()).unwrap();
+    assert!(!r.averaged_from_cells);
+    assert_eq!(r.lines.len(), 3);
+    assert_eq!(r.mesh.name, "box field lines");
+    let p = pts(&r.mesh);
+    let ids = &arr(&r.mesh, "streamline").values;
+    for (k, l) in r.lines.iter().enumerate() {
+        assert_eq!(l.forward, Some(StopReason::Closed), "line {k}");
+        assert_eq!(l.backward, None, "the forward part closed the loop, so the backward part is skipped");
+        let mine: Vec<DVec3> = p.iter().zip(ids).filter(|(_, i)| **i == k as f32).map(|(q, _)| *q).collect();
+        let r0 = (mine[0].x * mine[0].x + mine[0].y * mine[0].y).sqrt();
+        // one turn: the length is the circumference, and the polyline ends on its seed
+        assert!((l.length - std::f64::consts::TAU * r0).abs() < 0.02 * r0, "line {k}: length {}", l.length);
+        assert!((*mine.last().unwrap() - mine[0]).length() < 1e-6);
+        assert!(mine.iter().all(|q| ((q.x * q.x + q.y * q.y).sqrt() - r0).abs() < 1e-3));
+    }
+    // the arc length runs from 0 at the seed to the loop length
+    let s = &arr(&r.mesh, "arc length").values;
+    assert_eq!(s[0], 0.0);
+    let n0 = r.lines[0].points;
+    assert!((f64::from(s[n0 - 1]) - r.lines[0].length).abs() < 1e-4);
+    assert!(arr(&r.mesh, "U magnitude").values.iter().all(|m| *m > 0.0));
+
+    // without loop detection the same seed runs to the length cap
+    let o = StreamOptions { closed_loops: false, max_length: Some(10.0), ..StreamOptions::field_lines() };
+    let r = field_lines(&v, "U", &Seeds::Points(vec![[0.5, 0.0, 0.0]]), &o).unwrap();
+    assert_eq!(r.lines[0].forward, Some(StopReason::MaxLength));
+    assert_eq!(r.lines[0].backward, Some(StopReason::MaxLength));
+
+    // an open field line is not closed: both directions run to the boundary
+    let u = grid(4, 0.0, 1.0, |_, _, _| [1.0, 0.0, 0.0]);
+    let r = field_lines(&u, "U", &Seeds::Points(vec![[0.5, 0.5, 0.5]]), &StreamOptions::field_lines()).unwrap();
+    assert_eq!((r.lines[0].forward, r.lines[0].backward), (Some(StopReason::LeftVolume), Some(StopReason::LeftVolume)));
+    let s = &arr(&r.mesh, "arc length").values;
+    assert!((s[0] + 0.5).abs() < 1e-3 && (s.last().unwrap() - 0.5).abs() < 1e-3, "{s:?}");
+
+    // bad loop options are rejected
+    let bad = StreamOptions { closed_tolerance: Some(0.0), ..StreamOptions::field_lines() };
+    assert!(field_lines(&v, "U", &seeds, &bad).is_err());
+    let bad = StreamOptions { min_loop_length: Some(f64::NAN), ..StreamOptions::field_lines() };
+    assert!(field_lines(&v, "U", &seeds, &bad).is_err());
+}
+
+#[test]
+fn field_lines_average_cell_data_to_points() {
+    let mut v = grid(6, -1.0, 1.0, |_, _, _| [0.0; 3]);
+    v.scalars.retain(|a| a.name != "U");
+    // the circular field per tetrahedron, at its centroid
+    let b: Vec<f32> = v
+        .tets
+        .iter()
+        .flat_map(|t| {
+            let c = t.iter().fold([0.0f32; 3], |s, &i| {
+                let p = v.positions[i as usize];
+                [s[0] + p[0] / 4.0, s[1] + p[1] / 4.0, s[2] + p[2] / 4.0]
+            });
+            [-c[1], c[0], 0.0]
+        })
+        .collect();
+    v.scalars.push(ScalarArray {
+        name: "B".into(),
+        location: ScalarLocation::Cell,
+        components: 3,
+        values: b,
+        units: None,
+    });
+    let r = field_lines(&v, "B", &Seeds::Points(vec![[0.5, 0.0, 0.0]]), &StreamOptions::field_lines()).unwrap();
+    assert!(r.averaged_from_cells);
+    assert_eq!(r.lines[0].forward, Some(StopReason::Closed));
+    // the lines carry the averaged field as a point array
+    let bl = arr(&r.mesh, "B");
+    assert_eq!((bl.location, bl.components), (ScalarLocation::Point, 3));
+    assert_eq!(bl.values.len(), r.mesh.positions.len() * 3);
+    // streamlines still need point data; a wrong component count is an error
+    assert!(streamlines(&v, "B", &Seeds::Points(vec![[0.5, 0.0, 0.0]]), &StreamOptions::default()).is_err());
+    v.scalars.push(ScalarArray {
+        name: "s".into(),
+        location: ScalarLocation::Cell,
+        components: 1,
+        values: vec![0.0; v.tets.len()],
+        units: None,
+    });
+    assert!(field_lines(&v, "s", &Seeds::Points(vec![[0.5, 0.0, 0.0]]), &StreamOptions::field_lines()).is_err());
+    assert!(field_lines(&v, "nope", &Seeds::Points(vec![[0.5, 0.0, 0.0]]), &StreamOptions::field_lines()).is_err());
+}
+
+#[test]
+fn magnitude_seeds_are_deterministic_and_follow_the_field() {
+    // |F| = x on [0, 1]: three quarters of the field "mass" lies in x > 0.5.
+    let v = grid(4, 0.0, 1.0, |x, _, _| [x, 0.0, 0.0]);
+    let seeds = |seed| Seeds::Magnitude { count: 2000, seed }.generate(&v, "U").unwrap();
+    let a = seeds(7);
+    assert_eq!(a.len(), 2000);
+    assert_eq!(a, seeds(7), "the same seed gives the same points");
+    assert_ne!(a, seeds(8));
+    assert!(a.iter().all(|p| p.iter().all(|c| (0.0..=1.0).contains(c))), "inside the volume");
+    let strong = a.iter().filter(|p| p[0] > 0.5).count() as f64 / a.len() as f64;
+    assert!((strong - 0.75).abs() < 0.04, "fraction in the strong half: {strong}");
+    // uniform inside the cells: the low half is not empty either
+    assert!(a.iter().any(|p| p[0] < 0.25));
+
+    // cells where the field vanishes get no seeds
+    let v = grid(4, 0.0, 1.0, |x, _, _| [(x - 0.5).max(0.0), 0.0, 0.0]);
+    let s = Seeds::Magnitude { count: 500, seed: 1 }.generate(&v, "U").unwrap();
+    assert!(s.iter().all(|p| p[0] >= 0.5 - 1e-9));
+    // a zero field and a zero count are errors
+    let z = grid(2, 0.0, 1.0, |_, _, _| [0.0; 3]);
+    assert!(Seeds::Magnitude { count: 5, seed: 1 }.generate(&z, "U").is_err());
+    assert!(Seeds::Magnitude { count: 0, seed: 1 }.generate(&v, "U").is_err());
+
+    // field lines from magnitude seeds
+    let r = field_lines(&v, "U", &Seeds::Magnitude { count: 20, seed: 3 }, &StreamOptions::field_lines()).unwrap();
+    assert_eq!((r.seeds, r.seeds_outside), (20, 0));
+    assert!(!r.lines.is_empty());
 }

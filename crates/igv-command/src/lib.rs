@@ -9,6 +9,7 @@ mod cfd_job;
 pub mod filegroups;
 mod fileload;
 mod optmap;
+mod pathlines;
 mod pick;
 mod pipeline;
 pub mod playback;
@@ -1025,8 +1026,8 @@ impl Session {
                 let b = vec3_param(p, "b")?.ok_or_else(|| CommandError::params("give a and b, or instance"))?;
                 Ok(json!({"distance": (DVec3::from(a) - DVec3::from(b)).length(), "units": self.scene.units}))
             }
-            "slice" | "clip" | "iso_surface" | "contour" | "glyphs" | "streamlines" | "probe" | "line_plot"
-            | "boundary_plot" | "calculate" | "report" => self.cfd_command(name, p),
+            "slice" | "clip" | "iso_surface" | "contour" | "glyphs" | "streamlines" | "field_lines" | "pathlines"
+            | "probe" | "line_plot" | "boundary_plot" | "calculate" | "report" => self.cfd_command(name, p),
             "list_filters" => Ok(self.list_filters()),
             "remove_filter" | "clear_filters" => self.edit_filters(name, p),
             "coloring_range" => self.coloring_range(p),
@@ -1309,6 +1310,20 @@ impl Session {
         self.groups.add_path_filtered(path, &self.group_opts, include).map_err(|e| group_error(path, e))
     }
 
+    /// Load the files of one group and merge them into one scene (`None` for no files). The first failure is the
+    /// error, naming the file.
+    pub(crate) fn load_paths(&self, paths: &[PathBuf]) -> Result<Option<Scene>, CommandError> {
+        let mut scene: Option<Scene> = None;
+        for f in paths {
+            let s = self.loader.load(f).map_err(|e| CommandError::new(e.code(), format!("{}: {e}", f.display())))?;
+            match scene.as_mut() {
+                Some(acc) => acc.merge(s),
+                None => scene = Some(s),
+            }
+        }
+        Ok(scene)
+    }
+
     /// Load file group `index` (`None`: nothing left, so the scene is emptied), keeping or resetting the camera. A
     /// group that fails to load is an error, or with `--remove-empty-file-groups` is dropped and the next group
     /// is tried.
@@ -1325,20 +1340,10 @@ impl Session {
             };
             let paths = self.groups.paths(cur).map(<[PathBuf]>::to_vec).unwrap_or_default();
             let t = Instant::now();
-            let mut scene: Option<Scene> = None;
-            let mut failure = None;
-            for f in &paths {
-                match self.loader.load(f) {
-                    Ok(s) => match scene.as_mut() {
-                        Some(acc) => acc.merge(s),
-                        None => scene = Some(s),
-                    },
-                    Err(e) => {
-                        failure = Some(CommandError::new(e.code(), format!("{}: {e}", f.display())));
-                        break;
-                    }
-                }
-            }
+            let (failure, scene) = match self.load_paths(&paths) {
+                Ok(scene) => (None, scene),
+                Err(e) => (Some(e), None),
+            };
             match (failure, scene) {
                 (None, Some(mut scene)) => {
                     add_frame_metadata(&mut scene, self.groups.frame(cur));
@@ -1687,10 +1692,10 @@ mod tests {
         s.files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect()
     }
 
-    struct TestSeries(PathBuf);
+    pub(crate) struct TestSeries(pub(crate) PathBuf);
 
     impl TestSeries {
-        fn write(test: &str, text: &str) -> Self {
+        pub(crate) fn write(test: &str, text: &str) -> Self {
             let path = std::env::temp_dir().join(format!("igv-{test}-{}.vtm.series", std::process::id()));
             std::fs::write(&path, text).unwrap();
             Self(path)

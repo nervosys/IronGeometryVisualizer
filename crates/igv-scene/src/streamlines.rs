@@ -12,7 +12,15 @@
 //!
 //! The result is one [`MeshData`] of line segments (or tubes). Every vertex carries every point array of the volume
 //! interpolated there, the field magnitude (`<field> magnitude`), the integration time (`integration time`, signed:
-//! negative on the backward part, 0 at the seed) and the streamline number (`streamline`), so colouring works.
+//! negative on the backward part, 0 at the seed), the arc length from the seed (`arc length`, signed the same way)
+//! and the streamline number (`streamline`), so colouring works.
+//!
+//! Field lines ([`field_lines`]) use the same integrator on any vector field (magnetic B, electric E): both directions
+//! by default, closed-loop detection (a trace that comes back within a tolerance of its seed after a minimum arc
+//! length ends there with [`StopReason::Closed`], and the other direction is skipped), and a cell-data field averaged
+//! to the points first (each source cell once, as in the calculator). [`Seeds::Magnitude`] places seeds with a
+//! probability proportional to the field magnitude times the cell volume, so line density follows field strength;
+//! it is deterministic for a given seed (an inline SplitMix64 generator).
 //!
 //! Todo: following walls (sliding along no-slip boundaries) is not done; a trace simply ends where it leaves the
 //! volume. Point location has no spatial index, so a point outside the volume costs a full scan.
@@ -25,7 +33,7 @@ use std::collections::HashMap;
 
 const NONE: u32 = u32::MAX;
 const TOL: f64 = 1e-9;
-const MAX_SEEDS: usize = 100_000;
+pub(crate) const MAX_SEEDS: usize = 100_000;
 
 /// Which way to integrate from a seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +61,8 @@ pub enum StopReason {
     ZeroSpeed,
     MaxLength,
     MaxSteps,
+    /// The trace came back to its seed (closed-loop detection, see [`StreamOptions::closed_loops`]).
+    Closed,
 }
 
 impl StopReason {
@@ -62,6 +72,7 @@ impl StopReason {
             StopReason::ZeroSpeed => "zero_speed",
             StopReason::MaxLength => "max_length",
             StopReason::MaxSteps => "max_steps",
+            StopReason::Closed => "closed",
         }
     }
 }
@@ -81,6 +92,15 @@ pub struct StreamOptions {
     pub tube_radius: Option<f64>,
     /// Sides of a tube (at least 3). Default 8.
     pub tube_sides: usize,
+    /// End a trace that returns within `closed_tolerance` of its seed after `min_loop_length` of arc length, with
+    /// [`StopReason::Closed`]; the last point is moved onto the seed so the loop closes, and with
+    /// [`StreamDirection::Both`] the backward part is skipped. Default off (on for [`StreamOptions::field_lines`]).
+    pub closed_loops: bool,
+    /// Distance from the seed (to a step's segment) that counts as returning, in source units. `None`: half the size
+    /// of the seed's tetrahedron (the cube root of its volume).
+    pub closed_tolerance: Option<f64>,
+    /// Arc length before a return counts, in source units. `None`: four times the tolerance.
+    pub min_loop_length: Option<f64>,
 }
 
 impl Default for StreamOptions {
@@ -93,7 +113,17 @@ impl Default for StreamOptions {
             min_speed: None,
             tube_radius: None,
             tube_sides: 8,
+            closed_loops: false,
+            closed_tolerance: None,
+            min_loop_length: None,
         }
+    }
+}
+
+impl StreamOptions {
+    /// The defaults for field lines: both directions and closed-loop detection.
+    pub fn field_lines() -> Self {
+        StreamOptions { direction: StreamDirection::Both, closed_loops: true, ..Default::default() }
     }
 }
 
@@ -127,6 +157,85 @@ pub enum Seeds {
     Inlet {
         max_count: usize,
     },
+    /// `count` random points inside the volume, each in a tetrahedron picked with probability proportional to the
+    /// field magnitude (the mean of its corners) times its volume, uniform inside it. The same `seed` gives the same
+    /// points.
+    Magnitude {
+        count: usize,
+        seed: u64,
+    },
+}
+
+/// SplitMix64 (Steele, Lea and Flood): a small, fast generator, enough for seed placement. Inline so seeding needs
+/// no dependency.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in [0, 1).
+    fn unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+}
+
+/// Seeds weighted by magnitude times volume (see [`Seeds::Magnitude`]).
+fn magnitude_seeds(vol: &VolumeMesh, vecs: &[f32], count: usize, seed: u64) -> Result<Vec<[f64; 3]>, String> {
+    let mag = |i: u32| {
+        let s = &vecs[i as usize * 3..i as usize * 3 + 3];
+        s.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()
+    };
+    let mut cum = Vec::with_capacity(vol.tets.len());
+    let mut total = 0.0;
+    for (c, t) in vol.tets.iter().enumerate() {
+        let w = match corners(vol, c) {
+            Some(v) => {
+                let volume = (v[1] - v[0]).cross(v[2] - v[0]).dot(v[3] - v[0]).abs() / 6.0;
+                let m = t.iter().map(|&i| mag(i)).sum::<f64>() / 4.0;
+                volume * m
+            }
+            None => 0.0,
+        };
+        if w.is_finite() && w > 0.0 {
+            total += w;
+        }
+        cum.push(total);
+    }
+    if !(total.is_finite() && total > 0.0) {
+        return Err("magnitude seeds need a field that is non-zero somewhere in the volume".into());
+    }
+    let mut rng = SplitMix64(seed);
+    let origin = DVec3::from(vol.origin);
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
+        let u = rng.unit() * total;
+        let c = cum.partition_point(|&x| x <= u).min(cum.len() - 1);
+        let Some(v) = corners(vol, c) else { continue };
+        // A uniform point in a tetrahedron by folding the unit cube (Rocchini and Cignoni, 2000).
+        let (mut a, mut b, mut d) = (rng.unit(), rng.unit(), rng.unit());
+        if a + b > 1.0 {
+            a = 1.0 - a;
+            b = 1.0 - b;
+        }
+        if b + d > 1.0 {
+            let t = d;
+            d = 1.0 - a - b;
+            b = 1.0 - t;
+        } else if a + b + d > 1.0 {
+            let t = d;
+            d = a + b + d - 1.0;
+            a = 1.0 - b - t;
+        }
+        let p = v[0] * (1.0 - a - b - d) + v[1] * a + v[2] * b + v[3] * d;
+        out.push((p + origin).to_array());
+    }
+    Ok(out)
 }
 
 fn unit(v: DVec3) -> Option<DVec3> {
@@ -142,7 +251,16 @@ fn basis(n: DVec3) -> (DVec3, DVec3) {
 }
 
 impl Seeds {
+    /// The seed points for the 3-component point array `field` (only inlet and magnitude seeds read it).
     pub fn generate(&self, vol: &VolumeMesh, field: &str) -> Result<Vec<[f64; 3]>, String> {
+        match self {
+            Seeds::Inlet { .. } | Seeds::Magnitude { .. } => self.generate_with(vol, vector_field(vol, field)?),
+            _ => self.generate_with(vol, &[]),
+        }
+    }
+
+    /// The seed points, with the field's point values (3 per point) in `vecs`.
+    fn generate_with(&self, vol: &VolumeMesh, vecs: &[f32]) -> Result<Vec<[f64; 3]>, String> {
         let finite = |v: [f64; 3]| v.iter().all(|x| x.is_finite());
         let pts: Vec<[f64; 3]> = match self {
             Seeds::Points(p) => {
@@ -207,7 +325,6 @@ impl Seeds {
                 if *max_count == 0 {
                     return Err("inlet seeds need max_count of at least 1".into());
                 }
-                let vecs = vector_field(vol, field)?;
                 let mut found = Vec::new();
                 for (ids, _) in boundary_faces(vol) {
                     let p = ids.map(|i| DVec3::from(vol.positions[i as usize].map(f64::from)));
@@ -233,23 +350,38 @@ impl Seeds {
                 }
                 found
             }
+            Seeds::Magnitude { count, seed } => {
+                if *count == 0 || *count > MAX_SEEDS {
+                    return Err(format!("magnitude seeds need count between 1 and {MAX_SEEDS}"));
+                }
+                magnitude_seeds(vol, vecs, *count, *seed)?
+            }
         };
         if pts.len() > MAX_SEEDS {
             return Err(format!("too many seeds (limit {MAX_SEEDS})"));
         }
         Ok(pts)
     }
+
+    /// The row generated seed `i` belongs to, for joining seeds into curves: a rectangle has `nv` rows of `nu`
+    /// seeds, every other kind one row.
+    pub(crate) fn row_of(&self, i: usize) -> usize {
+        match self {
+            Seeds::Rect { nu, .. } => i / (*nu).max(1),
+            _ => 0,
+        }
+    }
 }
 
 /// The values of the 3-component point array `field`.
-fn vector_field<'a>(vol: &'a VolumeMesh, field: &str) -> Result<&'a [f32], String> {
+pub(crate) fn vector_field<'a>(vol: &'a VolumeMesh, field: &str) -> Result<&'a [f32], String> {
     let a = vol
         .scalars
         .iter()
         .find(|a| a.name == field && a.location == ScalarLocation::Point)
         .ok_or_else(|| format!("volume has no point array named '{field}'"))?;
     if a.components != 3 {
-        return Err(format!("'{field}' has {} components; streamlines need a 3-component vector", a.components));
+        return Err(format!("'{field}' has {} components; tracing needs a 3-component vector", a.components));
     }
     if a.values.len() != vol.positions.len() * 3 {
         return Err(format!("point array '{field}' does not have one tuple per vertex"));
@@ -269,7 +401,7 @@ struct Sample {
 struct Tracer<'a> {
     vol: &'a VolumeMesh,
     vecs: &'a [f32],
-    adj: Vec<[u32; 4]>,
+    loc: Locator,
 }
 
 fn corners(vol: &VolumeMesh, c: usize) -> Option<[DVec3; 4]> {
@@ -310,50 +442,76 @@ fn adjacency(vol: &VolumeMesh) -> Vec<[u32; 4]> {
     adj
 }
 
-impl Tracer<'_> {
-    /// Locate `p`, walking from `hint` and falling back to the scan.
-    fn locate(&self, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
+/// Point location in a tetrahedral mesh. It depends only on the topology, so one locator serves every snapshot of
+/// a series on the same mesh.
+pub(crate) struct Locator {
+    adj: Vec<[u32; 4]>,
+}
+
+impl Locator {
+    pub(crate) fn new(vol: &VolumeMesh) -> Self {
+        Locator { adj: adjacency(vol) }
+    }
+
+    /// Locate `p` (local coordinates) in `vol`, walking from `hint` and falling back to the scan.
+    pub(crate) fn locate(&self, vol: &VolumeMesh, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
         if let Some(mut c) = hint {
             for _ in 0..256 {
-                let Some(v) = corners(self.vol, c) else { break };
+                let Some(v) = corners(vol, c) else { break };
                 let Some(w) = tet_bary(p, v) else { break };
                 let (mi, mw) =
                     w.iter().enumerate().fold((0, f64::INFINITY), |m, (i, &x)| if x < m.1 { (i, x) } else { m });
                 if mw >= -TOL {
                     return Some((c, w));
                 }
-                let n = self.adj[c][mi];
+                let Some(&n) = self.adj.get(c).map(|a| &a[mi]) else { break };
                 if n == NONE {
                     break;
                 }
                 c = n as usize;
             }
         }
-        locate(self.vol, p)
+        locate(vol, p)
+    }
+}
+
+/// The vector array `vecs` (3 components per vertex) interpolated with corner weights `w` in tetrahedron `tet`.
+pub(crate) fn interp_vec(vecs: &[f32], tet: &[u32; 4], w: &[f64; 4]) -> DVec3 {
+    let mut v = DVec3::ZERO;
+    for (k, &i) in tet.iter().enumerate() {
+        let s = &vecs[i as usize * 3..i as usize * 3 + 3];
+        v += DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2])) * w[k];
+    }
+    v
+}
+
+/// Size (cube root of the volume) of tetrahedron `cell` and the Frobenius norm of the gradient of the vector array
+/// `vecs` in it.
+pub(crate) fn cell_scales(vol: &VolumeMesh, vecs: &[f32], cell: usize) -> (f64, f64) {
+    let Some(v) = corners(vol, cell) else { return (0.0, 0.0) };
+    let m = DMat3::from_cols(v[0] - v[3], v[1] - v[3], v[2] - v[3]);
+    let det = m.determinant();
+    let size = (det.abs() / 6.0).cbrt();
+    let f = |k: usize| {
+        let s = &vecs[vol.tets[cell][k] as usize * 3..][..3];
+        DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2]))
+    };
+    let g = DMat3::from_cols(f(0) - f(3), f(1) - f(3), f(2) - f(3)) * m.inverse();
+    let l = (g.x_axis.length_squared() + g.y_axis.length_squared() + g.z_axis.length_squared()).sqrt();
+    (size, if l.is_finite() { l } else { 0.0 })
+}
+
+impl Tracer<'_> {
+    fn locate(&self, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
+        self.loc.locate(self.vol, p, hint)
     }
 
     fn field(&self, cell: usize, w: &[f64; 4]) -> DVec3 {
-        let mut v = DVec3::ZERO;
-        for (k, &i) in self.vol.tets[cell].iter().enumerate() {
-            let s = &self.vecs[i as usize * 3..i as usize * 3 + 3];
-            v += DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2])) * w[k];
-        }
-        v
+        interp_vec(self.vecs, &self.vol.tets[cell], w)
     }
 
-    /// Size (cube root of the volume) and field gradient norm (Frobenius) of a tetrahedron.
     fn cell_scales(&self, cell: usize) -> (f64, f64) {
-        let Some(v) = corners(self.vol, cell) else { return (0.0, 0.0) };
-        let m = DMat3::from_cols(v[0] - v[3], v[1] - v[3], v[2] - v[3]);
-        let det = m.determinant();
-        let size = (det.abs() / 6.0).cbrt();
-        let f = |k: usize| {
-            let s = &self.vecs[self.vol.tets[cell][k] as usize * 3..][..3];
-            DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2]))
-        };
-        let g = DMat3::from_cols(f(0) - f(3), f(1) - f(3), f(2) - f(3)) * m.inverse();
-        let l = (g.x_axis.length_squared() + g.y_axis.length_squared() + g.z_axis.length_squared()).sqrt();
-        (size, if l.is_finite() { l } else { 0.0 })
+        cell_scales(self.vol, self.vecs, cell)
     }
 
     /// Velocity (times `sign`) at `p`; `None` outside the volume.
@@ -373,6 +531,7 @@ impl Tracer<'_> {
     }
 
     /// Trace from `start` in one direction (`sign` is 1 or -1). Returns the samples after the seed and the reason.
+    /// `closed` is the closed-loop tolerance and minimum arc length, when detecting loops.
     fn trace(
         &self,
         start: Sample,
@@ -380,6 +539,7 @@ impl Tracer<'_> {
         o: &StreamOptions,
         max_length: f64,
         min_speed: f64,
+        closed: Option<(f64, f64)>,
     ) -> (Vec<Sample>, StopReason) {
         let mut out = Vec::new();
         let mut cur = start;
@@ -410,6 +570,21 @@ impl Tracer<'_> {
             }
             if let Some((x, c, w)) = self.rk4(&cur, v0, dt, sign) {
                 length += (x - cur.x).length();
+                if let Some((tol, min_len)) = closed
+                    && length >= min_len
+                {
+                    // Closest point of the step's segment to the seed.
+                    let d = x - cur.x;
+                    let f = if d.length_squared() > 0.0 {
+                        ((start.x - cur.x).dot(d) / d.length_squared()).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    if (cur.x + d * f - start.x).length() <= tol {
+                        out.push(Sample { t: cur.t + sign * dt * f, ..start });
+                        return (out, StopReason::Closed);
+                    }
+                }
                 cur = Sample { x, cell: c, w, t: cur.t + sign * dt };
                 out.push(cur);
                 continue;
@@ -440,7 +615,8 @@ impl Tracer<'_> {
 pub struct StreamInfo {
     /// Index into the generated seed list.
     pub seed: usize,
-    /// Why the forward / backward part ended (`None`: not integrated that way).
+    /// Why the forward / backward part ended (`None`: not integrated that way, or the backward part of a loop the
+    /// forward part already closed).
     pub forward: Option<StopReason>,
     pub backward: Option<StopReason>,
     /// Total arc length of the curve.
@@ -457,11 +633,59 @@ pub struct Streamlines {
     pub seeds_outside: usize,
     /// One entry per curve in the mesh, in order.
     pub lines: Vec<StreamInfo>,
+    /// The field was cell data and was averaged to the points before integrating ([`field_lines`] only).
+    pub averaged_from_cells: bool,
 }
 
 /// Integrate streamlines of the 3-component point array `field` from `seeds`.
 pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptions) -> Result<Streamlines, String> {
     let vecs = vector_field(vol, field)?;
+    integrate(vol, field, vecs, None, seeds, o, format!("{} streamlines", vol.name))
+}
+
+/// Field lines of the 3-component array `field` (point data, or cell data averaged to the points first) from
+/// `seeds`. The integrator is the streamlines one; [`StreamOptions::field_lines`] gives the field-line defaults
+/// (both directions, closed loops). A cell-data field is carried on the lines as the averaged point array and
+/// [`Streamlines::averaged_from_cells`] is set.
+pub fn field_lines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptions) -> Result<Streamlines, String> {
+    let name = format!("{} field lines", vol.name);
+    if vol.scalars.iter().any(|a| a.name == field && a.location == ScalarLocation::Point) {
+        return integrate(vol, field, vector_field(vol, field)?, None, seeds, o, name);
+    }
+    let a = vol
+        .scalars
+        .iter()
+        .find(|a| a.name == field && a.location == ScalarLocation::Cell)
+        .ok_or_else(|| format!("volume has no point or cell array named '{field}'"))?;
+    if a.components != 3 {
+        return Err(format!("'{field}' has {} components; field lines need a 3-component vector", a.components));
+    }
+    if a.values.len() != vol.tets.len() * 3 {
+        return Err(format!("cell array '{field}' does not have one tuple per tetrahedron"));
+    }
+    let averaged = ScalarArray {
+        name: field.to_string(),
+        location: ScalarLocation::Point,
+        components: 3,
+        values: crate::calc::volume_cells_to_points(vol, 3, &a.values),
+        units: a.units.clone(),
+    };
+    let mut r = integrate(vol, field, &averaged.values, Some(&averaged), seeds, o, name)?;
+    r.averaged_from_cells = true;
+    Ok(r)
+}
+
+/// The shared integration: `vecs` holds the field's point values; `extra` is a point array to carry on the lines
+/// besides the volume's own (the averaged field of [`field_lines`]).
+fn integrate(
+    vol: &VolumeMesh,
+    field: &str,
+    vecs: &[f32],
+    extra: Option<&ScalarArray>,
+    seeds: &Seeds,
+    o: &StreamOptions,
+    name: String,
+) -> Result<Streamlines, String> {
     if !(o.step_fraction.is_finite() && o.step_fraction > 0.0) {
         return Err("step_fraction must be a positive number".into());
     }
@@ -471,6 +695,12 @@ pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptio
     if o.max_length.is_some_and(|l| !(l.is_finite() && l > 0.0)) {
         return Err("max_length must be a positive number".into());
     }
+    if o.closed_tolerance.is_some_and(|l| !(l.is_finite() && l > 0.0)) {
+        return Err("closed_tolerance must be a positive number".into());
+    }
+    if o.min_loop_length.is_some_and(|l| !(l.is_finite() && l >= 0.0)) {
+        return Err("min_loop_length must be a non-negative number".into());
+    }
     if let Some(r) = o.tube_radius {
         if !(r.is_finite() && r > 0.0) {
             return Err("tube radius must be a positive number".into());
@@ -479,14 +709,14 @@ pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptio
             return Err("tubes need at least 3 sides".into());
         }
     }
-    let pts = seeds.generate(vol, field)?;
+    let pts = seeds.generate_with(vol, vecs)?;
     let b = vol.bounds();
     let diag = if b.is_empty() { 0.0 } else { b.diagonal() };
     let max_length = o.max_length.unwrap_or(10.0 * diag);
     let max_mag =
         vecs.chunks_exact(3).map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max);
     let min_speed = o.min_speed.unwrap_or(1e-6 * max_mag);
-    let tracer = Tracer { vol, vecs, adj: adjacency(vol) };
+    let tracer = Tracer { vol, vecs, loc: Locator::new(vol) };
     let origin = DVec3::from(vol.origin);
 
     let mut curves: Vec<Vec<Sample>> = Vec::new();
@@ -501,19 +731,25 @@ pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptio
         };
         hint = Some(cell);
         let seed = Sample { x, cell, w, t: 0.0 };
+        let closed = o.closed_loops.then(|| {
+            let tol = o.closed_tolerance.unwrap_or_else(|| 0.5 * tracer.cell_scales(cell).0);
+            (tol, o.min_loop_length.unwrap_or(4.0 * tol))
+        });
         let (mut fwd, mut bwd) = (None, None);
+        let mut forward = Vec::new();
+        if o.direction != StreamDirection::Backward {
+            let (s, why) = tracer.trace(seed, 1.0, o, max_length, min_speed, closed);
+            forward = s;
+            fwd = Some(why);
+        }
         let mut samples = Vec::new();
-        if o.direction != StreamDirection::Forward {
-            let (s, why) = tracer.trace(seed, -1.0, o, max_length, min_speed);
+        if o.direction != StreamDirection::Forward && fwd != Some(StopReason::Closed) {
+            let (s, why) = tracer.trace(seed, -1.0, o, max_length, min_speed, closed);
             samples.extend(s.into_iter().rev());
             bwd = Some(why);
         }
         samples.push(seed);
-        if o.direction != StreamDirection::Backward {
-            let (s, why) = tracer.trace(seed, 1.0, o, max_length, min_speed);
-            samples.extend(s);
-            fwd = Some(why);
-        }
+        samples.extend(forward);
         if samples.len() < 2 {
             continue;
         }
@@ -521,79 +757,215 @@ pub fn streamlines(vol: &VolumeMesh, field: &str, seeds: &Seeds, o: &StreamOptio
         infos.push(StreamInfo { seed: si, forward: fwd, backward: bwd, length, points: samples.len() });
         curves.push(samples);
     }
-    let mesh = build_mesh(vol, field, &curves, o);
-    Ok(Streamlines { mesh, seeds: pts.len(), seeds_outside: outside, lines: infos })
+    let mesh = build_mesh(vol, field, extra, &curves, o, name);
+    Ok(Streamlines { mesh, seeds: pts.len(), seeds_outside: outside, lines: infos, averaged_from_cells: false })
 }
 
-fn build_mesh(vol: &VolumeMesh, field: &str, curves: &[Vec<Sample>], o: &StreamOptions) -> MeshData {
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    let point_arrays: Vec<&ScalarArray> = vol
-        .scalars
+fn build_mesh(
+    vol: &VolumeMesh,
+    field: &str,
+    extra: Option<&ScalarArray>,
+    curves: &[Vec<Sample>],
+    o: &StreamOptions,
+    name: String,
+) -> MeshData {
+    let arrays: Vec<&ScalarArray> = point_arrays(vol).into_iter().chain(extra).collect();
+    let values: Vec<&[f32]> = arrays.iter().map(|a| a.values.as_slice()).collect();
+    let layout = ArrayLayout::new(arrays.iter().copied(), field);
+    let mut b = CurveBuilder::new(&layout, 3);
+    let mut row = vec![0.0; layout.width];
+    for (ci, curve) in curves.iter().enumerate() {
+        // Signed arc length: negative before the seed (time 0), positive after.
+        let seed_at = curve.iter().position(|s| s.t >= 0.0).unwrap_or(0);
+        let mut along = vec![0.0f64; curve.len()];
+        for k in (0..seed_at).rev() {
+            along[k] = along[k + 1] - (curve[k + 1].x - curve[k].x).length();
+        }
+        for k in seed_at + 1..curve.len() {
+            along[k] = along[k - 1] + (curve[k].x - curve[k - 1].x).length();
+        }
+        for (s, a) in curve.iter().zip(&along) {
+            row.fill(0.0);
+            layout.add_interpolated(&values, &vol.tets[s.cell], &s.w, 1.0, &mut row);
+            b.push(s.x, &row, &[s.t as f32, *a as f32, ci as f32]);
+        }
+        b.end_curve();
+    }
+    let tube = o.tube_radius.map(|r| (r, o.tube_sides));
+    b.finish(&layout, &["integration time", "arc length", "streamline"], name, vol.origin, tube)
+}
+
+/// The point arrays of `vol` with one tuple per vertex: the arrays traced curves carry.
+pub(crate) fn point_arrays(vol: &VolumeMesh) -> Vec<&ScalarArray> {
+    vol.scalars
         .iter()
         .filter(|a| {
             a.location == ScalarLocation::Point && a.values.len() == vol.positions.len() * a.components.max(1) as usize
         })
-        .collect();
-    let mut data: Vec<Vec<f32>> = vec![Vec::new(); point_arrays.len()];
-    let (mut mag, mut time, mut id) = (Vec::new(), Vec::new(), Vec::new());
-    let mut ranges = Vec::new();
-    let vec_idx = point_arrays.iter().position(|a| a.name == field);
-    for (ci, curve) in curves.iter().enumerate() {
-        let start = positions.len();
-        for s in curve {
-            positions.push(s.x.to_array().map(|v| v as f32));
-            let tet = &vol.tets[s.cell];
-            for (a, out) in point_arrays.iter().zip(data.iter_mut()) {
-                let k = a.components.max(1) as usize;
-                for c in 0..k {
-                    let v: f64 = tet.iter().zip(s.w).map(|(&i, w)| w * f64::from(a.values[i as usize * k + c])).sum();
-                    out.push(v as f32);
-                }
+        .collect()
+}
+
+/// The arrays a set of curves carries, laid out as one row of `width` values per vertex: the arrays in order, all
+/// components of each. It owns its names, so it outlives the volume it was read from.
+pub(crate) struct ArrayLayout {
+    pub(crate) names: Vec<String>,
+    pub(crate) components: Vec<u32>,
+    units: Vec<Option<String>>,
+    offsets: Vec<usize>,
+    pub(crate) width: usize,
+    /// Name, units and row offset of the traced vector field, for `<field> magnitude`.
+    field: (String, Option<String>, Option<usize>),
+}
+
+impl ArrayLayout {
+    pub(crate) fn new<'a>(arrays: impl IntoIterator<Item = &'a ScalarArray>, field: &str) -> Self {
+        let mut l = ArrayLayout {
+            names: Vec::new(),
+            components: Vec::new(),
+            units: Vec::new(),
+            offsets: Vec::new(),
+            width: 0,
+            field: (field.to_string(), None, None),
+        };
+        for a in arrays {
+            if a.name == field && a.components == 3 {
+                l.field = (field.to_string(), a.units.clone(), Some(l.width));
             }
-            let m = vec_idx.map_or(0.0, |i| {
-                let d = &data[i];
-                d[d.len() - 3..].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt() as f32
+            l.names.push(a.name.clone());
+            l.components.push(a.components.max(1));
+            l.units.push(a.units.clone());
+            l.offsets.push(l.width);
+            l.width += a.components.max(1) as usize;
+        }
+        l
+    }
+
+    /// Add `scale` times the arrays `values` (index-aligned with the layout), interpolated with corner weights `w`
+    /// in tetrahedron `tet`, to `row`.
+    pub(crate) fn add_interpolated(
+        &self,
+        values: &[&[f32]],
+        tet: &[u32; 4],
+        w: &[f64; 4],
+        scale: f64,
+        row: &mut [f64],
+    ) {
+        for ((v, &k), &off) in values.iter().zip(&self.components).zip(&self.offsets) {
+            let k = k as usize;
+            for c in 0..k {
+                let x: f64 = tet.iter().zip(w).map(|(&i, w)| w * f64::from(v[i as usize * k + c])).sum();
+                row[off + c] += scale * x;
+            }
+        }
+    }
+}
+
+/// Accumulates polylines whose vertices carry a row of interpolated arrays and some extra scalar channels, and
+/// turns them into one line (or tube) mesh.
+pub(crate) struct CurveBuilder {
+    positions: Vec<[f32; 3]>,
+    rows: Vec<f32>,
+    width: usize,
+    extra: Vec<Vec<f32>>,
+    ranges: Vec<std::ops::Range<usize>>,
+    start: usize,
+}
+
+impl CurveBuilder {
+    pub(crate) fn new(layout: &ArrayLayout, extra: usize) -> Self {
+        CurveBuilder {
+            positions: Vec::new(),
+            rows: Vec::new(),
+            width: layout.width,
+            extra: vec![Vec::new(); extra],
+            ranges: Vec::new(),
+            start: 0,
+        }
+    }
+
+    /// Append a vertex (local coordinates) to the current curve.
+    pub(crate) fn push(&mut self, x: DVec3, row: &[f64], extra: &[f32]) {
+        self.positions.push(x.to_array().map(|v| v as f32));
+        self.rows.extend(row[..self.width].iter().map(|v| *v as f32));
+        for (out, v) in self.extra.iter_mut().zip(extra) {
+            out.push(*v);
+        }
+    }
+
+    /// Close the current curve. A curve of fewer than two vertices is dropped.
+    pub(crate) fn end_curve(&mut self) {
+        let n = self.positions.len();
+        if n - self.start >= 2 {
+            self.ranges.push(self.start..n);
+        } else {
+            self.positions.truncate(self.start);
+            self.rows.truncate(self.start * self.width);
+            for e in &mut self.extra {
+                e.truncate(self.start);
+            }
+        }
+        self.start = self.positions.len();
+    }
+
+    /// Curves closed so far.
+    pub(crate) fn curves(&self) -> usize {
+        self.ranges.len()
+    }
+
+    /// The mesh: the arrays of `layout`, then `<field> magnitude`, then the extra channels named `extra`.
+    pub(crate) fn finish(
+        mut self,
+        layout: &ArrayLayout,
+        extra: &[&str],
+        name: String,
+        origin: [f64; 3],
+        tube: Option<(f64, usize)>,
+    ) -> MeshData {
+        self.end_curve();
+        let n = self.positions.len();
+        let w = self.width;
+        let mut scalars: Vec<ScalarArray> = Vec::new();
+        for (i, aname) in layout.names.iter().enumerate() {
+            let (off, k) = (layout.offsets[i], layout.components[i] as usize);
+            let values = (0..n).flat_map(|v| self.rows[v * w + off..][..k].iter().copied()).collect();
+            scalars.push(ScalarArray {
+                name: aname.clone(),
+                location: ScalarLocation::Point,
+                components: layout.components[i],
+                values,
+                units: layout.units[i].clone(),
             });
-            mag.push(m);
-            time.push(s.t as f32);
-            id.push(ci as f32);
         }
-        ranges.push(start..positions.len());
-    }
-    let mut scalars: Vec<ScalarArray> = point_arrays
-        .iter()
-        .zip(data)
-        .map(|(a, values)| ScalarArray {
-            name: a.name.clone(),
+        let (field, units, off) = &layout.field;
+        let magnitude = |v: usize| {
+            off.map_or(0.0, |o| self.rows[v * w + o..][..3].iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt())
+        };
+        scalars.push(ScalarArray {
+            name: format!("{field} magnitude"),
             location: ScalarLocation::Point,
-            components: a.components,
-            values,
-            units: a.units.clone(),
-        })
-        .collect();
-    let units = point_arrays.iter().find(|a| a.name == field).and_then(|a| a.units.clone());
-    for (name, values, units) in [
-        (format!("{field} magnitude"), mag, units),
-        ("integration time".to_string(), time, None),
-        ("streamline".to_string(), id, None),
-    ] {
-        scalars.push(ScalarArray { name, location: ScalarLocation::Point, components: 1, values, units });
-    }
-    let mut m = MeshData {
-        name: format!("{} streamlines", vol.name),
-        origin: vol.origin,
-        positions,
-        scalars,
-        ..Default::default()
-    };
-    for r in &ranges {
-        for i in r.start..r.end - 1 {
-            m.lines.extend_from_slice(&[i as u32, i as u32 + 1]);
+            components: 1,
+            values: (0..n).map(|v| magnitude(v) as f32).collect(),
+            units: units.clone(),
+        });
+        for (ename, values) in extra.iter().zip(self.extra) {
+            scalars.push(ScalarArray {
+                name: ename.to_string(),
+                location: ScalarLocation::Point,
+                components: 1,
+                values,
+                units: None,
+            });
         }
-    }
-    match o.tube_radius {
-        Some(r) => tubes(m, &ranges, r, o.tube_sides),
-        None => m,
+        let mut m = MeshData { name, origin, positions: self.positions, scalars, ..Default::default() };
+        for r in &self.ranges {
+            for i in r.start..r.end - 1 {
+                m.lines.extend_from_slice(&[i as u32, i as u32 + 1]);
+            }
+        }
+        match tube {
+            Some((r, sides)) => tubes(m, &self.ranges, r, sides),
+            None => m,
+        }
     }
 }
 
@@ -659,4 +1031,4 @@ fn tubes(line: MeshData, ranges: &[std::ops::Range<usize>], radius: f64, sides: 
 
 #[cfg(test)]
 #[path = "streamlines_tests.rs"]
-mod tests;
+pub(crate) mod tests;
