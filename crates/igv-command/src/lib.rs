@@ -9,6 +9,7 @@ mod cfd_job;
 pub mod filegroups;
 mod fileload;
 mod optmap;
+pub mod overlay;
 mod pathlines;
 mod pick;
 mod pipeline;
@@ -1529,7 +1530,8 @@ impl Session {
         Ok(())
     }
 
-    /// Render with the chosen backend and keep the frame in `last_frame`.
+    /// Render with the chosen backend and keep the frame in `last_frame`. The frame carries the overlay text an
+    /// offscreen render shows (`--filename` here; the backend adds the scalar bar and `--axes-grid` labels).
     pub fn render_frame(&mut self, backend: Option<&str>) -> Result<&RenderOutput, CommandError> {
         let name = self.pick_backend(backend)?;
         let b = self.backends.get_mut(&name).expect("checked");
@@ -1538,6 +1540,10 @@ impl Session {
             .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
         if name == "rtx" {
             self.final_shader_over_rtx(&mut out)?;
+        }
+        // `--filename` text, which the window draws itself (after any final shader, like the backend's own text).
+        if self.options.filename {
+            overlay::stamp_filename(&mut out.image, &overlay::filename_text(&self.files), &self.options);
         }
         self.last_frame = Some(out);
         Ok(self.last_frame.as_ref().expect("just set"))
@@ -1551,6 +1557,7 @@ impl Session {
             self.options.grid = false;
             self.options.axes = false;
             self.options.scalar_bar = false;
+            self.options.filename = false;
         }
         // The HDRI skybox overrides the transparent background, as in F3D.
         if (minimal || p.get("no_background").and_then(Value::as_bool).unwrap_or(false)) && !self.options.hdri_skybox {
@@ -2032,6 +2039,33 @@ mod tests {
         let out = s.render_frame(None).unwrap();
         assert_eq!(out.image.rgba8[0], 10);
         assert!(out.meta.approximations.iter().any(|a| a.contains("skipped")));
+    }
+
+    /// `--filename` is burnt into offscreen frames (any backend) at the top centre, and left out of minimal
+    /// screenshots.
+    #[test]
+    fn offscreen_frames_carry_the_file_name() {
+        let mut s = session();
+        s.options.width = 200;
+        s.options.height = 100;
+        let ink = |img: &Image| img.rgba8.chunks_exact(4).filter(|p| p[3] > 0).count();
+        assert_eq!(ink(&s.render_frame(None).unwrap().image), 0);
+        s.options.filename = true;
+        let named = s.render_frame(None).unwrap().image.clone();
+        assert!(ink(&named) > 100);
+        let mut expect = Image::new(200, 100);
+        overlay::stamp_filename(&mut expect, "(no file)", &s.options);
+        assert_eq!(named.rgba8, expect.rgba8);
+        s.files = vec![PathBuf::from("dir/part.stl"), PathBuf::from("other.stl")];
+        let two = s.render_frame(None).unwrap().image.clone();
+        let mut expect = Image::new(200, 100);
+        overlay::stamp_filename(&mut expect, "part.stl (+1 more)", &s.options);
+        assert_eq!(two.rgba8, expect.rgba8);
+        let full = s.execute("render", json!({})).unwrap();
+        let minimal = s.execute("render", json!({"minimal": true})).unwrap();
+        assert_ne!(full["image_hash"], minimal["image_hash"]);
+        assert_eq!(ink(&s.last_frame.as_ref().unwrap().image), 0);
+        assert!(s.options.filename, "the minimal render restores the options");
     }
 
     #[test]

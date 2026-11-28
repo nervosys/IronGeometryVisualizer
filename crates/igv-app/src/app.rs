@@ -881,11 +881,7 @@ impl<'a> App<'a> {
                 format!("idle, last frame {:.1} ms", self.last_meta.as_ref().map_or(0.0, |m| m.frame_ms))
             });
         }
-        let name = match self.session.files.as_slice() {
-            [] => "(no file)".to_string(),
-            [f] => file_name(f),
-            [f, rest @ ..] => format!("{} (+{} more)", file_name(f), rest.len()),
-        };
+        let name = igv_command::overlay::filename_text(&self.session.files);
         if o.filename && !self.ui.info {
             v.info_lines.push(name.clone());
         }
@@ -983,10 +979,12 @@ impl<'a> App<'a> {
         if self.session.options.raytracing && self.rt.failed.is_none() {
             let max = self.session.options.raytracing_samples.max(1);
             let Some(n) = rt_next_spp(self.rt.done, changed, INTERACTIVE_SPP, max) else { return };
-            let saved = self.session.options.raytracing_samples;
+            let saved = (self.session.options.raytracing_samples, self.session.options.filename);
             self.session.options.raytracing_samples = n;
+            // The window draws the file name itself.
+            self.session.options.filename = false;
             let r = self.session.render_frame(Some("rtx")).map(|o| (o.meta.clone(), o.image.width, o.image.height));
-            self.session.options.raytracing_samples = saved;
+            (self.session.options.raytracing_samples, self.session.options.filename) = saved;
             match r {
                 Ok((meta, w, h)) => {
                     let img = &self.session.last_frame.as_ref().expect("rendered").image;

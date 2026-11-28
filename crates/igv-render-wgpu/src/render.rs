@@ -1,6 +1,6 @@
 //! The renderer: device management, per-frame preparation and pass encoding.
 
-use crate::axes_grid::axes_grid_segments;
+use crate::axes_grid::{self, axes_grid_segments};
 use crate::colormap;
 use crate::env::{self, Env, EnvImage, IblGpu};
 use crate::final_shader::{FinalParams, FinalShaderGpu};
@@ -2702,6 +2702,16 @@ impl RenderBackend for WgpuRenderer {
         // read-back image with the built-in bitmap font, after any final shader.
         if let Some(bar) = self.scalar_bar_layout(scene, options, out.image.width, out.image.height) {
             bar.stamp(&mut out.image, options.font_color);
+        }
+        // And the `--axes-grid` tick values and axis names, from the same anchors as the window's.
+        if options.axes_grid {
+            let labels = axes_grid::axes_grid_screen_labels(
+                &self.scene_bounds(scene),
+                camera,
+                out.image.width,
+                out.image.height,
+            );
+            axes_grid::stamp_labels(&mut out.image, &labels, options);
         }
         Ok(out)
     }

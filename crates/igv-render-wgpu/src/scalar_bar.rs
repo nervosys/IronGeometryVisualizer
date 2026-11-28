@@ -1,5 +1,5 @@
 //! Scalar bar layout, shared by the GPU bar (the rectangle in `frame.misc4`), the window labels (drawn with egui by
-//! igv-app) and the offscreen labels (burnt into the read-back image with [`crate::font5x7`]), so all three agree on
+//! igv-app) and the offscreen labels (burnt into the read-back image with [`igv_scene::text`]), so all three agree on
 //! where the bar is and where its text goes.
 //!
 //! It follows F3D's `vtkScalarBarActor` setup (`vtkF3DRenderer::ConfigureScalarBarActorForColoring`): a horizontal
@@ -8,18 +8,13 @@
 //! F3D's (an integer multiple of the 5 x 7 font, about 2% of the shorter frame side) so it stays legible in small
 //! frames.
 
-use crate::font5x7;
+use igv_scene::text::{self, Backing};
 use igv_scene::{ColorComponent, Image};
+
+pub use igv_scene::text::text_scale;
 
 /// Number of value labels (F3D `SetNumberOfLabels(4)`).
 pub const LABELS: usize = 4;
-
-/// Integer text scale for a `width` x `height` frame: one font pixel per 400 frame pixels of the shorter side,
-/// times `--font-scale`, at least 1.
-pub fn text_scale(width: u32, height: u32, font_scale: f32) -> u32 {
-    let fs = if font_scale.is_finite() && font_scale > 0.0 { font_scale } else { 1.0 };
-    ((width.min(height) as f32 / 400.0 * fs).round() as u32).max(1)
-}
 
 /// The bar gradient rectangle `[x, y, w, h]` in frame pixels (origin top left): 76% of the width, centred, a few
 /// pixels above the bottom edge. The GPU draws a one pixel dark border around it.
@@ -107,7 +102,7 @@ impl ScalarBarLayout {
         let k = scale as f32;
         // Labels just above the bar's border; the title above them with room for its descenders.
         let label_base = rect[1] - (2.0 * k + 1.0);
-        let title_base = label_base - font5x7::CAP as f32 * k - (k + 1.0) - 2.0 * k;
+        let title_base = label_base - text::CAP as f32 * k - (k + 1.0) - 2.0 * k;
         let ticks = label_values(lo, hi)
             .iter()
             .enumerate()
@@ -123,7 +118,7 @@ impl ScalarBarLayout {
 
     /// Cap height of the text in frame pixels.
     pub fn cap_height(&self) -> f32 {
-        (font5x7::CAP * self.scale) as f32
+        (text::CAP * self.scale) as f32
     }
 
     /// The title and the value labels.
@@ -134,81 +129,25 @@ impl ScalarBarLayout {
     /// Burn the text into a finished frame of the size this layout was made for: `color` (sRGB) glyphs with a
     /// contrasting outline, so they read over dark and light backgrounds and over the model alike.
     pub fn stamp(&self, image: &mut Image, color: [f32; 3]) {
-        let fg = color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-        let lum = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
-        let outline = if lum > 0.5 { [0u8, 0, 0] } else { [255u8, 255, 255] };
+        let fg = text::srgb8(color);
+        let outline = text::contrast(color);
         for l in self.labels() {
             stamp_text(image, l, self.scale, fg, outline);
         }
     }
 }
 
-/// Over-composite straight-alpha `rgb` at coverage `a` onto pixel `px`.
-fn blend(px: &mut [u8], rgb: [u8; 3], a: f32) {
-    let pa = f32::from(px[3]) / 255.0;
-    let oa = a + pa * (1.0 - a);
-    if oa <= 0.0 {
-        return;
-    }
-    for c in 0..3 {
-        let v = (f32::from(rgb[c]) * a + f32::from(px[c]) * pa * (1.0 - a)) / oa;
-        px[c] = v.round().clamp(0.0, 255.0) as u8;
-    }
-    px[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
-}
-
+/// One label, horizontally centred on its anchor but kept (with its outline) inside the frame when it fits.
 fn stamp_text(image: &mut Image, l: &BarLabel, k: u32, fg: [u8; 3], outline: [u8; 3]) {
-    let (iw, ih) = (image.width as i64, image.height as i64);
     let r = i64::from((k / 2).max(1));
-    let tw = i64::from(font5x7::text_width(&l.text, k));
-    let th = i64::from(font5x7::H * k);
+    let tw = i64::from(text::text_width(&l.text, k));
     if tw == 0 {
         return;
     }
-    // Keep the whole label (and its outline) inside the frame when it fits.
     let mut left = (f64::from(l.x) - tw as f64 / 2.0).round() as i64;
-    left = left.min(iw - r - tw).max(r);
-    let top = l.baseline.round() as i64 - i64::from(font5x7::CAP * k);
-    // Glyph coverage of the text box, padded by the outline radius.
-    let (bw, bh) = (tw + 2 * r, th + 2 * r);
-    let mut ink = vec![false; (bw * bh) as usize];
-    for (ci, ch) in l.text.chars().enumerate() {
-        let x0 = ci as i64 * i64::from(font5x7::ADVANCE * k);
-        for row in 0..font5x7::H {
-            for col in 0..font5x7::W {
-                if !font5x7::pixel(ch, col, row) {
-                    continue;
-                }
-                for dy in 0..i64::from(k) {
-                    for dx in 0..i64::from(k) {
-                        let x = r + x0 + i64::from(col * k) + dx;
-                        let y = r + i64::from(row * k) + dy;
-                        ink[(y * bw + x) as usize] = true;
-                    }
-                }
-            }
-        }
-    }
-    let inked = |x: i64, y: i64| x >= 0 && y >= 0 && x < bw && y < bh && ink[(y * bw + x) as usize];
-    for by in 0..bh {
-        let y = top - r + by;
-        if y < 0 || y >= ih {
-            continue;
-        }
-        for bx in 0..bw {
-            let x = left - r + bx;
-            if x < 0 || x >= iw {
-                continue;
-            }
-            let i = ((y * iw + x) * 4) as usize;
-            let px = &mut image.rgba8[i..i + 4];
-            if inked(bx, by) {
-                blend(px, fg, 1.0);
-            } else if (-r..=r).any(|dy| (-r..=r).any(|dx| inked(bx + dx, by + dy))) {
-                blend(px, outline, 0.85);
-            }
-        }
-    }
+    left = left.min(i64::from(image.width) - r - tw).max(r);
+    let top = l.baseline.round() as i64 - i64::from(text::CAP * k);
+    text::stamp(image, &l.text, left, top, k, fg, Backing::Outline(outline));
 }
 
 #[cfg(test)]
@@ -263,7 +202,6 @@ mod tests {
         assert_eq!(big.scale, 2);
         assert_eq!(big.rect[2], (1280.0f32 * 0.88).round() - (1280.0f32 * 0.12).round());
         assert_eq!(ScalarBarLayout::new("t".into(), 0.0, 1.0, 1280, 720, 2.0).scale, 4);
-        assert_eq!(text_scale(10, 10, f32::NAN), 1);
     }
 
     #[test]

@@ -223,7 +223,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] Light intensity: `--light-intensity`, L and Shift + L (also scales ambient light, unlike F3D).
 - [x] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
 - [x] Overlays: FPS, file name, HDRI file name, metadata and notifications, plus the font and backdrop options and
-      `--dpi-aware`.
+      `--dpi-aware`. Offscreen frames also carry the file name (top centre, as F3D); the others stay window only.
 - [ ] Scene hierarchy overlay (`--scene-hierarchy`).
 - [ ] Rebind the keys where igv differs from F3D:
   - [x] O (point sprite type), T (tone mapping toggle), F (HDRI ambient), Ctrl + P and Shift + P (opacity), plus
@@ -238,7 +238,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [ ] App options:
   - [x] `-h`, `--list-bindings`, `--verbose` with Shift + V, and `--loading-progress`;
   - [x] `--no-background`, `--no-render` and `--max-size`;
-  - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid` (bounding-box lines done; window tick and axis-name labels done as an egui overlay; offscreen labels still todo, no text in the render path); `--grid-reflection` now also drawn in the window;
+  - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid` (bounding-box lines, tick values and axis names in the window and offscreen; offscreen frames stamp them with the bitmap font, as they do the scalar bar and the `-n` file name); `--grid-reflection` now also drawn in the window;
   - [ ] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, and `open_file_dialog`.
 - [x] Testing options: `--reference` and `--reference-threshold`.
 - [ ] Agent interface leftovers: scene diffs in tool results, and F3D command-script syntax in addition to JSON

@@ -1,7 +1,10 @@
-//! A small bitmap font for text burnt into offscreen frames (the scalar bar labels). Printable ASCII, 5 x 7 pixel
+//! Text burnt into offscreen frames (the scalar bar and `--axes-grid` labels, the `--filename` line): a small bitmap
+//! font and [`stamp`], which draws a line of it into an [`Image`] at an integer scale. Printable ASCII, 5 x 7 pixel
 //! glyphs on a 6 pixel advance, with two descender rows below the baseline.
 //!
 //! The glyph table was drawn for igv (MIT OR Apache-2.0); it is not derived from any existing font.
+
+use crate::Image;
 
 /// Glyph columns.
 pub const W: u32 = 5;
@@ -129,9 +132,182 @@ pub fn text_width(text: &str, scale: u32) -> u32 {
     if n == 0 { 0 } else { (n * ADVANCE - (ADVANCE - W)) * scale }
 }
 
+/// Integer text scale for a `width` x `height` frame: one font pixel per 400 frame pixels of the shorter side,
+/// times `--font-scale`, at least 1.
+pub fn text_scale(width: u32, height: u32, font_scale: f32) -> u32 {
+    let fs = if font_scale.is_finite() && font_scale > 0.0 { font_scale } else { 1.0 };
+    ((width.min(height) as f32 / 400.0 * fs).round() as u32).max(1)
+}
+
+/// Whether any character of `text` has ink below the baseline.
+pub fn has_descender(text: &str) -> bool {
+    text.chars().any(|c| glyph(c)[CAP as usize..].iter().any(|r| *r != 0))
+}
+
+/// sRGB floats in [0, 1] to bytes.
+pub fn srgb8(c: [f32; 3]) -> [u8; 3] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Black or white, whichever contrasts with the sRGB colour `c`.
+pub fn contrast(c: [f32; 3]) -> [u8; 3] {
+    let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    if lum > 0.5 { [0, 0, 0] } else { [255, 255, 255] }
+}
+
+/// What goes behind stamped glyphs so they read over any background.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Backing {
+    /// A ring of this colour (85% opaque) around the glyphs, `max(scale / 2, 1)` pixels wide.
+    Outline([u8; 3]),
+    /// A straight-alpha RGBA rectangle under the text, padded by this many pixels (F3D's overlay backdrop). It
+    /// covers the capitals, and the descender rows only when the text has descenders.
+    Box([u8; 4], u32),
+}
+
+/// Over-composite straight-alpha `rgb` at coverage `a` onto pixel `px`.
+pub fn blend(px: &mut [u8], rgb: [u8; 3], a: f32) {
+    let pa = f32::from(px[3]) / 255.0;
+    let oa = a + pa * (1.0 - a);
+    if oa <= 0.0 {
+        return;
+    }
+    for c in 0..3 {
+        let v = (f32::from(rgb[c]) * a + f32::from(px[c]) * pa * (1.0 - a)) / oa;
+        px[c] = v.round().clamp(0.0, 255.0) as u8;
+    }
+    px[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+/// Draw one line of `text` into `image` at integer `scale`: the left edge of the first glyph at `left` and the top
+/// of the capitals at `cap_top`, frame pixels, glyphs in `fg` over `backing`. Pixels outside the frame are skipped.
+pub fn stamp(image: &mut Image, text: &str, left: i64, cap_top: i64, scale: u32, fg: [u8; 3], backing: Backing) {
+    let k = scale.max(1);
+    let (iw, ih) = (i64::from(image.width), i64::from(image.height));
+    let tw = i64::from(text_width(text, k));
+    if tw == 0 || image.rgba8.len() as i64 != iw * ih * 4 {
+        return;
+    }
+    let th = i64::from(H * k);
+    // Room around the glyph cell for the outline or the box padding.
+    let r = match backing {
+        Backing::Outline(_) => i64::from((k / 2).max(1)),
+        Backing::Box(_, pad) => i64::from(pad),
+    };
+    let (bw, bh) = (tw + 2 * r, th + 2 * r);
+    let mut ink = vec![false; (bw * bh) as usize];
+    for (ci, ch) in text.chars().enumerate() {
+        let x0 = ci as i64 * i64::from(ADVANCE * k);
+        for row in 0..H {
+            for col in 0..W {
+                if !pixel(ch, col, row) {
+                    continue;
+                }
+                for dy in 0..i64::from(k) {
+                    for dx in 0..i64::from(k) {
+                        let x = r + x0 + i64::from(col * k) + dx;
+                        let y = r + i64::from(row * k) + dy;
+                        ink[(y * bw + x) as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    let inked = |x: i64, y: i64| x >= 0 && y >= 0 && x < bw && y < bh && ink[(y * bw + x) as usize];
+    let box_h = if has_descender(text) { bh } else { i64::from(CAP * k) + 2 * r };
+    for by in 0..bh {
+        let y = cap_top - r + by;
+        if y < 0 || y >= ih {
+            continue;
+        }
+        for bx in 0..bw {
+            let x = left - r + bx;
+            if x < 0 || x >= iw {
+                continue;
+            }
+            let i = ((y * iw + x) * 4) as usize;
+            let px = &mut image.rgba8[i..i + 4];
+            match backing {
+                Backing::Box(c, _) if by < box_h => blend(px, [c[0], c[1], c[2]], f32::from(c[3]) / 255.0),
+                _ => {}
+            }
+            if inked(bx, by) {
+                blend(px, fg, 1.0);
+            } else if let Backing::Outline(o) = backing {
+                if (-r..=r).any(|dy| (-r..=r).any(|dx| inked(bx + dx, by + dy))) {
+                    blend(px, o, 0.85);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grey(w: u32, h: u32) -> Image {
+        let mut img = Image::new(w, h);
+        for px in img.rgba8.chunks_exact_mut(4) {
+            px.copy_from_slice(&[128, 128, 128, 255]);
+        }
+        img
+    }
+
+    /// Pixels that are no longer the grey background.
+    fn changed(img: &Image) -> Vec<(u32, u32)> {
+        let w = img.width;
+        img.rgba8
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, p)| *p != [128, 128, 128, 255])
+            .map(|(i, _)| (i as u32 % w, i as u32 / w))
+            .collect()
+    }
+
+    fn at(img: &Image, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * img.width + x) * 4) as usize;
+        [img.rgba8[i], img.rgba8[i + 1], img.rgba8[i + 2]]
+    }
+
+    fn extent(px: &[(u32, u32)]) -> (u32, u32, u32, u32) {
+        let xs = px.iter().map(|p| p.0);
+        let ys = px.iter().map(|p| p.1);
+        (xs.clone().min().unwrap(), xs.max().unwrap(), ys.clone().min().unwrap(), ys.max().unwrap())
+    }
+
+    #[test]
+    fn stamp_places_glyphs_and_backing() {
+        // "1" at scale 2 with its cap top at (10, 5): the stem is glyph column 2 (pixels 4..6), rows 0..7.
+        let mut img = grey(40, 30);
+        stamp(&mut img, "1", 10, 5, 2, [255, 0, 0], Backing::Outline([0, 0, 0]));
+        assert_eq!(at(&img, 14, 5), [255, 0, 0]);
+        assert_eq!(at(&img, 15, 5 + 13), [255, 0, 0]);
+        // The outline is one pixel wide at scale 2 and hugs the glyphs.
+        let px = changed(&img);
+        let (x0, x1, y0, y1) = extent(&px);
+        assert!(x0 >= 9 && x1 <= 10 + 10 && y0 >= 4 && y1 <= 5 + 14, "{px:?}");
+        assert!(px.iter().any(|&(x, y)| at(&img, x, y) == [19, 19, 19]));
+        // A box covers the padded cap box (no descenders) and the text sits on top of it.
+        let mut boxed = grey(40, 30);
+        stamp(&mut boxed, "12", 6, 6, 1, [255, 255, 255], Backing::Box([0, 0, 0, 255], 2));
+        assert_eq!(extent(&changed(&boxed)), (4, 6 + text_width("12", 1) + 1, 4, 6 + CAP + 1));
+        assert_eq!(at(&boxed, 4, 4), [0, 0, 0]);
+        assert_eq!(at(&boxed, 6 + 2, 6), [255, 255, 255]);
+        // Descenders extend the box; text running off the frame is clipped.
+        let mut g = grey(40, 30);
+        stamp(&mut g, "g", 6, 6, 1, [255, 255, 255], Backing::Box([0, 0, 0, 255], 2));
+        assert_eq!(extent(&changed(&g)).3, 6 + H + 1);
+        let mut edge = grey(10, 10);
+        stamp(&mut edge, "WWWW", -8, -3, 1, [255, 255, 255], Backing::Outline([0, 0, 0]));
+        assert!(!changed(&edge).is_empty());
+        assert!(has_descender("sphere.stl") && !has_descender("X 0.25"));
+        assert_eq!(text_scale(320, 200, 1.0), 1);
+        assert_eq!(text_scale(1280, 720, 2.0), 4);
+        assert_eq!(text_scale(10, 10, f32::NAN), 1);
+        assert_eq!(contrast([1.0; 3]), [0, 0, 0]);
+        assert_eq!(srgb8([0.5, 2.0, -1.0]), [128, 255, 0]);
+    }
 
     fn art(c: char) -> Vec<String> {
         (0..H).map(|r| (0..W).map(|k| if pixel(c, k, r) { '#' } else { '.' }).collect()).collect()

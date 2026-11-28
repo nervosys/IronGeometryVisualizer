@@ -144,7 +144,7 @@ struct Cli {
     /// Strength of the model's reflection in the grid plane, 0 to 1 (F3D --grid-reflection, default 0).
     #[arg(long = "grid-reflection")]
     grid_reflection: Option<f32>,
-    /// Gridlines on the back faces of the model's bounding box (F3D --axes-grid; no labels).
+    /// Gridlines on the back faces of the model's bounding box, with tick values and axis names (F3D --axes-grid).
     #[arg(long = "axes-grid")]
     axes_grid: bool,
     /// Show cell edges (F3D --edges).

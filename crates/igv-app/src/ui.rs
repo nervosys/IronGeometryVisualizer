@@ -143,11 +143,23 @@ fn draw_axes_labels(ctx: &egui::Context, v: &ViewInfo) {
     }
     let ppp = ctx.pixels_per_point().max(0.1);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("axes_grid_labels")));
-    for l in &v.axes_labels {
-        let (size, gap) = if l.is_name { (15.0, 26.0) } else { (11.0, 11.0) };
-        let anchor = egui::pos2(l.pos[0] / ppp + l.dir[0] * gap, l.pos[1] / ppp + l.dir[1] * gap);
-        let galley = painter.layout_no_wrap(l.text.clone(), egui::FontId::monospace(size), v.style.font);
-        let rect = Align2::CENTER_CENTER.anchor_size(anchor, galley.size());
+    // Labels in points, and their text boxes (with the backdrop margin), placed as offscreen frames place them.
+    let labels: Vec<_> = v
+        .axes_labels
+        .iter()
+        .map(|l| igv_render_wgpu::axes_grid::ScreenLabel { pos: [l.pos[0] / ppp, l.pos[1] / ppp], ..l.clone() })
+        .collect();
+    let galleys: Vec<_> = labels
+        .iter()
+        .map(|l| {
+            let size = if l.is_name { 15.0 } else { 11.0 };
+            painter.layout_no_wrap(l.text.clone(), egui::FontId::monospace(size), v.style.font)
+        })
+        .collect();
+    let sizes: Vec<[f32; 2]> = galleys.iter().map(|g| [g.size().x + 4.0, g.size().y + 4.0]).collect();
+    let centres = igv_render_wgpu::axes_grid::place_labels(&labels, &sizes, 3.0);
+    for (galley, c) in galleys.into_iter().zip(centres) {
+        let rect = Align2::CENTER_CENTER.anchor_size(egui::pos2(c[0], c[1]), galley.size());
         if v.style.backdrop.a() > 0 {
             painter.rect_filled(rect.expand(2.0), 3.0, v.style.backdrop);
         }

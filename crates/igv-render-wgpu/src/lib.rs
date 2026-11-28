@@ -13,7 +13,6 @@ pub mod axes_grid;
 mod colormap;
 mod env;
 mod final_shader;
-mod font5x7;
 mod gpu_sort;
 mod gpu_types;
 mod mipmap;

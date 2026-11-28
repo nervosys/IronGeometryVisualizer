@@ -205,6 +205,21 @@ fn wgpu_cases() -> Vec<Case> {
             }),
         );
     }
+    // Larger, so the tick values along the receding edges have room.
+    v.push(Case {
+        name: "axes_grid_labels",
+        size: (480, 300),
+        threshold: RASTER,
+        setup: Box::new(|s, m| {
+            open(s, &m.sphere_stl, false)?;
+            ex(
+                s,
+                "set_camera",
+                json!({"eye": [5.0, 2.6, 6.6], "target": [0.0, -0.35, 0.0], "up": [0.0, 1.0, 0.0], "fov_y_deg": 30.0}),
+            )?;
+            ex(s, "set_options", json!({"options": {"axes_grid": true, "anti_aliasing": "none"}}))
+        }),
+    });
     v
 }
 

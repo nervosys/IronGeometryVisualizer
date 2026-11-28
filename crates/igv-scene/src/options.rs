@@ -220,11 +220,11 @@ pub struct RenderOptions {
     /// the grid plane. Offscreen renders only (the window does not draw it).
     pub grid_reflection: f32,
     /// F3D `--axes-grid` (`render.axes_grid`): gridlines on the back faces of the model's bounding box (VTK cube
-    /// axes style, without the labels).
+    /// axes style) with tick values and axis names.
     pub axes_grid: bool,
     /// F3D `-z`, `--fps` (`ui.fps`): FPS counter overlay (window only).
     pub fps: bool,
-    /// F3D `-n`, `--filename` (`ui.filename`): file name overlay (window only).
+    /// F3D `-n`, `--filename` (`ui.filename`): file name overlay (window, and offscreen frames at the top centre).
     pub filename: bool,
     /// F3D `-m`, `--metadata` (`ui.metadata`): scene metadata overlay (window only).
     pub metadata: bool,
@@ -235,13 +235,16 @@ pub struct RenderOptions {
     pub notifications: bool,
     /// F3D `--font-file` (`ui.font_file`): TrueType or OpenType font for the overlay text (window only).
     pub font_file: Option<String>,
-    /// F3D `--font-scale` (`ui.font_scale`): overlay text scale (window only).
+    /// F3D `--font-scale` (`ui.font_scale`): overlay text scale (window, and the offscreen scalar bar, axes grid and
+    /// file name text).
     pub font_scale: f32,
-    /// F3D `--font-color` (`ui.font_color`): overlay text colour, sRGB as written (window only).
+    /// F3D `--font-color` (`ui.font_color`): overlay text colour, sRGB as written (window and offscreen text).
     pub font_color: [f32; 3],
-    /// F3D `--backdrop-color` (`ui.backdrop.color`): colour behind overlay text, sRGB as written (window only).
+    /// F3D `--backdrop-color` (`ui.backdrop.color`): colour behind overlay text, sRGB as written (window, and the
+    /// offscreen axes grid and file name text).
     pub backdrop_color: [f32; 3],
-    /// F3D `--backdrop-opacity` (`ui.backdrop.opacity`): opacity of the backdrop (window only).
+    /// F3D `--backdrop-opacity` (`ui.backdrop.opacity`): opacity of the backdrop (window, and the offscreen axes grid
+    /// and file name text).
     pub backdrop_opacity: f32,
     /// F3D `--dpi-aware` (`ui.dpi_aware`): scale the initial window size by the display scale factor. Overlay text is
     /// always scaled by it (window only).

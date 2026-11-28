@@ -1445,6 +1445,71 @@ fn axes_grid_draws_bounding_box_lines() {
     });
 }
 
+/// Offscreen frames carry the axes-grid tick values and axis names, placed from the window's anchors, in the font
+/// colour on the backdrop box (or outlined when the backdrop is transparent).
+#[test]
+fn axes_grid_labels_are_stamped_offscreen() {
+    use igv_render_wgpu::axes_grid::{axes_grid_screen_labels, label_scales, place_labels};
+    with_renderer(|r| {
+        let scene = sphere_scene(1.0, [0.0; 3]);
+        let cam = Camera { eye: [5.0, 3.5, 7.0], target: [0.0, -0.3, 0.0], ..Default::default() };
+        let (w, h) = (320u32, 240u32);
+        let mut o = opts(w, h);
+        o.anti_aliasing = AntiAliasing::None;
+        o.axes_grid = true;
+        o.font_color = [1.0, 0.0, 0.0];
+        o.backdrop_color = [0.0, 0.5, 0.0];
+        o.backdrop_opacity = 1.0;
+        let img = render(r, &scene, &cam, &o).image;
+        save_png("axes_grid_labels", &img);
+        let labels = axes_grid_screen_labels(&r.scene_bounds(&scene), &cam, w, h);
+        let texts: Vec<&str> = labels.iter().filter(|l| l.axis == 0).map(|l| l.text.as_str()).collect();
+        assert_eq!(texts.len(), 7);
+        assert_eq!((texts[0].trim_end_matches('0'), texts[6]), ("-1.", "X"));
+        // Every label that lands inside the frame has red ink near its placed centre, on the green backdrop.
+        let (tick, name) = label_scales(w, h, 1.0);
+        let sizes: Vec<[f32; 2]> = labels
+            .iter()
+            .map(|l| {
+                let k = if l.is_name { name } else { tick };
+                let pad = 2 * (k + 1);
+                [(igv_scene::text::text_width(&l.text, k) + pad) as f32, (7 * k + pad) as f32]
+            })
+            .collect();
+        let near = |img: &igv_scene::Image, c: [f32; 2], rgb: [u8; 3]| {
+            let (cx, cy) = (c[0] as i64, c[1] as i64);
+            (-4..=4).any(|dy| {
+                (-12..=12).any(|dx| {
+                    let (x, y) = (cx + dx, cy + dy);
+                    x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h) && {
+                        let p = pixel(img, x as u32, y as u32);
+                        [p[0], p[1], p[2]] == rgb
+                    }
+                })
+            })
+        };
+        let mut inside = 0;
+        for (l, c) in labels.iter().zip(place_labels(&labels, &sizes, (2 * tick) as f32)) {
+            if c[0] < 12.0 || c[1] < 6.0 || c[0] > (w - 12) as f32 || c[1] > (h - 6) as f32 {
+                continue;
+            }
+            inside += 1;
+            assert!(near(&img, c, [255, 0, 0]), "no text for {l:?} at {c:?}");
+            assert!(near(&img, c, [0, 128, 0]), "no backdrop for {l:?} at {c:?}");
+        }
+        assert!(inside >= 15, "only {inside} labels inside the frame");
+        // A transparent backdrop outlines the text instead; no labels without the axes grid.
+        let mut bare = o.clone();
+        bare.backdrop_opacity = 0.0;
+        let bare = render(r, &scene, &cam, &bare).image;
+        assert!(bare.rgba8.chunks_exact(4).any(|p| p[..3] == [255, 0, 0]));
+        assert!(!bare.rgba8.chunks_exact(4).any(|p| p[..3] == [0, 128, 0]));
+        let mut off = o.clone();
+        off.axes_grid = false;
+        assert!(!render(r, &scene, &cam, &off).image.rgba8.chunks_exact(4).any(|p| p[..3] == [255, 0, 0]));
+    });
+}
+
 #[test]
 fn component_selection_changes_the_colouring() {
     with_renderer(|r| {

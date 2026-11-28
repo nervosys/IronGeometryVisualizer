@@ -19,6 +19,7 @@ pub mod probe;
 pub mod report;
 pub mod scene;
 pub mod streamlines;
+pub mod text;
 pub mod volume;
 pub mod volume_render;
 
