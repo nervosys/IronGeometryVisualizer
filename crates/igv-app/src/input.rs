@@ -143,9 +143,12 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::N if mods.shift => set(json!({"hdri_filename": !o.hdri_filename})),
         Key::N => set(json!({"filename": !o.filename})),
         Key::M => set(json!({"metadata": !o.metadata})),
-        Key::I => Some(Action::ToggleInfo),
+        // F3D: V toggles volume rendering and I inverts its opacity function; the igv info panel moves to Shift + I.
+        Key::I if mods.shift => Some(Action::ToggleInfo),
+        Key::I => set(json!({"volume_inverse": !o.volume_inverse})),
         Key::Z => set(json!({"fps": !o.fps})),
         Key::V if mods.shift => cmd("cycle_verbose_level", json!({})),
+        Key::V => cmd("toggle_volume_rendering", json!({})),
         Key::ArrowLeft => Some(Action::StepFile { forward: false, keep_camera: false }),
         Key::ArrowRight => Some(Action::StepFile { forward: true, keep_camera: false }),
         Key::ArrowUp => cmd("reload", json!({})),
@@ -313,7 +316,9 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("F", "HDRI ambient lighting"),
     ("F11", "Full screen"),
     ("H", "Cheat sheet"),
-    ("I", "Info panel"),
+    ("V", "Volume rendering (forces colouring)"),
+    ("I", "Invert the volume opacity function"),
+    ("Shift+I", "Info panel"),
     ("N / Shift+N", "File name / HDRI file name"),
     ("M", "Scene metadata"),
     ("Z", "FPS counter"),
@@ -350,7 +355,9 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Scene", "M", "Toggle the metadata"),
     ("Scene", "Shift+N", "Toggle the HDRI file name"),
     ("Scene", "Z", "Toggle the FPS counter"),
-    ("Scene", "I", "Toggle the info panel (igv)"),
+    ("Scene", "V", "Toggle volume rendering"),
+    ("Scene", "I", "Toggle inverse volume opacity"),
+    ("Scene", "Shift+I", "Toggle the info panel (igv)"),
     ("Scene", "R", "Toggle ray tracing"),
     ("Scene", "D", "Toggle denoising when ray tracing"),
     ("Scene", "O", "Cycle the point sprites type"),
@@ -755,7 +762,9 @@ mod tests {
         assert_eq!(opts(act(Key::N, Modifiers::SHIFT, &o)), json!({"hdri_filename": true}));
         assert_eq!(opts(act(Key::M, n, &o)), json!({"metadata": true}));
         assert_eq!(opts(act(Key::K, Modifiers::CTRL, &o)), json!({"notifications": true}));
-        assert_eq!(act(Key::I, n, &o), Some(Action::ToggleInfo));
+        assert_eq!(act(Key::I, Modifiers::SHIFT, &o), Some(Action::ToggleInfo));
+        assert_eq!(opts(act(Key::I, n, &o)), json!({"volume_inverse": true}));
+        assert_eq!(act(Key::V, n, &o), Some(Action::Command { name: "toggle_volume_rendering", params: json!({}) }));
         o.fps = true;
         o.notifications = true;
         assert_eq!(opts(act(Key::Z, n, &o)), json!({"fps": false}));

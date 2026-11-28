@@ -49,6 +49,9 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("model.scivis.range", "scalar_range", Conv::Plain),
     ("model.scivis.colormap", "colormap", Conv::Plain),
     ("model.scivis.discretization", "colormap_discretization", Conv::Component),
+    ("model.scivis.opacity_map", "volume_opacity_map", Conv::Plain),
+    ("model.volume.enable", "volume", Conv::Plain),
+    ("model.volume.inverse", "volume_inverse", Conv::Plain),
     ("render.line_width", "line_width", Conv::Plain),
     ("render.point_size", "point_size", Conv::Plain),
     ("model.normal_glyphs.enable", "normal_glyphs", Conv::Plain),
@@ -202,6 +205,7 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
                     | "texture_normal"
                     | "texture_matcap"
                     | "backface_type"
+                    | "volume_opacity_file"
             ) =>
             {
                 Ok(json!(value))

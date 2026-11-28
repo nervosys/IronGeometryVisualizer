@@ -300,6 +300,25 @@ struct Cli {
     /// they load, as F3D does while playing) (igv; the `coloring_range` command).
     #[arg(long = "coloring-range-mode")]
     coloring_range_mode: Option<String>,
+    /// Direct volume rendering of the volume cells (F3D -v/--volume): the colouring array is resampled onto a grid and
+    /// ray marched. Forces colouring (the first array unless --coloring-array is given). Surfaces stay drawn: hide the
+    /// boundary to look inside. V toggles it in the window.
+    #[arg(long = "volume", short = 'v')]
+    volume: bool,
+    /// Invert the volume opacity function (F3D -i/--volume-inverse). I toggles it in the window.
+    #[arg(long = "volume-inverse", short = 'i')]
+    volume_inverse: bool,
+    /// Volume opacity map: `value,opacity` pairs, values normalised to the colouring range (F3D
+    /// --volume-opacity-map; default 0,0,1,1).
+    #[arg(long = "volume-opacity-map", allow_hyphen_values = true)]
+    volume_opacity_map: Option<String>,
+    /// Image whose first row is the volume opacity over the colouring range; replaces --volume-opacity-map (F3D
+    /// --volume-opacity-file). A path, file name or stem, searched like colormap files.
+    #[arg(long = "volume-opacity-file")]
+    volume_opacity_file: Option<String>,
+    /// Grid nodes along the longest side of the resampled volume (igv; 8 to 512, default 192).
+    #[arg(long = "volume-resolution")]
+    volume_resolution: Option<u32>,
     /// Animated flow along line meshes (igv extension): dashes move along streamlines, field lines and pathlines
     /// towards increasing `integration time` (or `particle time`, `arc length`; see --flow-array). The window redraws
     /// continuously while it is on; --output renders the dashes at --flow-time.
@@ -465,6 +484,8 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.loading_progress, "loader_progress"),
         (cli.dpi_aware, "dpi_aware"),
         (cli.flow_animation, "flow_animation"),
+        (cli.volume, "volume"),
+        (cli.volume_inverse, "volume_inverse"),
     ] {
         if flag {
             o.insert(key.into(), json!(true));
@@ -665,6 +686,31 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     if let Some(a) = &cli.flow_array {
         o.insert("flow_array".into(), json!(a));
     }
+    if let Some(m) = &cli.volume_opacity_map {
+        let v: Result<Vec<f64>, _> = m.split([',', ' ']).filter(|t| !t.is_empty()).map(str::parse::<f64>).collect();
+        match v {
+            Ok(v) if v.iter().all(|x| x.is_finite()) => {
+                o.insert("volume_opacity_map".into(), json!(v));
+            }
+            _ => {
+                return Err(CommandError::new(
+                    "invalid_params",
+                    format!("--volume-opacity-map expects comma-separated numbers, got '{m}'"),
+                ));
+            }
+        }
+    }
+    if let Some(f) = &cli.volume_opacity_file {
+        o.insert("volume_opacity_file".into(), json!(f));
+    }
+    if let Some(r) = cli.volume_resolution {
+        let lo = igv_scene::volume_render::MIN_RESOLUTION;
+        let hi = igv_scene::volume_render::MAX_RESOLUTION;
+        if !(lo..=hi).contains(&r) {
+            return Err(CommandError::new("invalid_params", format!("--volume-resolution must be in [{lo}, {hi}]")));
+        }
+        o.insert("volume_resolution".into(), json!(r));
+    }
     for (value, key, flag, positive) in [
         (cli.flow_speed, "flow_speed", "--flow-speed", false),
         (cli.flow_spacing, "flow_spacing", "--flow-spacing", true),
@@ -857,7 +903,7 @@ fn finish_loaded_scene(cli: &Cli, session: &mut Session) -> Result<(), CommandEr
     if let Some(d) = &cli.camera_direction {
         let v = parse_list(d, 3, "--camera-direction")?;
         let cam = igv_scene::Camera::looking_aspect_frac(
-            &session.scene.bounds(),
+            &session.view_bounds(),
             glam::DVec3::new(v[0], v[1], v[2]),
             glam::DVec3::from(session.options.up.vector()),
             f64::from(session.options.width.max(1)) / f64::from(session.options.height.max(1)),

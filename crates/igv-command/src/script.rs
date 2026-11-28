@@ -89,6 +89,7 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "cycle_anti_aliasing",
     "cycle_point_sprites",
     "cycle_verbose_level",
+    "toggle_volume_rendering",
     "take_minimal_screenshot",
     "increase_opacity",
     "decrease_opacity",
@@ -222,7 +223,7 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             };
             one(name, json!({"frame": frame, "relative": relative}))
         }
-        "cycle_point_sprites" | "cycle_verbose_level" => {
+        "cycle_point_sprites" | "cycle_verbose_level" | "toggle_volume_rendering" => {
             argc(name, args, 0, 0).map_err(bad)?;
             one(name, json!({}))
         }

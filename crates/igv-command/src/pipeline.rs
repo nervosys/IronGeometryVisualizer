@@ -68,13 +68,18 @@ fn range_key(options: &igv_scene::RenderOptions, scene: &Scene) -> Option<RangeK
     if component == ColorComponent::Direct {
         return None;
     }
-    let all = igv_scene::coloring::collect_arrays(scene);
+    let all = igv_scene::coloring::collect_arrays_with(scene, volumes_drawn(options, scene));
     let array = igv_scene::coloring::resolve(&all, name, options.coloring_by_cells)?;
     Some(RangeKey { name: array.name.clone(), cells: array.cells, component: component.index() })
 }
 
+/// Volume rendering draws the volumes, so their arrays and ranges count (the raster backend only).
+fn volumes_drawn(options: &igv_scene::RenderOptions, scene: &Scene) -> bool {
+    options.volume && !options.raytracing && !scene.volumes.is_empty()
+}
+
 /// The range of the keyed array over every mesh and point set, as the renderer computes the automatic range.
-fn scene_range(scene: &Scene, key: &RangeKey) -> Option<[f32; 2]> {
+fn scene_range(scene: &Scene, key: &RangeKey, volumes: bool) -> Option<[f32; 2]> {
     let want = if key.cells { ScalarLocation::Cell } else { ScalarLocation::Point };
     let find = |arrays: &[ScalarArray]| -> Option<[f32; 2]> {
         let a = arrays
@@ -85,7 +90,8 @@ fn scene_range(scene: &Scene, key: &RangeKey) -> Option<[f32; 2]> {
     };
     let meshes = scene.meshes.iter().map(|m| find(&m.scalars));
     let points = scene.points.iter().map(|p| find(&p.scalars));
-    meshes.chain(points).fold(None, merge)
+    let vols = scene.volumes.iter().filter(|_| volumes).map(|v| find(&v.scalars));
+    meshes.chain(points).chain(vols).fold(None, merge)
 }
 
 impl Session {
@@ -214,11 +220,12 @@ impl Session {
     /// Update a union range: start again when the colouring key changed, and with `merge_scene` add the current scene.
     pub(crate) fn refresh_union(&mut self, merge_scene: bool) {
         let Some(mut u) = self.union_range.take() else { return };
+        let volumes = volumes_drawn(&self.options, &self.scene);
         if let Some(key) = range_key(&self.options, &self.scene) {
             if u.key.as_ref() != Some(&key) {
-                u = UnionRange { range: scene_range(&self.scene, &key), key: Some(key), snapshots: 1 };
+                u = UnionRange { range: scene_range(&self.scene, &key, volumes), key: Some(key), snapshots: 1 };
             } else if merge_scene {
-                u.range = merge(u.range, scene_range(&self.scene, &key));
+                u.range = merge(u.range, scene_range(&self.scene, &key, volumes));
                 u.snapshots += 1;
             }
         }
@@ -295,7 +302,8 @@ impl Session {
             }
             let mut scratch = self.file_load().scratch();
             scratch.load_file_group(Some(group), true)?;
-            range = merge(range, scene_range(&scratch.scene, &key));
+            let volumes = volumes_drawn(&self.options, &scratch.scene);
+            range = merge(range, scene_range(&scratch.scene, &key, volumes));
             scanned += 1;
         }
         if let Some(u) = self.union_range.as_mut() {

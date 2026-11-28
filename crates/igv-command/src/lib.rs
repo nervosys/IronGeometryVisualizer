@@ -206,6 +206,11 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({"target": {"type": "string", "enum": ["field", "array", "component"]}}), &["target"]),
         },
         CommandSpec {
+            name: "toggle_volume_rendering",
+            summary: "Toggle volume rendering (F3D V key, `model.volume.enable`): the volumes are resampled and ray marched, coloured by the colouring array (the first one when colouring is off). Returns the new state and the colouring description.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
             name: "print_coloring_info",
             summary: "Describe the scalar colouring in effect (field, array, component) and list the arrays available on points and cells; `text` is F3D's one-line wording.",
             params: obj(json!({}), &[]),
@@ -805,15 +810,30 @@ impl Session {
                 let target = igv_scene::ColoringTarget::parse(t).ok_or_else(|| {
                     CommandError::params(format!("cycle_coloring takes field, array or component, got '{t}'"))
                 })?;
-                let all = igv_scene::coloring::collect_arrays(&self.scene);
-                let next =
+                let all = self.coloring_arrays();
+                let mut next =
                     igv_scene::coloring::cycle(&all, &igv_scene::ColoringState::from_options(&self.options), target);
+                // F3D: the array cycle loops back to no colouring, unless volume rendering forces colouring.
+                if self.volume_rendering() && target == igv_scene::ColoringTarget::Array && next.array.is_none() {
+                    next = igv_scene::coloring::cycle(&all, &next, target);
+                }
                 next.apply_to(&mut self.options);
                 Ok(self.coloring_info(&all))
             }
             "print_coloring_info" => {
-                let all = igv_scene::coloring::collect_arrays(&self.scene);
+                let all = self.coloring_arrays();
                 Ok(self.coloring_info(&all))
+            }
+            "toggle_volume_rendering" => {
+                self.options.volume = !self.options.volume;
+                let all = self.coloring_arrays();
+                let mut out = self.coloring_info(&all);
+                out["volume"] = json!(self.options.volume);
+                if self.options.volume && self.scene.volumes.is_empty() {
+                    // F3D logs "Cannot use volume with this data".
+                    out["warning"] = json!("the scene has no volume cells; volume rendering draws nothing");
+                }
+                Ok(out)
             }
             "alias" => {
                 let name = p.get("name").and_then(Value::as_str);
@@ -902,7 +922,7 @@ impl Session {
                     ViewKind::parse(name).ok_or_else(|| CommandError::params(format!("unknown view '{name}'")))?;
                 let up = DVec3::from(self.options.up.vector());
                 let aspect = self.aspect();
-                self.camera.set_view_frac(view, up, &self.scene.bounds(), aspect, self.options.fit_fraction());
+                self.camera.set_view_frac(view, up, &self.view_bounds(), aspect, self.options.fit_fraction());
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "run_script" => self.run_script(str_param(p, "text")?),
@@ -989,7 +1009,7 @@ impl Session {
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "fit" => {
-                self.camera.fit_aspect_frac(&self.scene.bounds(), self.aspect(), self.options.fit_fraction());
+                self.camera.fit_aspect_frac(&self.view_bounds(), self.aspect(), self.options.fit_fraction());
                 Ok(serde_json::to_value(self.camera).unwrap_or(Value::Null))
             }
             "reset_camera" => {
@@ -1061,10 +1081,24 @@ impl Session {
         }
     }
 
+    /// Whether volume rendering is on for this session (the raster backend; F3D gives ray tracing precedence).
+    fn volume_rendering(&self) -> bool {
+        self.options.volume && !self.options.raytracing && !self.scene.volumes.is_empty()
+    }
+
+    /// The arrays colouring can use: those of the meshes and point sets, and of the volumes while they are drawn.
+    fn coloring_arrays(&self) -> Vec<igv_scene::ColorArray> {
+        igv_scene::coloring::collect_arrays_with(&self.scene, self.volume_rendering())
+    }
+
     /// The colouring settings and the available arrays, as `print_coloring_info` and `cycle_coloring` report them.
     fn coloring_info(&self, all: &[igv_scene::ColorArray]) -> Value {
         use igv_scene::coloring::{arrays_at, describe, resolve};
-        let st = igv_scene::ColoringState::from_options(&self.options);
+        let mut st = igv_scene::ColoringState::from_options(&self.options);
+        if self.volume_rendering() && st.array.is_none() {
+            // Volume rendering forces colouring with the first array.
+            st.array = Some(String::new());
+        }
         let cur = st.array.as_deref().and_then(|n| resolve(all, n, st.by_cells));
         let list = |cells: bool| -> Vec<Value> {
             arrays_at(all, cells).iter().map(|a| json!({"name": a.name, "components": a.components})).collect()
@@ -1394,14 +1428,19 @@ impl Session {
         }
     }
 
+    /// The bounds the camera frames: the visible instances, plus the volumes while volume rendering draws them.
+    pub fn view_bounds(&self) -> igv_scene::Aabb {
+        self.scene.view_bounds(self.options.volume && !self.options.raytracing)
+    }
+
     pub fn reset_camera(&mut self) {
         let proj = self.camera.projection;
         let fraction = self.options.fit_fraction();
         self.camera =
-            Camera::default_for_aspect_frac(&self.scene.bounds(), self.options.up.vector(), self.aspect(), fraction);
+            Camera::default_for_aspect_frac(&self.view_bounds(), self.options.up.vector(), self.aspect(), fraction);
         if let Projection::Orthographic { .. } = proj {
             self.camera.projection = Projection::Orthographic { height: 1.0 };
-            self.camera.fit_aspect_frac(&self.scene.bounds(), self.aspect(), fraction);
+            self.camera.fit_aspect_frac(&self.view_bounds(), self.aspect(), fraction);
         }
     }
 
