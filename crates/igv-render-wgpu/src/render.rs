@@ -101,9 +101,19 @@ struct Run {
 }
 
 enum AuxKind {
-    PointChunk { set: usize, chunk: usize },
-    MeshPoints { mesh: usize },
-    Segments { mesh: usize, edges: bool },
+    PointChunk {
+        set: usize,
+        chunk: usize,
+    },
+    MeshPoints {
+        mesh: usize,
+    },
+    /// `flow`: bind the mesh's flow parameter (animated dashes) instead of the dummy.
+    Segments {
+        mesh: usize,
+        edges: bool,
+        flow: bool,
+    },
 }
 
 struct Aux {
@@ -138,6 +148,8 @@ pub struct WgpuRenderer {
     /// Images of the `--texture-*` overrides, by `path|srgb` (`None`: failed to load).
     override_tex: HashMap<String, Option<(wgpu::Texture, wgpu::TextureView)>>,
     scalar_cache: Option<(u64, Option<(f32, f32)>)>,
+    /// Group 3 of line draws without a flow parameter.
+    flow_dummy_bg: wgpu::BindGroup,
     targets: Option<Targets>,
     shadow: Option<Tex>,
     frame_buf: wgpu::Buffer,
@@ -290,6 +302,7 @@ impl WgpuRenderer {
         let post_buf = mk("post params", std::mem::size_of::<PostParams>() as u64, uni);
         let grid_buf = mk("grid", std::mem::size_of::<GridUniform>() as u64, uni);
         let axes_grid_buf = mk("axes grid", std::mem::size_of::<AxesGridUniform>() as u64, uni);
+        let flow_dummy_bg = flow_bind_group(&device, &layouts.flow, &defaults.dummy_storage);
         Self {
             mipgen: MipGen::new(&device),
             ibl: IblGpu::new(&device),
@@ -312,6 +325,7 @@ impl WgpuRenderer {
             cmap_key: String::new(),
             override_tex: HashMap::new(),
             scalar_cache: None,
+            flow_dummy_bg,
             targets: None,
             shadow: None,
             frame_buf,
@@ -1203,6 +1217,7 @@ impl WgpuRenderer {
             scalar_on && ColorComponent::from_option(options.scalar_component) == ColorComponent::Direct;
         let scalar_bar = options.scalar_bar && scalar_on && !scalar_direct;
         let mirror = self.mirror;
+        let flow_prefs: Option<Vec<&str>> = options.flow_animation.then(|| options.flow_arrays());
         for inst in scene.instances.iter().filter(|i| i.visible) {
             let m_world = mirror.map_or_else(|| inst.matrix(), |r| r * inst.matrix());
             let mat_idx = inst.material.filter(|&i| i < scene.materials.len()).unwrap_or(default_mat);
@@ -1266,8 +1281,13 @@ impl WgpuRenderer {
                     }
                     if g.lines.is_some() && ensure_pos_buffer(&ctx, g, mesh) {
                         ensure_mesh_bg(&ctx, g);
+                        let flow = flow_prefs.as_ref().is_some_and(|names| ensure_flow(&ctx, g, mesh, names));
+                        let spacing =
+                            if flow { g.flow.as_ref().map_or(1.0, |f| f.spacing(options.flow_spacing)) } else { 0.0 };
+                        let flags =
+                            if point_scalars { INST_FLAG_SCALAR } else { 0 } | if flow { INST_FLAG_FLOW } else { 0 };
                         aux.push(Aux {
-                            kind: AuxKind::Segments { mesh: mi, edges: false },
+                            kind: AuxKind::Segments { mesh: mi, edges: false, flow },
                             offset: (uniforms.len() as u64 * stride) as u32,
                             scalar: point_scalars,
                         });
@@ -1277,8 +1297,8 @@ impl WgpuRenderer {
                         };
                         uniforms.push(DrawUniform {
                             color: line_color,
-                            params: [options.line_width.max(0.5) * ps, 0.0, 0.0, 0.0],
-                            misc: [if point_scalars { INST_FLAG_SCALAR } else { 0 }, 0, 0, 0],
+                            params: [options.line_width.max(0.5) * ps, 0.0, 0.0, spacing],
+                            misc: [flags, 0, 0, 0],
                             ..uniform_base
                         });
                     }
@@ -1286,7 +1306,7 @@ impl WgpuRenderer {
                     {
                         ensure_mesh_bg(&ctx, g);
                         aux.push(Aux {
-                            kind: AuxKind::Segments { mesh: mi, edges: true },
+                            kind: AuxKind::Segments { mesh: mi, edges: true, flow: false },
                             offset: (uniforms.len() as u64 * stride) as u32,
                             scalar: false,
                         });
@@ -1661,6 +1681,12 @@ impl WgpuRenderer {
             edge_color: [options.edge_color[0], options.edge_color[1], options.edge_color[2], 1.0],
             ov0: [ef[0], ef[1], ef[2], options.normal_scale.unwrap_or(1.0)],
             ov1: [options.base_ior.unwrap_or(1.5), 0.0, 0.0, 0.0],
+            flow: [
+                options.flow_phase(),
+                if options.flow_dash.is_finite() { options.flow_dash.clamp(0.01, 1.0) } else { 0.35 },
+                0.0,
+                0.0,
+            ],
             misc3: [shadow_texel, 0.0008, (diag * 0.05) as f32, 1.5],
             misc4: if scalar_bar {
                 let bw = 22.0 * ps;
@@ -2034,12 +2060,14 @@ impl WgpuRenderer {
                         pass.set_vertex_buffer(0, g.vbuf.slice(..));
                         pass.draw(0..4, 0..g.vcount);
                     }
-                    AuxKind::Segments { mesh, edges } => {
+                    AuxKind::Segments { mesh, edges, flow } => {
                         let Some(Some(g)) = sg.meshes.get(mesh) else { continue };
                         let seg = if edges { g.edges.as_ref() } else { g.lines.as_ref() };
                         let bg = if a.scalar { g.scalar.as_ref().map(|s| &s.bg) } else { g.base_bg.as_ref() };
                         let (Some((buf, n)), Some(bg)) = (seg, bg) else { continue };
                         pass.set_bind_group(1, bg, &[]);
+                        let flow_bg = if flow { g.flow.as_ref().map(|f| &f.bg) } else { None };
+                        pass.set_bind_group(3, flow_bg.unwrap_or(&self.flow_dummy_bg), &[]);
                         pass.set_vertex_buffer(0, buf.slice(..));
                         pass.draw(0..6, 0..*n);
                     }

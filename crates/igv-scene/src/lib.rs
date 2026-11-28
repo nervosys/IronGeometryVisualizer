@@ -26,7 +26,7 @@ pub use camera::{Camera, Projection, ViewKind, environment_frame};
 pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
 pub use glyphs::{GlyphOptions, GlyphSample, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use options::{
-    AntiAliasing, BackfaceType, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
+    AntiAliasing, BackfaceType, FLOW_ARRAYS, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
     step_light_intensity,
 };
 pub use pathlines::{ParticleStop, PathOptions, Pathlines, TraceMode, pathlines};

@@ -42,6 +42,31 @@ pub struct MeshGpu {
     pub pos: Option<wgpu::Buffer>,
     pub base_bg: Option<wgpu::BindGroup>,
     pub scalar: Option<MeshScalar>,
+    /// Flow parameter of a line mesh, for animated dashes (uploaded on first use).
+    pub flow: Option<FlowGpu>,
+}
+
+/// The per-vertex flow parameter of a line mesh and its bind group (group 3 of the lines pipeline).
+pub struct FlowGpu {
+    /// Name of the array uploaded.
+    pub array: String,
+    /// Smallest and largest finite value.
+    pub range: (f32, f32),
+    pub _buf: wgpu::Buffer,
+    pub bg: wgpu::BindGroup,
+}
+
+impl FlowGpu {
+    /// Dash spacing: `spacing` when given and positive, else a twentieth of the parameter range.
+    pub fn spacing(&self, spacing: Option<f32>) -> f32 {
+        match spacing {
+            Some(s) if s.is_finite() && s > 0.0 => s,
+            _ => {
+                let span = self.range.1 - self.range.0;
+                if span.is_finite() && span > 0.0 { span / 20.0 } else { 1.0 }
+            }
+        }
+    }
 }
 
 pub struct PointChunk {
@@ -264,6 +289,7 @@ fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderE
         pos: None,
         base_bg: None,
         scalar: None,
+        flow: None,
     }))
 }
 
@@ -529,6 +555,54 @@ pub fn ensure_pos_buffer(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData) -> bool
     }));
     g.base_bg = None;
     true
+}
+
+/// The flow parameter array of a line mesh: the first name of `prefer` that is a one-component point array with one
+/// value per vertex.
+pub fn flow_array<'a>(m: &'a MeshData, prefer: &[&str]) -> Option<&'a igv_scene::ScalarArray> {
+    prefer.iter().find_map(|name| {
+        m.scalars.iter().find(|a| {
+            a.name == *name
+                && a.location == ScalarLocation::Point
+                && a.components == 1
+                && a.values.len() == m.positions.len()
+        })
+    })
+}
+
+/// Upload the flow parameter of a line mesh (see [`flow_array`]) unless it is already resident; false when the mesh
+/// has none. Non-finite values become 0.
+pub fn ensure_flow(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData, prefer: &[&str]) -> bool {
+    let Some(arr) = flow_array(m, prefer) else { return false };
+    if g.flow.as_ref().is_some_and(|f| f.array == arr.name) {
+        return true;
+    }
+    if (arr.values.len() * 4) as u64 > ctx.max_storage_binding || arr.values.is_empty() {
+        return false;
+    }
+    let vals: Vec<f32> = arr.values.iter().map(|v| if v.is_finite() { *v } else { 0.0 }).collect();
+    let range = arr
+        .values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    let buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("flow parameter"),
+        contents: bytemuck::cast_slice(&vals),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let bg = flow_bind_group(ctx.device, &ctx.layouts.flow, &buf);
+    g.flow = Some(FlowGpu { array: arr.name.clone(), range, _buf: buf, bg });
+    true
+}
+
+/// Bind group of a flow parameter buffer (or of a dummy buffer for lines without flow).
+pub fn flow_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buf: &wgpu::Buffer) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("flow bg"),
+        layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+    })
 }
 
 /// Triangle edge segments for the wireframe overlay (3 per triangle).

@@ -1763,3 +1763,85 @@ fn window_path_draws_grid_reflection() {
         assert_eq!(plain, zero);
     });
 }
+
+/// A horizontal line from x = -1 to 1 in 40 segments with `integration time` = x + 1.
+fn flow_line(with_time: bool) -> Scene {
+    let n = 41;
+    let xs: Vec<f32> = (0..n).map(|i| -1.0 + 2.0 * i as f32 / (n - 1) as f32).collect();
+    let mut m = MeshData {
+        name: "streamline".into(),
+        positions: xs.iter().map(|&x| [x, 0.0, 0.0]).collect(),
+        lines: (0..n as u32 - 1).flat_map(|i| [i, i + 1]).collect(),
+        line_color: Some([1.0; 3]),
+        ..Default::default()
+    };
+    if with_time {
+        m.scalars.push(ScalarArray {
+            name: "integration time".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: xs.iter().map(|x| x + 1.0).collect(),
+            units: Some("s".into()),
+        });
+    }
+    let mut s = Scene::new("flow");
+    s.add_mesh(m, None);
+    s
+}
+
+#[test]
+fn flow_dashes_move_along_lines_and_off_matches_plain_lines() {
+    with_renderer(|r| {
+        let mut cam = camera_at([0.0; 3], 3.0);
+        cam.projection = igv_scene::Projection::Orthographic { height: 2.5 };
+        let mut o = opts(200, 200);
+        o.line_width = 4.0;
+        o.tone_mapping = ToneMapping::None;
+        o.anti_aliasing = AntiAliasing::None;
+        let scene = flow_line(true);
+        // x in [-1.25, 1.25] maps to columns 0..200, the line is on row 100.
+        let col = |x: f32| (80.0 * x + 100.0).round() as u32;
+        let luma = |img: &igv_scene::Image, x: f32| pixel(img, col(x), 100)[0];
+
+        // Off: the flow options change nothing, and the array makes no difference.
+        let plain = render(r, &scene, &cam, &o);
+        let mut off = o.clone();
+        off.flow_time = 0.4;
+        off.flow_spacing = Some(0.5);
+        assert_eq!(diff_pixels(&plain.image, &render(r, &scene, &cam, &off).image), 0);
+        assert_eq!(diff_pixels(&plain.image, &render(r, &flow_line(false), &cam, &o).image), 0);
+        let full = coverage(&plain.image, BG);
+        assert!(full > 600, "line coverage {full}");
+
+        // On: spacing 0.5 s, half of each period lit, one period per second.
+        let mut on = o.clone();
+        on.flow_animation = true;
+        on.flow_spacing = Some(0.5);
+        on.flow_dash = 0.5;
+        on.flow_speed = 1.0;
+        let t0 = render(r, &scene, &cam, &on);
+        let lit = coverage(&t0.image, BG) as f32 / full as f32;
+        assert!((0.35..0.65).contains(&lit), "dashes cover {lit} of the line");
+        // Lit where x + 1 is in [0, 0.25) + 0.5 k; the head of a dash is brighter than its tail.
+        assert!(luma(&t0.image, -0.95) > 0 && luma(&t0.image, -0.7) == 0);
+        assert!(luma(&t0.image, -0.78) > luma(&t0.image, -0.97), "head brighter than tail");
+        save_png("flow_dashes_t0", &t0.image);
+
+        // A quarter period later the dashes moved towards increasing time by 0.125 s.
+        let mut later = on.clone();
+        later.flow_time = 0.25;
+        let t1 = render(r, &scene, &cam, &later);
+        assert!(diff_pixels(&t0.image, &t1.image) > 100, "the phase changes the picture");
+        assert!(luma(&t1.image, -0.95) == 0 && luma(&t1.image, -0.7) > 0);
+        save_png("flow_dashes_t025", &t1.image);
+
+        // One whole period later the picture repeats; a mesh without a flow array stays a plain line.
+        later.flow_time = 1.0;
+        assert_eq!(diff_pixels(&t0.image, &render(r, &scene, &cam, &later).image), 0);
+        assert_eq!(diff_pixels(&plain.image, &render(r, &flow_line(false), &cam, &on).image), 0);
+        // The array list picks the parameter: an array the mesh lacks means no dashes.
+        let mut other = on.clone();
+        other.flow_array = Some("particle time".into());
+        assert_eq!(diff_pixels(&plain.image, &render(r, &scene, &cam, &other).image), 0);
+    });
+}

@@ -69,6 +69,8 @@ pub struct Layouts {
     pub env_res: wgpu::BindGroupLayout,
     pub material: wgpu::BindGroupLayout,
     pub geom: wgpu::BindGroupLayout,
+    /// Per-vertex flow parameter of a line mesh (animated flow dashes).
+    pub flow: wgpu::BindGroupLayout,
     pub cmap: wgpu::BindGroupLayout,
     pub grid: wgpu::BindGroupLayout,
     pub axes_grid: wgpu::BindGroupLayout,
@@ -168,6 +170,7 @@ impl Layouts {
                 ],
             ),
             geom: bgl("geometry", &[entry(0, S::VERTEX, storage_ro()), entry(1, S::VERTEX, storage_ro())]),
+            flow: bgl("flow", &[entry(0, S::VERTEX, storage_ro())]),
             cmap: bgl(
                 "colormap",
                 &[
@@ -620,7 +623,7 @@ impl Pipelines {
             }
             PipeKey::Lines => {
                 let m = self.module(device, "lines");
-                let lay = layout("lines layout", &[&l.frame, &l.geom, &l.cmap]);
+                let lay = layout("lines layout", &[&l.frame, &l.geom, &l.cmap, &l.flow]);
                 let seg_attrs =
                     [wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x2, offset: 0, shader_location: 0 }];
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

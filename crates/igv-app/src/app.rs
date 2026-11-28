@@ -176,6 +176,8 @@ struct App<'a> {
     final_since: Option<(u64, Instant)>,
     /// A final shader that reads `time` is active, so frames are redrawn continuously.
     final_animating: bool,
+    /// Animated flow dashes are on: (when they were turned on, `flow_time` then). Frames are redrawn continuously.
+    flow_since: Option<(Instant, f32)>,
     // pointer
     was_down: bool,
     drag_ok: bool,
@@ -238,6 +240,7 @@ impl<'a> App<'a> {
             last_redraw: now,
             final_since: None,
             final_animating: false,
+            flow_since: None,
             fps: 0.0,
             was_down: false,
             drag_ok: false,
@@ -953,11 +956,24 @@ impl<'a> App<'a> {
         uses_time
     }
 
+    /// Advance `flow_time` while animated flow is on (from its value when it was turned on, so a `--flow-time` start
+    /// holds) and report whether it is on, in which case redraws must continue.
+    fn update_flow_time(&mut self) -> bool {
+        if !self.session.options.flow_animation {
+            self.flow_since = None;
+            return false;
+        }
+        let (since, base) = *self.flow_since.get_or_insert((Instant::now(), self.session.options.flow_time));
+        self.session.options.flow_time = base + since.elapsed().as_secs_f32();
+        true
+    }
+
     fn render_scene(&mut self, g: &mut Gfx) {
         let recreated = g.ensure_scene_tex();
         self.session.options.width = g.config.width;
         self.session.options.height = g.config.height;
-        let animating = self.update_final_shader_time();
+        let flowing = self.update_flow_time();
+        let animating = self.update_final_shader_time() || flowing;
         let changed = self.dirty || recreated || animating;
 
         if !self.session.options.raytracing {
@@ -1109,7 +1125,8 @@ impl<'a> App<'a> {
                 eprintln!("igv: first frame {ms:.0} ms after event loop start ({})", g.adapter_name);
             }
         }
-        if repaint.is_zero() || self.final_animating || (rendered && (self.ui.info || self.session.options.fps)) {
+        let animating = self.final_animating || self.flow_since.is_some();
+        if repaint.is_zero() || animating || (rendered && (self.ui.info || self.session.options.fps)) {
             g.window.request_redraw();
         } else if repaint < Duration::from_secs(3600) {
             let t = Instant::now() + repaint;

@@ -1,14 +1,20 @@
 // Screen-space thick lines. One quad per segment; endpoints are fetched from a position storage buffer.
+// Animated flow (draw.misc.x bit 2): a per-vertex flow parameter cuts the line into dashes that move towards
+// increasing parameter values with the frame's flow phase; each dash fades from its head to its tail.
 
 @group(1) @binding(0) var<storage, read> scalars: array<f32>;
 @group(1) @binding(1) var<storage, read> positions: array<f32>;
 @group(2) @binding(0) var cmap_lut: texture_2d<f32>;
 @group(2) @binding(1) var cmap_samp: sampler;
+@group(3) @binding(0) var<storage, read> flow_param: array<f32>;
+
+const DRAW_FLOW: u32 = 4u;
 
 struct LOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) value: vec3<f32>,
     @location(1) @interpolate(flat) has_value: u32,
+    @location(2) flow: f32,
 };
 
 fn fetch(i: u32) -> vec3<f32> {
@@ -44,16 +50,24 @@ fn vs_line(@builtin(vertex_index) vid: u32, @location(0) seg: vec2<u32>) -> LOut
             }
         }
     }
+    var fa = 0.0;
+    var fb = 0.0;
+    if ((draw.misc.x & DRAW_FLOW) != 0u) {
+        fa = flow_param[seg.x];
+        fb = flow_param[seg.y];
+    }
     // Clip endpoint values along with positions. Packed direct colours have already been decoded.
     if (a.w < eps) {
         let t = (eps - a.w) / (b.w - a.w);
         a = mix(a, b, t);
         va = mix(va, vb, t);
+        fa = mix(fa, fb, t);
     }
     if (b.w < eps) {
         let t = (eps - b.w) / (a.w - b.w);
         b = mix(b, a, t);
         vb = mix(vb, va, t);
+        fb = mix(fb, fa, t);
     }
     let na = a.xy / a.w;
     let nb = b.xy / b.w;
@@ -71,17 +85,32 @@ fn vs_line(@builtin(vertex_index) vid: u32, @location(0) seg: vec2<u32>) -> LOut
     let z = (c.z / c.w) * (1.0 + draw.params.y) + draw.params.z;
     o.clip = vec4<f32>(ndc * c.w, z * c.w, c.w);
     o.value = select(va, vb, e == 1u);
+    o.flow = select(fa, fb, e == 1u);
     return o;
+}
+
+// Brightness of a flow dash at this fragment (head 1, tail 0.3), or discard in the gap between dashes.
+fn flow_shade(f: f32) -> f32 {
+    if ((draw.misc.x & DRAW_FLOW) == 0u) {
+        return 1.0;
+    }
+    let lit = frame.flow.y;
+    let ph = fract(f / max(draw.params.w, 1e-30) - frame.flow.x);
+    if (ph >= lit) {
+        discard;
+    }
+    return mix(0.3, 1.0, ph / lit);
 }
 
 @fragment
 fn fs_line(in: LOut) -> @location(0) vec4<f32> {
+    let k = flow_shade(in.flow);
     if (in.has_value == 0u) {
-        return vec4<f32>(draw.color.rgb, 1.0);
+        return vec4<f32>(draw.color.rgb * k, 1.0);
     }
     if (has_flag(FLAG_SCALAR_DIRECT)) {
-        return vec4<f32>(in.value, 1.0);
+        return vec4<f32>(in.value * k, 1.0);
     }
     let rgb = textureSampleLevel(cmap_lut, cmap_samp, lut_uv(scalar_t(in.value.x)), 0.0).rgb;
-    return vec4<f32>(rgb, 1.0);
+    return vec4<f32>(rgb * k, 1.0);
 }

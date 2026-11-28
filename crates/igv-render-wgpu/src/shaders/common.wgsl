@@ -29,13 +29,14 @@ struct Frame {
     misc4: vec4<f32>,
     ov0: vec4<f32>,            // emissive factor rgb, normal scale
     ov1: vec4<f32>,            // base ior, unused
+    flow: vec4<f32>,           // flow dash phase, lit fraction, unused, unused
 };
 
 struct Draw {
     mv: mat4x4<f32>,
     color: vec4<f32>,
-    params: vec4<f32>,         // width_px, bias_mul, bias_add, unused
-    misc: vec4<u32>,           // x: flags (bit1 = scalar)
+    params: vec4<f32>,         // width_px, bias_mul, bias_add, flow dash spacing (lines)
+    misc: vec4<u32>,           // x: flags (bit1 = scalar, bit2 = flow dashes on lines)
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

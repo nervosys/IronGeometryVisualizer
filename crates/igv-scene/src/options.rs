@@ -354,6 +354,23 @@ pub struct RenderOptions {
     pub final_shader: Option<String>,
     /// Value of the final shader's `time` uniform, in seconds (0 for headless renders).
     pub final_shader_time: f32,
+    /// Animated flow along line meshes (igv extension): dashes move along every line mesh (streamlines, field lines,
+    /// pathlines) that carries a flow parameter array, towards increasing values, so with `integration time` they
+    /// travel with the flow. Off by default; the window redraws continuously while it is on.
+    pub flow_animation: bool,
+    /// Flow parameter: a point array name, or a comma-separated preference list (each line mesh uses the first it
+    /// has). `None` is `integration time,particle time,arc length`.
+    pub flow_array: Option<String>,
+    /// Dash periods per second of `flow_time`.
+    pub flow_speed: f32,
+    /// Distance between dash starts, in units of the flow parameter. `None`: a twentieth of each mesh's parameter
+    /// range.
+    pub flow_spacing: Option<f32>,
+    /// Lit fraction of each dash period, in (0, 1].
+    pub flow_dash: f32,
+    /// Animation clock of the flow dashes, in seconds. The window advances it; headless renders use the value as set
+    /// (0 by default, `--flow-time`), so a given time renders the same image.
+    pub flow_time: f32,
     /// F3D `--coloring-scalar-bar`: draw a scalar bar.
     pub scalar_bar: bool,
     /// F3D `--raytracing`: use the ray/path-tracing backend.
@@ -444,6 +461,12 @@ impl Default for RenderOptions {
             colormap_discretization: None,
             final_shader: None,
             final_shader_time: 0.0,
+            flow_animation: false,
+            flow_array: None,
+            flow_speed: 0.5,
+            flow_spacing: None,
+            flow_dash: 0.35,
+            flow_time: 0.0,
             scalar_bar: false,
             raytracing: false,
             raytracing_samples: 64,
@@ -474,7 +497,25 @@ pub fn step_light_intensity(intensity: f64, increase: bool) -> f64 {
     pct.max(0) as f64 / 100.0
 }
 
+/// Default flow parameter arrays, in order of preference.
+pub const FLOW_ARRAYS: [&str; 3] = ["integration time", "particle time", "arc length"];
+
 impl RenderOptions {
+    /// The flow parameter array names in order of preference (`flow_array` split at commas, or [`FLOW_ARRAYS`]).
+    pub fn flow_arrays(&self) -> Vec<&str> {
+        match self.flow_array.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(list) => list.split(',').map(str::trim).filter(|s| !s.is_empty()).collect(),
+            None => FLOW_ARRAYS.to_vec(),
+        }
+    }
+
+    /// Phase of the flow dashes in [0, 1): `flow_time * flow_speed` modulo one period, computed in double precision so
+    /// a long-running clock keeps its resolution.
+    pub fn flow_phase(&self) -> f32 {
+        let p = (f64::from(self.flow_time) * f64::from(self.flow_speed)).rem_euclid(1.0);
+        if p.is_finite() { p as f32 } else { 0.0 }
+    }
+
     /// Fraction of the viewport the fitted bounds fill: `camera_zoom_factor`, else 1.0 in 2D and 0.9 otherwise.
     pub fn fit_fraction(&self) -> f64 {
         match self.camera_zoom_factor {
@@ -547,6 +588,26 @@ mod tests {
         assert_eq!(names, ["trackball", "2d", "default", "trackball"]);
         assert_eq!(InteractionStyle::parse("TRACKBALL"), Some(InteractionStyle::Trackball));
         assert_eq!(InteractionStyle::parse("x"), None);
+    }
+
+    #[test]
+    fn flow_arrays_and_phase() {
+        let mut o = RenderOptions::default();
+        assert!(!o.flow_animation);
+        assert_eq!(o.flow_arrays(), FLOW_ARRAYS.to_vec());
+        o.flow_array = Some(" arc length , particle time ".into());
+        assert_eq!(o.flow_arrays(), vec!["arc length", "particle time"]);
+        o.flow_array = Some(" ".into());
+        assert_eq!(o.flow_arrays(), FLOW_ARRAYS.to_vec());
+        assert_eq!(o.flow_phase(), 0.0);
+        o.flow_time = 3.0;
+        o.flow_speed = 0.25;
+        assert!((o.flow_phase() - 0.75).abs() < 1e-6);
+        o.flow_time = -1.0;
+        assert!((o.flow_phase() - 0.75).abs() < 1e-6, "negative times wrap into [0, 1)");
+        o.apply_json(&serde_json::json!({"flow_animation": true, "flow_time": 1.5, "flow_spacing": 0.2})).unwrap();
+        assert!(o.flow_animation);
+        assert_eq!(o.flow_spacing, Some(0.2));
     }
 
     #[test]

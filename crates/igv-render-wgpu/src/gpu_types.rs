@@ -82,6 +82,9 @@ pub struct DrawUniform {
 
 pub const INST_FLAG_HAS_NORMALS: u32 = 1;
 pub const INST_FLAG_SCALAR: u32 = 2;
+/// Line draws: the mesh has a flow parameter buffer and draws animated dashes (`DrawUniform::params[3]` is the
+/// dash spacing in parameter units).
+pub const INST_FLAG_FLOW: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
@@ -149,6 +152,8 @@ pub struct FrameUniform {
     pub ov0: [f32; 4],
     /// base ior override, unused
     pub ov1: [f32; 4],
+    /// Animated flow dashes: phase in [0, 1), lit fraction of a period, unused, unused.
+    pub flow: [f32; 4],
 }
 
 #[repr(C)]

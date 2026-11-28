@@ -569,6 +569,12 @@ const NAMES: &[(&str, &str)] = &[
     ("raytracing-denoise", "render.raytracing.denoise"),
     ("ambient-occlusion", "render.effect.ambient_occlusion"),
     ("shadows", "shadows"),
+    ("flow-animation", "flow_animation"),
+    ("flow-array", "flow_array"),
+    ("flow-speed", "flow_speed"),
+    ("flow-spacing", "flow_spacing"),
+    ("flow-dash", "flow_dash"),
+    ("flow-time", "flow_time"),
 ];
 
 /// Text form of a config value: booleans and numbers as written, arrays joined with commas.

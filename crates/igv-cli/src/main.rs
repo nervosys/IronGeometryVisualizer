@@ -300,6 +300,28 @@ struct Cli {
     /// they load, as F3D does while playing) (igv; the `coloring_range` command).
     #[arg(long = "coloring-range-mode")]
     coloring_range_mode: Option<String>,
+    /// Animated flow along line meshes (igv extension): dashes move along streamlines, field lines and pathlines
+    /// towards increasing `integration time` (or `particle time`, `arc length`; see --flow-array). The window redraws
+    /// continuously while it is on; --output renders the dashes at --flow-time.
+    #[arg(long = "flow-animation")]
+    flow_animation: bool,
+    /// Flow parameter array, or a comma-separated preference list (igv; default
+    /// `integration time,particle time,arc length`).
+    #[arg(long = "flow-array")]
+    flow_array: Option<String>,
+    /// Flow dash periods per second (igv; default 0.5).
+    #[arg(long = "flow-speed", allow_negative_numbers = true)]
+    flow_speed: Option<f32>,
+    /// Distance between flow dashes, in flow-parameter units (igv; default a twentieth of each mesh's range).
+    #[arg(long = "flow-spacing")]
+    flow_spacing: Option<f32>,
+    /// Lit fraction of each flow dash period, in (0, 1] (igv; default 0.35).
+    #[arg(long = "flow-dash")]
+    flow_dash: Option<f32>,
+    /// Time of the flow dashes, in seconds (igv; default 0). A given time renders the same image, so --output frames
+    /// at increasing times make an animation.
+    #[arg(long = "flow-time", allow_negative_numbers = true)]
+    flow_time: Option<f32>,
 
     // ---- animation (snapshot groups) ----
     /// Start playing the snapshots of a series (or the file groups) at once in the window (F3D --animation-autoplay).
@@ -442,6 +464,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.notifications, "notifications"),
         (cli.loading_progress, "loader_progress"),
         (cli.dpi_aware, "dpi_aware"),
+        (cli.flow_animation, "flow_animation"),
     ] {
         if flag {
             o.insert(key.into(), json!(true));
@@ -638,6 +661,29 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     }
     if let Some(v) = cli.raytracing_samples {
         o.insert("raytracing_samples".into(), json!(v.max(1)));
+    }
+    if let Some(a) = &cli.flow_array {
+        o.insert("flow_array".into(), json!(a));
+    }
+    for (value, key, flag, positive) in [
+        (cli.flow_speed, "flow_speed", "--flow-speed", false),
+        (cli.flow_spacing, "flow_spacing", "--flow-spacing", true),
+        (cli.flow_dash, "flow_dash", "--flow-dash", true),
+        (cli.flow_time, "flow_time", "--flow-time", false),
+    ] {
+        if let Some(v) = value {
+            if !v.is_finite() || (positive && v <= 0.0) || (key == "flow_dash" && v > 1.0) {
+                let want = if key == "flow_dash" {
+                    "in (0, 1]"
+                } else if positive {
+                    "> 0"
+                } else {
+                    "finite"
+                };
+                return Err(CommandError::new("invalid_params", format!("{flag} must be a number {want}")));
+            }
+            o.insert(key.into(), json!(v));
+        }
     }
     if let Some(extra) = &cli.options_json {
         let v: Value = serde_json::from_str(extra)
@@ -1199,6 +1245,29 @@ mod tests {
         let p = options_patch(&cli(&[])).unwrap();
         assert!(p.get("grid_unit").is_none() && p.get("fps").is_none());
         for bad in ["--grid-unit=0", "--font-scale=-1", "--backdrop-opacity=2", "--grid-color=1,2"] {
+            assert!(options_patch(&cli(&[bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn flow_flags_become_options() {
+        let p = options_patch(&cli(&[
+            "--flow-animation",
+            "--flow-time=-1.5",
+            "--flow-speed",
+            "2",
+            "--flow-spacing=0.25",
+            "--flow-dash=0.5",
+            "--flow-array=arc length",
+        ]))
+        .unwrap();
+        let mut o = igv_scene::RenderOptions::default();
+        o.apply_json(&p).unwrap();
+        assert!(o.flow_animation);
+        assert_eq!((o.flow_time, o.flow_speed, o.flow_spacing, o.flow_dash), (-1.5, 2.0, Some(0.25), 0.5));
+        assert_eq!(o.flow_arrays(), vec!["arc length"]);
+        assert!(options_patch(&cli(&[])).unwrap().get("flow_animation").is_none());
+        for bad in ["--flow-spacing=0", "--flow-dash=1.5", "--flow-dash=0"] {
             assert!(options_patch(&cli(&[bad])).is_err(), "{bad}");
         }
     }
