@@ -52,6 +52,12 @@ commands. Planar datasets open as surfaces. The `calculate` command can derive f
 `report` with named boundary meshes to get area, field means, signed flux, or a difference between patches.
 Run `igv --describe` for command names and parameters.
 
+`-v` (`--volume`) renders the volume cells directly: the colouring array is resampled onto a regular grid and ray
+marched, coloured by the colormap and made transparent by F3D's opacity ramp (`-i` inverts it,
+`--volume-opacity-map` and `--volume-opacity-file` replace it). Surfaces stay drawn, so hide the boundary instances
+(`set_visibility`) to look inside, and slices or streamlines can be shown with the volume. V and I toggle volume
+rendering and the inverse ramp in the window.
+
 In the raster viewer, `--coloring-array=Pressure` colours SU2 boundary lines by their point pressure.
 The same controls colour streamline lines by their point fields. Use `--coloring-scalar-bar` to show the colour scale.
 
@@ -156,13 +162,14 @@ See the end of PLAN.md ("Status") for the current list. The main gaps:
   docs/F3D_PARITY.md, section 4). IGES and binary USD need the `native-cad` build.
 - STEP colours: MAPPED_ITEM and product colours, non-RGB colour specs and per-face colours on faceted solids are not
   read yet. Per-face materials are in progress. IGES colours are per body only.
-- Rendering gaps include glTF skinning and morph targets, meshlet and LOD culling, rough transmission, direct volume
-  rendering, and animation.
+- Rendering gaps include glTF skinning and morph targets, meshlet and LOD culling, rough transmission, image volumes
+  (direct volume rendering covers unstructured volume cells only; the RTX backend does not draw volumes), and
+  animation.
 - RTX: Intel OIDN, OptiX and DLSS-RR are not wired in. The built-in a-trous denoiser ships.
 
 ## Regression
 
-`crates/igv-regress` holds 24 wgpu (7 of them CFD and time-series views) and 3 RTX golden images, compared with a CIE76 dE metric. Mean dE against F3D per
+`crates/igv-regress` holds 26 wgpu (9 of them CFD and time-series views) and 3 RTX golden images, compared with a CIE76 dE metric. Mean dE against F3D per
 model is in docs/F3D_PARITY.md, section 6.
 
 ## Licence

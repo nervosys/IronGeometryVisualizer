@@ -22,16 +22,16 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 129 | 102 | 27 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 60 | 16 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 38 | 9 |
+| 1. Options (`03-OPTIONS.md`) | 129 | 105 | 24 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 62 | 14 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 39 | 8 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 17 | 7 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 6 | 5 |
 
 Counts are the number of table rows in this file, verified by script after writing.
 
-Of the 31 todo options, 3 are plugin options marked `n/a`.
+Of the 24 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -163,10 +163,10 @@ Of the 31 todo options, 3 are plugin options marked `n/a`.
 | `--colormap-file=<name>` | string | `--colormap-file` sets `RenderOptions.colormap = "file:<name>"`; path, file name or stem, searched in the current dir, user dir, F3D install dir (`colormap.rs`) | 6 | mapped |
 | `--colormap=<colormap>` | colormap spec | `RenderOptions.colormap` (names, or `val,color,val,color,...` / `val,r,g,b,...` stops; named colours are CSS basics only, see note 7) | 6 | mapped |
 | `--colormap-discretization=<colors>` | int | `RenderOptions.colormap_discretization` (`Option<u32>`; N > 0 quantises the 256-entry table into N bands as VTK does, `colormap.rs` `lut_rgba8`; below 1 stays smooth) | 6 | mapped |
-| `--volume-opacity-file=<name>` | string | — | 6 | todo |
-| `--volume-opacity-map=<value, opacity>` | vector of double, `0.0,0.0,1.0,1.0` | — | 6 | todo |
-| `-v`, `--volume` | bool, false | — | 6 | todo |
-| `-i`, `--volume-inverse` | bool, false | — | 6 | todo |
+| `--volume-opacity-file=<name>` | string | `--volume-opacity-file`, `RenderOptions.volume_opacity_file` (first row, channel 0, as F3D's `Read1DMap`; searched like colormap files; resolved by the wgpu renderer, so `set_options` can change it; see note 23) | 6 | mapped |
+| `--volume-opacity-map=<value, opacity>` | vector of double, `0.0,0.0,1.0,1.0` | `--volume-opacity-map`, `RenderOptions.volume_opacity_map`, `model.scivis.opacity_map` (piecewise linear over the colouring range, clamped; empty or odd falls back to the ramp; see note 23) | 6 | mapped |
+| `-v`, `--volume` | bool, false | `-v`, `RenderOptions.volume`, `model.volume.enable`: unstructured volume cells resampled to a grid and ray marched on wgpu; image data formats are not read yet; surfaces stay drawn (see note 23) | 6 | todo |
+| `-i`, `--volume-inverse` | bool, false | `-i`, `RenderOptions.volume_inverse`, `model.volume.inverse` | 6 | mapped |
 
 ### Camera configuration options (`03-OPTIONS.md`: Camera configuration options)
 
@@ -245,8 +245,8 @@ Of the 31 todo options, 3 are plugin options marked `n/a`.
 | Y | Cycle the colouring component | `cycle_coloring component` (key Y; includes direct values) | 6 | mapped |
 | W | Cycle animations | — | 5 | todo |
 | B | Toggle scalar bar (colouring only) | key toggles `scalar_bar` | 6 | mapped |
-| V | Toggle volume rendering (forces colouring) | — | 6 | todo |
-| I | Invert opacity function (volume) | — | 6 | todo |
+| V | Toggle volume rendering (forces colouring) | `toggle_volume_rendering` (key V) | 6 | mapped |
+| I | Invert opacity function (volume) | key I toggles `volume_inverse` (the igv info panel moved to Shift + I) | 6 | mapped |
 | O | Cycle point sprite type | `cycle_point_sprites` (key O; cycles none, sphere, gaussian, circle, stddev, bound, cross; see note 18) | 1 | mapped |
 | P | Cycle translucency blending mode | — (key P is unbound: igv has no `blending` option to cycle; see note 18) | 3 | todo |
 | Q | Toggle ambient occlusion | key toggles `ambient_occlusion` | 3 | mapped |
@@ -255,7 +255,7 @@ Of the 31 todo options, 3 are plugin options marked `n/a`.
 | X | Toggle trihedral axes | key toggles `axes` | 1 | mapped |
 | G | Toggle horizontal grid | key toggles `grid` | 1 | mapped |
 | Shift + X | Toggle axes grid | — | 1 | todo |
-| N | Toggle file name display | key N toggles the info panel (file name, stats, backend, window size; same as I), not the file name alone | 5 | todo |
+| N | Toggle file name display | key N toggles the info panel (file name, stats, backend, window size; same as Shift + I), not the file name alone | 5 | todo |
 | Shift + N | Toggle HDRI file name display | — | 5 | todo |
 | M | Toggle metadata display | `metadata` option (`input.rs`) | 5 | mapped |
 | Shift + H | Toggle scene hierarchy display | — | 5 | todo |
@@ -342,7 +342,7 @@ layer); both are listed.
 | `print_options_info` | Print options that have a value | `get_options` | 2 | mapped |
 | `print_config_info` | Print config file information | `print_config_info` reports "config file: none" and changed options; it does not list the loaded config files (`lib.rs:431`) | 2 | todo |
 | `set_camera front/top/right/back/bottom/left/isometric` | Position the camera at a named view | `camera_view` (`view` names, relative to the up axis) | 5 | mapped |
-| `toggle_volume_rendering` | Toggle volume rendering | — | 6 | todo |
+| `toggle_volume_rendering` | Toggle volume rendering | `toggle_volume_rendering` (returns the state and the colouring description, as F3D prints it) | 6 | mapped |
 | `cycle_interactor_style` | Cycle default, trackball, 2d | `cycle_interactor_style` (returns the new style) | 5 | mapped |
 | `stop_interactor` | Stop the interactor and quit | same as `exit` (`script.rs:130`) | 5 | mapped |
 | `reset_camera` | Reset the camera | `reset_camera` | 1 | mapped |
@@ -474,7 +474,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | HDRI cache | 03 | Cache dir `%LOCALAPPDATA%\f3d`, `$XDG_CACHE_HOME/f3d`, `~/Library/Caches/f3d` | 3 | todo |
 | Screenshot directories | 04 | Default `%USERPROFILE%\Pictures\F3D`, `$XDG_PICTURES_DIR` or `~/F3D` | 1 | mapped |
 | Reader options | 02 | Per-reader `-D`/`set_reader_option`: OCCT deflection and `read_wire` (STEP/IGES/BREP/XBF), `QuakeMDL.skin_index`, `USD.resources_path`, `VDB.downsampling_factor`, `IFC.circle_segments`/`read_openings`/`read_spaces` | 8 | todo |
-| Rendering precedence | 03 | Raytracing overrides volume, which overrides point sprites | 6 | todo |
+| Rendering precedence | 03 | Raytracing overrides volume, which overrides point sprites | 6 | todo (ray tracing overrides volume: the RTX backend does not draw volumes; point sprites and surfaces stay drawn with `-v`) |
 | Colour space | 03 | Colour options are sRGB, converted to linear internally | 1 | todo |
 | CLI option syntax | 03 | `--opt=true/false`, implicit values, `-D`/`-R` syntax, `--opt value` pitfall | 1 | todo |
 
@@ -522,7 +522,7 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 
 1. **Counts vs plan.** `PLAN.md` says "about 106" options and "about 45" formats. The F3D docs list 130 options (verified: 130 `###` option headings in `03-OPTIONS.md`) and 52 format rows in `02-SUPPORTED_FORMATS.md`. Use 130 and 52 as the parity denominators and update the plan.
 2. **Converter formats.** `Format` has 29 variants. Twenty-one F3D rows are marked `yes` (the VTK XML row only for `.vtp` and `.vtu`). `.pts` is routed to `Xyz` by extension, but `Xyz` is plain XYZ, not PTS, so the row is marked `no`.
-3. **Phase 8 vs Phase 6.** Per your instruction, every unsupported format is phase 8. `PLAN.md` puts 3D Gaussian splats and volumes (DICOM, NRRD, MetaImage, VDB) in Phase 6, because they need new `Document` data. Splats are now read and rendered: 3DGS `.ply` on wgpu, with `.splat` and `.spz` read through the converter. The RTX path tracer composites splats on the CPU after tracing, depth-tested against primary hits, not lit by or visible to secondary rays (noted in FrameMeta). Volumes are not started.
+3. **Phase 8 vs Phase 6.** Per your instruction, every unsupported format is phase 8. `PLAN.md` puts 3D Gaussian splats and volumes (DICOM, NRRD, MetaImage, VDB) in Phase 6, because they need new `Document` data. Splats are now read and rendered: 3DGS `.ply` on wgpu, with `.splat` and `.spz` read through the converter. The RTX path tracer composites splats on the CPU after tracing, depth-tested against primary hits, not lit by or visible to secondary rays (noted in FrameMeta). Unstructured volume cells are rendered directly with `-v` on wgpu (note 23); image volumes are not read yet.
 4. **Doc-comment errors in `options.rs`: resolved.** The doc comments no longer cite non-F3D names (`crates/igv-scene/src/options.rs`):
    - `shadows` is documented as an igv extension with no F3D equivalent (line 149).
    - The `flow_*` options (animated flow dashes on line meshes, CLI `--flow-animation`, `--flow-array`,
@@ -570,3 +570,4 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 20. **Colouring arrays, fields and components (`igv-scene/src/coloring.rs`).** Arrays are listed alphabetically, as F3D does; the field defaults to points and `-c` selects cells. A named array that is missing on the requested field falls back to the other field (F3D is strict). An empty array name with no `-c` keeps the earlier point-first, else-cell choice. Component -1 is magnitude, -2 direct values, n >= 0 a component. Direct values are read as RGB (3 or 4 components) or luminance (1 or 2); igv-scene keeps no element type, so values above 1 are taken as 0..255, otherwise 0..1. Alpha is ignored and the values are treated as sRGB display colours. No scalar bar is drawn for direct values. The component cycle skips index 0 for 1-component arrays and skips direct values above 4 components (order inferred from F3D's documentation). The RTX backend ignores scalar colouring.
 21. **File groups and `--reference` (`igv-command/src/filegroups.rs`, `reference.rs`).** Groups are built by pure functions: `single` makes one group per file, `all` one group, `dir` one per parent directory, and `--multi-file-regex` overrides the mode for files it matches (captures become `*`, so `part(\d+)` joins `foo-part1.xyz` and `foo-part2.xyz`). The first group loads at start-up and Left / Right step through the rest, wrapping. Differences from F3D: with the default `single` mode only the first file loads (as F3D; igv used to merge every file), the regex is Rust `regex` syntax, `--remove-empty-file-groups` treats a failed load as empty, and `add_files` still appends to the current group instead of regrouping. `--reference` uses mean SSIM like F3D's `vtkImageSSIM` but not its exact border and channel handling, so errors are close to, not identical to, F3D's; the 0.04 default keeps its meaning. F3D's `--reference` writes only the rendering on failure, and igv does the same, with no diff image. `igv-regress` keeps its delta-E metric for goldens.
 22. **Scalar bar (`igv-render-wgpu/src/scalar_bar.rs`).** Laid out as F3D configures `vtkScalarBarActor` (`vtkF3DRenderer::ConfigureScalarBarActorForColoring`): a horizontal bar along the bottom of the view, low values on the left, the title `<array> (<component>)` (`Magnitude`, `Component #n`) above it and four value labels between the two, centred on the bar ends and thirds and printed with VTK's default `%-#6.3g` (`0.00`, `0.333`, `-161.`, `1.20e+04`). The range is the effective colouring range (`--coloring-range` or the automatic one). One `ScalarBarLayout` gives the GPU bar rectangle and the text anchors: the window draws the text with egui, offscreen frames (`--output`, goldens) burn it into the read-back image with a built-in 5 x 7 bitmap font (drawn for igv), in `--font-color` with a contrasting one-pixel outline. Differences: the text is an integer multiple of that font (about 2% of the shorter frame side times `--font-scale`, a little larger than F3D's), upright rather than F3D's bold italic title, and the bar has a thin dark border; component names stored in a file are not kept by igv-scene, so components are always `Component #n`; offscreen text is drawn after a final shader (F3D's final shader sees the bar text). The RTX backend draws no scalar bar.
+23. **Volume rendering (`igv-scene/src/volume_render.rs`, `igv-render-wgpu/src/volume.rs`, `shaders/volume.wgsl`).** F3D renders 3D image data with `vtkSmartVolumeMapper`; igv renders the tetrahedra of `Scene::volumes` (VTK unstructured grids, hexes split into six tets) by resampling the colouring array onto a regular grid (`volume_resolution` nodes along the longest side, default 192) and ray marching it on the GPU. As in F3D: `-v` forces colouring with the first array, colour comes from the colormap over the colouring range, opacity from the opacity map over the same range (default ramp `0,0,1,1`, `-i` uses `1 - opacity`), unshaded with linear interpolation, and V / I toggle it. Differences: image data files (`.vti`, `.mhd`, NRRD, DICOM, VDB) are not read; surfaces stay drawn (F3D hides every surface actor with `-v`), so hide the boundary to see inside, while derived slices and streamlines combine with the volume; the opacity unit distance (VTK `ScalarOpacityUnitDistance`, one world unit) defaults to a quarter of the volume's diagonal so the look does not depend on the model's units (`volume_unit_distance` sets it), and the opacity per unit distance is capped at 0.9999; direct scalars (`-y -2`) fall back to the magnitude; with translucent meshes the volume is one layer of the weighted blended OIT; the RTX backend does not draw volumes (F3D also gives ray tracing precedence).

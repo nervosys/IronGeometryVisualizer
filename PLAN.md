@@ -303,8 +303,31 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] Cell colouring (`-c`), the point/cell cycle (C), array cycling (S), component `-2` direct values, and
       `print_coloring_info`.
 - [ ] dragon.vtu (dE 7.1): colour by the Normals array, as F3D does. Blocked on the converter, whose VTK XML reader turns `Normals` into the normal attribute.
-- [ ] Volume rendering (`-v`, `-i`, opacity map and file, V and I): GPU ray marching, with the same transfer
-      functions on RTX. This needs image volumes in the converter (`.vti`, `.mhd`, NRRD, DICOM).
+- [~] Volume rendering (`-v`, `-i`, opacity map and file, V and I): GPU ray marching, with the same transfer
+      functions on RTX.
+  - [x] Unstructured volumes (the tetrahedra of `Scene::volumes`, no converter change): `igv_scene::volume_render`
+        resamples the colouring array (component or magnitude; cell data constant per tetrahedron) onto a regular
+        grid over the volumes' bounds (`volume_resolution` nodes along the longest side, default 192, 8 to 512) by
+        rasterising each tetrahedron with barycentric weights into z slabs on scoped threads; nodes outside every
+        tetrahedron are empty. About 1M tets to 256^3 in 0.17 s optimised. The wgpu backend uploads it as an
+        `Rg16Float` 3D texture (value times coverage, coverage) cached on the volumes' content, array, component
+        and resolution (camera, range and transfer function edits do not resample; a new snapshot does), and ray
+        marches it front to back in a fullscreen pass (`shaders/volume.wgsl`) at half the node spacing with early
+        termination, stopping at the opaque depth. Colour comes from the colormap LUT over the colouring range
+        (fixed, union and per-snapshot modes apply; the volume's range joins the automatic and union ranges),
+        opacity from F3D's opacity map (`--volume-opacity-map`, `--volume-opacity-file`, inverted by `-i`) with
+        step-length correction. With translucent meshes the volume joins the weighted blended OIT as one layer.
+        `-v` forces colouring (first array), V runs `toggle_volume_rendering`, I toggles `volume_inverse` (the
+        info panel moved to Shift + I). Golden `cfd_volume`, `cfd_volume_inverse`.
+  - [ ] Image volumes (`.vti`, `.mhd`, NRRD, DICOM, VDB): need image data in the converter; they can then skip the
+        resampling and upload their samples directly.
+  - [ ] RTX: volumes are not drawn there (F3D also gives ray tracing precedence over volume rendering); the frame
+        notes it and the backend logs it once.
+  - [ ] Differences from F3D: surfaces stay drawn with `-v` (F3D hides all surface geometry), so derived slices and
+        streamlines combine with the volume and the boundary must be hidden to look inside; the opacity unit distance
+        defaults to a quarter of the volume diagonal (`volume_unit_distance`; VTK uses one world unit) and opacity is
+        capped at 0.9999 per unit distance; no shading or gradient opacity; direct scalars fall back to the magnitude;
+        the window resamples on the render thread (a large volume stalls one frame).
 - [x] Normal glyphs (`--normal-glyphs`, `--normal-glyphs-scale`): the CLI adds them once after loading, through the `glyphs` command with `normals`. Not a live render toggle.
 - [ ] CFD post-processing, with the feature list taken from stokes-cfd (github.com/dhanninacs/stokes-cfd) as a spec
       and visual reference only. Its code is PolyForm Noncommercial and must not be copied or ported into igv
