@@ -340,3 +340,23 @@ fn tubes_and_extra_arrays() {
     assert_eq!(TraceMode::Timeline.name(), "timeline");
     assert_eq!(ParticleStop::EndTime.name(), "end_time");
 }
+
+#[test]
+fn magnitude_seeds_are_placed_on_the_start_snapshot() {
+    let snaps = series(&UNSTEADY);
+    let seeds = || Seeds::Magnitude { count: 6, seed: 7 };
+    let r = run(&snaps, seeds(), &PathOptions::default()).unwrap();
+    assert_eq!((r.seeds, r.seeds_outside, r.particles), (6, 0, 6));
+    // deterministic for a seed, and the same points as the generator gives on the first snapshot
+    let again = run(&snaps, seeds(), &PathOptions::default()).unwrap();
+    assert_eq!(again.mesh.positions, r.mesh.positions);
+    let first = seeds().generate(&snaps[0].1, "U").unwrap();
+    let starts: Vec<[f32; 3]> = first.iter().map(|p| p.map(|v| v as f32)).collect();
+    let time = arr(&r.mesh, "particle time");
+    let at_start: Vec<[f32; 3]> =
+        r.mesh.positions.iter().zip(time).filter(|(_, t)| **t == 0.0).map(|(p, _)| *p).collect();
+    assert_eq!(at_start, starts);
+    // a field that is zero everywhere at the start time cannot place them
+    let still = series(&[(0.0, [0.0; 3]), (1.0, [0.1, 0.0, 0.0])]);
+    assert!(run(&still, seeds(), &PathOptions::default()).unwrap_err().contains("non-zero"));
+}

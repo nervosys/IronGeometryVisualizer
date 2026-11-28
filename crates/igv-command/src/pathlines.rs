@@ -79,7 +79,7 @@ impl Session {
         };
         let field = str_param(p, "field")?;
         let seeds = seeds_param(p)?;
-        let stream = stream_options(p)?;
+        let stream = stream_options(p, false)?;
         let vi = index(p, "volume")?.unwrap_or(0);
         let (manifest, frames) = self.series_snapshots()?;
         let (first, last) = (frames[0].0, frames[frames.len() - 1].0);
@@ -448,7 +448,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!((r["times"].clone(), r["curves"].clone()), (json!([0.5, 2.0]), json!(2)));
-        assert_eq!(s.scene.meshes.len(), 4);
+        // magnitude seeds, as for streamlines and field lines
+        let r = s
+            .execute("pathlines", json!({"field": "U", "seeds": {"type": "magnitude", "count": 4, "seed": 3}}))
+            .unwrap();
+        assert_eq!((r["seeds"].clone(), r["curves"].clone()), (json!(4), json!(4)));
+        assert_eq!(s.scene.meshes.len(), 5);
     }
 
     #[test]

@@ -1,18 +1,19 @@
-//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `pathlines`, `probe`, `line_plot`, `boundary_plot`,
-//! `calculate` (field calculator, adds an array) and `report` (per-patch statistics, data only).
+//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `field_lines`,
+//! `pathlines`, `probe`, `line_plot`, `boundary_plot`, `calculate` (field calculator, adds an array) and `report`
+//! (per-patch statistics, data only).
 //!
 //! Each runs a pure CPU pass from `igv_scene::volume` over a volume (or, for `slice` and `clip`, a surface mesh) and
 //! adds the result to the scene as a new mesh, so colouring, export and the agent tools apply to it unchanged.
 //! Planes are in the source's own coordinates (instance transforms are not applied).
 
 use crate::{CommandError, CommandSpec, Session, num, obj, str_param, vec3_param};
-use igv_scene::{GlyphOptions, GlyphShape, Levels, MeshData, Plane, Seeds, StreamDirection, StreamOptions};
+use igv_scene::{GlyphOptions, GlyphShape, Levels, MeshData, Plane, Seeds, StopReason, StreamDirection, StreamOptions};
 use serde_json::{Value, json};
 
-/// The JSON Schema of the `seeds` parameter of `streamlines` and `pathlines`.
+/// The JSON Schema of the `seeds` parameter of `streamlines`, `field_lines` and `pathlines`.
 pub(crate) fn seeds_schema(vec3: &Value) -> Value {
-    json!({"type": "object", "description": "type is points, line, disc, rect or inlet; the other keys depend on it (see the streamlines summary).", "properties": {
-        "type": {"type": "string", "enum": ["points", "line", "disc", "rect", "inlet"]},
+    json!({"type": "object", "description": "type is points, line, disc, rect, inlet or magnitude; the other keys depend on it (see the streamlines summary).", "properties": {
+        "type": {"type": "string", "enum": ["points", "line", "disc", "rect", "inlet", "magnitude"]},
         "points": {"type": "array", "items": vec3},
         "a": vec3, "b": vec3,
         "count": {"type": "integer", "minimum": 1},
@@ -21,11 +22,32 @@ pub(crate) fn seeds_schema(vec3: &Value) -> Value {
         "u": vec3, "v": vec3,
         "nu": {"type": "integer", "minimum": 1}, "nv": {"type": "integer", "minimum": 1},
         "max_count": {"type": "integer", "minimum": 1, "default": 100},
+        "seed": {"type": "integer", "minimum": 0, "default": 0, "description": "Random seed of magnitude seeds."},
     }, "required": ["type"]})
 }
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
     let vec3 = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+    // Seeds and integration options shared by streamlines and field_lines.
+    let seeds = seeds_schema(&vec3);
+    let trace_props = |direction: &str, extra: Value| {
+        let mut props = json!({
+            "volume": {"type": "integer", "minimum": 0, "default": 0},
+            "seeds": seeds.clone(),
+            "direction": {"type": "string", "enum": ["forward", "backward", "both"], "default": direction},
+            "step_fraction": {"type": "number", "exclusiveMinimum": 0, "default": 0.25, "description": "Step length as a fraction of the local tetrahedron size."},
+            "max_length": {"type": "number", "exclusiveMinimum": 0, "description": "Arc length cap per direction. Default: 10 times the bounds diagonal."},
+            "max_steps": {"type": "integer", "minimum": 1, "default": 10000, "description": "Step cap per direction."},
+            "min_speed": {"type": "number", "minimum": 0, "description": "Stop below this field magnitude. Default: 1e-6 of the largest field magnitude."},
+            "tubes": {"type": "number", "exclusiveMinimum": 0, "description": "Tube radius, in source units. Without it the result is line segments."},
+            "tube_sides": {"type": "integer", "minimum": 3, "default": 8},
+            "name": {"type": "string"},
+        });
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            props[k] = v.clone();
+        }
+        props
+    };
     let plane_source = |extra: Value| {
         let mut props = json!({
             "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
@@ -103,21 +125,28 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "streamlines",
-            summary: "Integrate streamlines of a 3-component point vector field of a volume (RK4, a step of a quarter of the local cell size) from seeds and add them as one mesh of line segments, or of tubes with tubes: radius. Each vertex carries every point array interpolated, '<field> magnitude', 'integration time' (negative on the backward part, 0 at the seed) and 'streamline' (the curve number), so it can be coloured. A curve ends where it leaves the volume, at near-zero speed, or at max_length / max_steps. Seeds: {type: points, points}, {type: line, a, b, count}, {type: disc, center, normal, radius, count}, {type: rect, center, u, v, nu, nv} (u and v are the full edge vectors) or {type: inlet, max_count} (centroids of boundary faces where the field points inward: a stand-in for an inlet patch, it does not know the patches). Seeds outside the volume are skipped and counted. Curves do not follow walls (todo).",
+            summary: "Integrate streamlines of a 3-component point vector field of a volume (RK4, a step of a quarter of the local cell size) from seeds and add them as one mesh of line segments, or of tubes with tubes: radius. Each vertex carries every point array interpolated, '<field> magnitude', 'integration time' (negative on the backward part, 0 at the seed), 'arc length' (signed the same way) and 'streamline' (the curve number), so it can be coloured. A curve ends where it leaves the volume, at near-zero speed, or at max_length / max_steps. Seeds: {type: points, points}, {type: line, a, b, count}, {type: disc, center, normal, radius, count}, {type: rect, center, u, v, nu, nv} (u and v are the full edge vectors), {type: inlet, max_count} (centroids of boundary faces where the field points inward: a stand-in for an inlet patch, it does not know the patches) or {type: magnitude, count, seed} (random points, denser where the field is stronger: probability proportional to magnitude times cell volume, the same seed gives the same points). Seeds outside the volume are skipped and counted. Curves do not follow walls (todo). For field lines of B or E, see field_lines.",
             params: obj(
-                json!({
-                    "volume": {"type": "integer", "minimum": 0, "default": 0},
-                    "field": {"type": "string", "description": "Name of a 3-component point array."},
-                    "seeds": seeds_schema(&vec3),
-                    "direction": {"type": "string", "enum": ["forward", "backward", "both"], "default": "forward"},
-                    "step_fraction": {"type": "number", "exclusiveMinimum": 0, "default": 0.25, "description": "Step length as a fraction of the local tetrahedron size."},
-                    "max_length": {"type": "number", "exclusiveMinimum": 0, "description": "Arc length cap per direction. Default: 10 times the bounds diagonal."},
-                    "max_steps": {"type": "integer", "minimum": 1, "default": 10000, "description": "Step cap per direction."},
-                    "min_speed": {"type": "number", "minimum": 0, "description": "Stop below this speed. Default: 1e-6 of the largest field magnitude."},
-                    "tubes": {"type": "number", "exclusiveMinimum": 0, "description": "Tube radius, in source units. Without it the result is line segments."},
-                    "tube_sides": {"type": "integer", "minimum": 3, "default": 8},
-                    "name": {"type": "string"},
-                }),
+                trace_props(
+                    "forward",
+                    json!({"field": {"type": "string", "description": "Name of a 3-component point array."}}),
+                ),
+                &["field", "seeds"],
+            ),
+        },
+        CommandSpec {
+            name: "field_lines",
+            summary: "Field lines of a 3-component vector field of a volume, for example magnetic B or electric E, with the streamlines integrator (RK4 with an arc-length step), added as one mesh of line segments or tubes. A cell-data field is averaged to the points first (each source cell once) and the result says so in note. Defaults differ from streamlines: both directions, and closed-loop detection: a line that comes back within closed_tolerance of its seed after min_loop_length of arc length ends on its seed with stop reason 'closed' (the backward part is then skipped). Seeds as for streamlines; {type: magnitude, count, seed} makes line density follow field strength. Each vertex carries every point array interpolated, '<field> magnitude', 'arc length' (signed: negative on the backward part, 0 at the seed), 'integration time' and 'streamline' (the line number). stops counts the reasons the lines ended (closed, left_volume, zero_speed, max_length, max_steps).",
+            params: obj(
+                trace_props(
+                    "both",
+                    json!({
+                        "field": {"type": "string", "description": "Name of a 3-component point or cell array (cell data is averaged to the points)."},
+                        "closed": {"type": "boolean", "default": true, "description": "Detect closed loops."},
+                        "closed_tolerance": {"type": "number", "exclusiveMinimum": 0, "description": "Distance from the seed that counts as returning, in source units. Default: half the size of the seed's cell."},
+                        "min_loop_length": {"type": "number", "minimum": 0, "description": "Arc length before a return counts, in source units. Default: four times the tolerance."},
+                    }),
+                ),
                 &["field", "seeds"],
             ),
         },
@@ -165,7 +194,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "calculate",
-            summary: "Field calculator: evaluate an expression per point (or per cell) of a volume or mesh and add the result as a new array named result_name (a scalar, or a 3-vector when the expression is one), so it can be coloured and used by the other passes. Expressions: numbers; array names, bare (p, U) or quoted for names with spaces (\"p\", 'U magnitude'); components U.x U.y U.z or U[0]; coordinates x y z; + - * / ^ (right-associative, binds tighter than unary minus), unary minus, parentheses; functions sqrt abs min max sin cos tan exp log pow mag dot cross and vec(a, b, c). Example: 0.5 * 1.2 * dot(U, U). Point and cell arrays cannot be mixed unless location says which: cell arrays are then averaged to the points, or point arrays to the cells. Errors give the position in the expression. A result with the same name and location replaces the old array.",
+            summary: "Field calculator: evaluate an expression per point (or per cell) of a volume or mesh and add the result as a new array named result_name (a scalar, or a 3-vector when the expression is one), so it can be coloured and used by the other passes. Expressions: numbers; array names, bare (p, U) or quoted for names with spaces (\"p\", 'U magnitude'); components U.x U.y U.z or U[0]; coordinates x y z; + - * / ^ (right-associative, binds tighter than unary minus), unary minus, parentheses; functions sqrt abs min max sin cos tan exp log pow mag dot cross and vec(a, b, c); on a volume, vector calculus: grad(s) (a vector), div(v), curl(v) (vorticity), Q(v) (Q criterion, 0.5 * (|Omega|^2 - |S|^2)), lambda2(v) (middle eigenvalue of S^2 + Omega^2) and helicity(v) (v . curl v). The derivative functions take the linear gradient per tetrahedron of their argument evaluated at the points (cell arrays averaged to the points first); per cell the result is per tetrahedron, per point it is averaged once per source cell; degenerate tetrahedra are skipped (NaN where nothing is left). There is no tensor value: grad of a vector is an error (use grad(U.x) for a row). They are errors on surface meshes. Vortex cores: contour Q(U) > 0 or lambda2(U) < 0. Example: 0.5 * 1.2 * dot(U, U). Point and cell arrays cannot be mixed unless location says which: cell arrays are then averaged to the points, or point arrays to the cells. Errors give the position in the expression. A result with the same name and location replaces the old array.",
             params: obj(
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "description": "Index into the scene's volumes. Default: volume 0, or mesh 0 when there are no volumes."},
@@ -247,7 +276,8 @@ impl Session {
             "probe" => return self.probe_command(p),
             "line_plot" => return self.line_plot_command(p),
             "boundary_plot" => return self.boundary_plot_command(p),
-            "streamlines" => return self.streamlines_command(p),
+            "streamlines" => return self.trace_command(p, false),
+            "field_lines" => return self.trace_command(p, true),
             "pathlines" => return self.pathlines_command(p),
             "contour" => return self.contour_command(p),
             "calculate" => return self.calculate_command(p),
@@ -502,19 +532,26 @@ impl Session {
 }
 
 impl Session {
-    fn streamlines_command(&mut self, p: &Value) -> Result<Value, CommandError> {
+    /// `streamlines`, or `field_lines` when `field_lines` is set.
+    fn trace_command(&mut self, p: &Value, field_lines: bool) -> Result<Value, CommandError> {
         let i = index(p, "volume")?.unwrap_or(0);
         let from = format!("volume {i}");
         let field = str_param(p, "field")?;
         let seeds = seeds_param(p)?;
-        let o = stream_options(p)?;
+        let o = stream_options(p, field_lines)?;
         let vol = self.scene.volumes.get(i).ok_or_else(|| {
             CommandError::new(
                 "not_found",
                 format!("no volume {i} (the scene has {} volumes)", self.scene.volumes.len()),
             )
         })?;
-        let r = igv_scene::streamlines(vol, field, &seeds, &o).map_err(|e| CommandError::new("invalid_params", e))?;
+        let r = if field_lines {
+            igv_scene::field_lines(vol, field, &seeds, &o)
+        } else {
+            igv_scene::streamlines(vol, field, &seeds, &o)
+        }
+        .map_err(|e| CommandError::new("invalid_params", e))?;
+        let averaged = r.averaged_from_cells;
         let mut stops = serde_json::Map::new();
         for why in r.lines.iter().flat_map(|l| [l.forward, l.backward]).flatten() {
             let n = stops.entry(why.name()).or_insert(json!(0));
@@ -526,6 +563,20 @@ impl Session {
         out["curves"] = json!(r.lines.len());
         out["total_length"] = json!(r.lines.iter().map(|l| l.length).sum::<f64>());
         out["stops"] = Value::Object(stops);
+        if field_lines {
+            out["closed"] = json!(
+                r.lines
+                    .iter()
+                    .filter(|l| l.forward == Some(StopReason::Closed) || l.backward == Some(StopReason::Closed))
+                    .count()
+            );
+            out["averaged_from_cells"] = json!(averaged);
+            if averaged {
+                out["note"] = json!(format!(
+                    "'{field}' is cell data; it was averaged to the points (each source cell once) before integrating"
+                ));
+            }
+        }
         Ok(out)
     }
 }
@@ -562,7 +613,7 @@ pub(crate) fn seeds_param(p: &Value) -> Result<Seeds, CommandError> {
     let s = p
         .get("seeds")
         .filter(|s| s.is_object())
-        .ok_or_else(|| CommandError::params("seeds is required: {type: points|line|disc|rect|inlet, ...}"))?;
+        .ok_or_else(|| CommandError::params("seeds is required: {type: points|line|disc|rect|inlet|magnitude, ...}"))?;
     let kind = str_param(s, "type")?;
     let count = |k: &str, default: Option<usize>| -> Result<usize, CommandError> {
         match (index(s, k)?, default) {
@@ -610,13 +661,23 @@ pub(crate) fn seeds_param(p: &Value) -> Result<Seeds, CommandError> {
             nv: count("nv", None)?,
         }),
         "inlet" => Ok(Seeds::Inlet { max_count: count("max_count", Some(100))? }),
-        other => {
-            Err(CommandError::params(format!("seeds.type must be points, line, disc, rect or inlet, not '{other}'")))
+        "magnitude" => {
+            let seed = match s.get("seed") {
+                None => 0,
+                Some(v) => {
+                    v.as_u64().ok_or_else(|| CommandError::params("seeds.seed must be a non-negative integer"))?
+                }
+            };
+            Ok(Seeds::Magnitude { count: count("count", None)?, seed })
         }
+        other => Err(CommandError::params(format!(
+            "seeds.type must be points, line, disc, rect, inlet or magnitude, not '{other}'"
+        ))),
     }
 }
 
-pub(crate) fn stream_options(p: &Value) -> Result<StreamOptions, CommandError> {
+/// Integration options; `field_lines` starts from the field-line defaults (both directions, closed loops).
+pub(crate) fn stream_options(p: &Value, field_lines: bool) -> Result<StreamOptions, CommandError> {
     let positive = |k: &str| -> Result<Option<f64>, CommandError> {
         match p.get(k) {
             None => Ok(None),
@@ -627,7 +688,7 @@ pub(crate) fn stream_options(p: &Value) -> Result<StreamOptions, CommandError> {
                 .ok_or_else(|| CommandError::params(format!("{k} must be a positive number"))),
         }
     };
-    let mut o = StreamOptions::default();
+    let mut o = if field_lines { StreamOptions::field_lines() } else { StreamOptions::default() };
     if let Some(d) = p.get("direction") {
         o.direction = d
             .as_str()
@@ -657,6 +718,19 @@ pub(crate) fn stream_options(p: &Value) -> Result<StreamOptions, CommandError> {
             return Err(CommandError::params("tube_sides must be at least 3"));
         }
         o.tube_sides = n;
+    }
+    if field_lines {
+        if let Some(c) = p.get("closed") {
+            o.closed_loops = c.as_bool().ok_or_else(|| CommandError::params("closed must be true or false"))?;
+        }
+        o.closed_tolerance = positive("closed_tolerance")?;
+        if let Some(v) = p.get("min_loop_length") {
+            o.min_loop_length = Some(
+                v.as_f64()
+                    .filter(|x| x.is_finite() && *x >= 0.0)
+                    .ok_or_else(|| CommandError::params("min_loop_length must be a non-negative number"))?,
+            );
+        }
     }
     Ok(o)
 }
@@ -1541,5 +1615,166 @@ mod tests {
             s.execute("report", json!({"fields": ["c"], "difference": {"from": 0}})).unwrap_err().code,
             "invalid_params"
         );
+    }
+
+    /// `n`^3 hexahedra on `[-1, 1]^3` with the circular point field "B" = (-y, x, 0) and its per-cell copy "Bc".
+    fn swirl_box(n: u32) -> VolumeMesh {
+        let m = n + 1;
+        let id = |i: u32, j: u32, k: u32| i + m * (j + m * k);
+        let mut v = VolumeMesh { name: "swirl".into(), ..Default::default() };
+        let at = |i: u32| -1.0 + 2.0 * i as f32 / n as f32;
+        for k in 0..m {
+            for j in 0..m {
+                for i in 0..m {
+                    v.positions.push([at(i), at(j), at(k)]);
+                }
+            }
+        }
+        for k in 0..n {
+            for j in 0..n {
+                for i in 0..n {
+                    let c = [
+                        id(i, j, k),
+                        id(i + 1, j, k),
+                        id(i + 1, j + 1, k),
+                        id(i, j + 1, k),
+                        id(i, j, k + 1),
+                        id(i + 1, j, k + 1),
+                        id(i + 1, j + 1, k + 1),
+                        id(i, j + 1, k + 1),
+                    ];
+                    v.add_cell(12, &c).unwrap();
+                }
+            }
+        }
+        let b: Vec<f32> = v.positions.iter().flat_map(|p| [-p[1], p[0], 0.0]).collect();
+        let bc: Vec<f32> = v
+            .tets
+            .iter()
+            .flat_map(|t| {
+                let (x, y) = t.iter().fold((0.0, 0.0), |(x, y), &i| {
+                    let p = v.positions[i as usize];
+                    (x + p[0] / 4.0, y + p[1] / 4.0)
+                });
+                [-y, x, 0.0]
+            })
+            .collect();
+        v.scalars.push(ScalarArray {
+            name: "B".into(),
+            location: ScalarLocation::Point,
+            components: 3,
+            values: b,
+            units: Some("T".into()),
+        });
+        v.scalars.push(ScalarArray {
+            name: "Bc".into(),
+            location: ScalarLocation::Cell,
+            components: 3,
+            values: bc,
+            units: None,
+        });
+        v
+    }
+
+    #[test]
+    fn field_lines_command() {
+        let mut s = session();
+        let p = json!({"field": "B", "seeds": {"type": "points", "points": [[0.5, 0.0, 0.0]]}});
+        assert_eq!(s.execute("field_lines", p.clone()).unwrap_err().code, "not_found");
+        s.scene.add_volume(swirl_box(6));
+
+        // both directions and closed loops by default
+        let r = s.execute("field_lines", json!({"field": "B", "name": "fl", "seeds": {"type": "points", "points": [[0.5, 0.0, 0.0], [0.0, 0.7, 0.2]]}})).unwrap();
+        assert_eq!((r["added"].clone(), r["name"].clone()), (json!(true), json!("fl")));
+        assert_eq!((r["curves"].clone(), r["closed"].clone()), (json!(2), json!(2)));
+        assert_eq!(r["stops"], json!({"closed": 2}));
+        assert_eq!(r["averaged_from_cells"], false);
+        assert!(r.get("note").is_none());
+        let want = std::f64::consts::TAU * (0.5 + 0.7);
+        assert!((r["total_length"].as_f64().unwrap() - want).abs() < 0.05, "{}", r["total_length"]);
+        let arrays = r["arrays"].as_array().unwrap();
+        for n in ["B", "B magnitude", "arc length", "integration time", "streamline"] {
+            assert!(arrays.iter().any(|a| a == n), "{n}");
+        }
+
+        // closed: false runs on to the caps; both directions are integrated
+        let r = s.execute("field_lines", json!({"field": "B", "closed": false, "max_length": 5, "seeds": {"type": "points", "points": [[0.5, 0.0, 0.0]]}})).unwrap();
+        assert_eq!(r["stops"], json!({"max_length": 2}));
+        // a single direction, and explicit loop options
+        let r = s.execute("field_lines", json!({"field": "B", "direction": "forward", "closed_tolerance": 0.05, "min_loop_length": 1.0, "seeds": {"type": "points", "points": [[0.5, 0.0, 0.0]]}})).unwrap();
+        assert_eq!(r["stops"], json!({"closed": 1}));
+
+        // a cell-data field is averaged to the points, with a note
+        let r = s
+            .execute("field_lines", json!({"field": "Bc", "seeds": {"type": "points", "points": [[0.5, 0.0, 0.0]]}}))
+            .unwrap();
+        assert_eq!(r["averaged_from_cells"], true);
+        assert!(r["note"].as_str().unwrap().contains("averaged to the points"), "{}", r["note"]);
+        assert_eq!(r["stops"], json!({"closed": 1}));
+
+        // magnitude seeds: deterministic for a seed
+        let mag = json!({"field": "B", "max_length": 1, "seeds": {"type": "magnitude", "count": 12, "seed": 42}});
+        let a = s.execute("field_lines", mag.clone()).unwrap();
+        let b = s.execute("field_lines", mag).unwrap();
+        assert_eq!((a["seeds"].clone(), a["seeds_outside"].clone()), (json!(12), json!(0)));
+        let (ma, mb) = (a["mesh"].as_u64().unwrap() as usize, b["mesh"].as_u64().unwrap() as usize);
+        assert_eq!(s.scene.meshes[ma].positions, s.scene.meshes[mb].positions);
+        // streamlines take magnitude seeds too
+        let r = s
+            .execute(
+                "streamlines",
+                json!({"field": "B", "max_length": 0.5, "seeds": {"type": "magnitude", "count": 3}}),
+            )
+            .unwrap();
+        assert_eq!(r["curves"], 3);
+        assert!(r.get("closed").is_none());
+
+        let code = |s: &mut crate::Session, p: serde_json::Value| s.execute("field_lines", p).unwrap_err().code;
+        let pt = json!({"type": "points", "points": [[0.5, 0.0, 0.0]]});
+        assert_eq!(code(&mut s, json!({"seeds": pt.clone()})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "nope", "seeds": pt.clone()})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "B", "seeds": pt.clone(), "closed": "yes"})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "B", "seeds": pt.clone(), "closed_tolerance": 0})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "B", "seeds": pt.clone(), "min_loop_length": -1})), "invalid_params");
+        assert_eq!(code(&mut s, json!({"field": "B", "seeds": {"type": "magnitude"}})), "invalid_params");
+        assert_eq!(
+            code(&mut s, json!({"field": "B", "seeds": {"type": "magnitude", "count": 3, "seed": -1}})),
+            "invalid_params"
+        );
+        assert_eq!(code(&mut s, json!({"field": "B", "seeds": pt, "volume": 3})), "not_found");
+
+        // recorded for replay
+        let h = s.execute("history", json!({})).unwrap();
+        let mut s2 = session();
+        s2.scene.add_volume(swirl_box(6));
+        s2.execute("replay", h.clone()).unwrap();
+        assert_eq!(s2.scene.meshes.len(), s.scene.meshes.len());
+        assert_eq!(s2.scene.meshes[0].positions, s.scene.meshes[0].positions);
+        // and it runs as a background job
+        assert!(crate::cfd_job::CfdJob::supports("field_lines"));
+    }
+
+    #[test]
+    fn calculate_command_vector_calculus() {
+        let mut s = session();
+        s.scene.add_volume(swirl_box(2));
+        let r = s.execute("calculate", json!({"expression": "curl(B)", "result_name": "w"})).unwrap();
+        assert_eq!((r["components"].as_u64(), r["location"].as_str()), (Some(3), Some("point")));
+        assert_eq!(r["range"], json!([2.0, 2.0]));
+        let r = s.execute("calculate", json!({"expression": "Q(B)", "result_name": "q", "location": "cell"})).unwrap();
+        assert_eq!((r["location"].as_str(), r["count"].as_u64()), (Some("cell"), Some(48)));
+        assert_eq!(r["range"], json!([1.0, 1.0]));
+        let r = s.execute("calculate", json!({"expression": "lambda2(B)", "result_name": "l2"})).unwrap();
+        assert_eq!(r["range"], json!([-1.0, -1.0]));
+        let r = s.execute("calculate", json!({"expression": "div(Bc)", "result_name": "d"})).unwrap();
+        assert_eq!(r["location"], "cell");
+
+        let e = s.execute("calculate", json!({"expression": "1 + grad(B)", "result_name": "g"})).unwrap_err();
+        assert_eq!(e.code, "invalid_params");
+        assert!(e.message.contains("tensor") && e.message.contains("at position 5"), "{}", e.message);
+        // surface meshes have no volume derivatives
+        s.scene.add_mesh(patch("a", 0.0, false, 1.0), None);
+        let e = s.execute("calculate", json!({"mesh": 0, "expression": "curl(U)", "result_name": "w"})).unwrap_err();
+        assert!(e.message.contains("needs a volume") && e.message.contains("at position 1"), "{}", e.message);
     }
 }

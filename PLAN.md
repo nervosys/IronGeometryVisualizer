@@ -325,9 +325,10 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         volume cells, surface triangles, and connected line segments using a linear scan.
   - [x] a field calculator: `igv_scene::calc` (`calculate_mesh`, `calculate_volume`; a hand-written parser and
         evaluator for numbers, quoted or bare array names, `U.x` and `U[0]`, coordinates, `+ - * / ^`, unary minus and
-        `sqrt abs min max sin cos tan exp log pow mag dot cross vec`; scalar or 3-vector results; point and cell data
-        mixed only with an explicit location, with averaging between them; errors carry the position) and the
-        `calculate` command (recorded in the history);
+        `sqrt abs min max sin cos tan exp log pow mag dot cross vec`, plus the volume-only vector calculus
+        `grad div curl Q lambda2 helicity`; scalar or 3-vector results; point and cell data mixed only with an explicit
+        location, with averaging between them; errors carry the position) and the `calculate` command (recorded in the
+        history);
   - [x] a per-patch report: `igv_scene::report` (`patch_report`, `mean_difference`) and the `report` command (data only).
         Each surface mesh is a patch (a name covers every mesh of that name); area, centroid, area-weighted mean, min
         and max per field, flux of a vector field with the triangles as wound, and the difference of means between two
@@ -351,7 +352,8 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] Unsteady particle tracing across snapshots: `igv_scene::pathlines` and the `pathlines` command. Modes:
         pathline (one particle per seed from `start_time`), streakline (a release from every seed each
         `release_interval`, joined by release time at `end_time`) and timeline (the seeds released together and
-        joined at each of `times`; a rect gives one curve per row). The field is linear in time between the two
+        joined at each of `times`; a rect gives one curve per row). Seeds are those of streamlines, magnitude
+        seeds included (placed on the snapshot at `start_time`). The field is linear in time between the two
         bracketing snapshots and barycentric in space; RK4 in space and time with the streamline step (a fraction
         of the cell over the larger snapshot speed, capped by the gradient time scale) that also lands on every
         snapshot time, release and timeline time. The integrator reads snapshots from an iterator and holds two at
@@ -359,15 +361,23 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         order, and also runs in the background through `cfd_job`. Every snapshot must be on the same mesh (an
         error otherwise). Output is one line or tube mesh with the arrays interpolated in space and time,
         `<field> magnitude`, `particle time`, `release time` and `particle`. Not done: moving or changing meshes,
-        cell-data vectors (point arrays only, as for streamlines), a timeline surface for 2D seed sets, and a
-        render golden (below).
-  - [ ] Field lines: field lines of any vector field, for example magnetic B or electric E, with the arc-length
-        integrator streamlines already use. Add both directions by default, closed-loop detection (stop when a line
-        returns near its seed), cell-data vectors averaged to points automatically, and seeding weighted by field
-        magnitude so line density follows field strength.
-  - [ ] Derived vector-calculus fields in the calculator: `grad`, `div`, `curl` (vorticity), `Q` criterion,
-        `lambda2` and helicity, from the per-tetrahedron linear gradient averaged to points once per source cell.
-        Vortex identification is iso-surfaces of `Q` or `lambda2`, using the existing contour command.
+        cell-data vectors (point arrays only; `field_lines` averages cells, pathlines do not yet), a timeline
+        surface for 2D seed sets, and a render golden (below).
+  - [x] Field lines: `igv_scene::field_lines` and the `field_lines` command, a thin layer over the streamlines
+        integrator (RK4, arc-length step). Both directions by default; closed-loop detection (a line that returns
+        within a tolerance of its seed after a minimum arc length ends on the seed with stop reason `closed`, and the
+        backward part is skipped; tolerance defaults to half the seed cell's size, minimum length to four times that);
+        a cell-data vector averaged to the points once per source cell, reported in `note`; `{type: magnitude, count,
+        seed}` seeds (also accepted by `streamlines`) with probability proportional to |F| times the cell volume,
+        deterministic per seed through an inline SplitMix64. Lines carry `<field> magnitude`, `arc length`,
+        `integration time` and `streamline`. A per-snapshot field-line golden is still open (see Render goldens).
+  - [x] Derived vector-calculus fields in the calculator: `grad(s)`, `div`, `curl` (vorticity), `Q` criterion,
+        `lambda2` (closed-form symmetric 3x3 eigenvalues, robust to repeated roots) and `helicity`, from the
+        per-tetrahedron linear gradient (degenerate tetrahedra skipped) averaged to points once per source cell; `Q`,
+        `lambda2` and `helicity` at points use the averaged gradient. No tensor value: `grad` of a vector is an error
+        pointing to `grad(U.x)` and the dedicated functions. Volumes only: on surface meshes the derivative functions
+        return a "needs a volume" error (a tangential surface gradient is not implemented). Vortex identification is
+        iso-surfaces of `Q` or `lambda2`, using the existing contour command.
   - [ ] Vector-field display: glyphs on slices and seeded subsets (every Nth point, or a uniform random sample by
         count), animated flow along streamlines and pathlines (moving dashes or particles driven by `integration time`
         and the time uniform in the line shader), and line integral convolution (LIC) on slices and surfaces.
