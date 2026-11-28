@@ -345,7 +345,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] SU2 ParaView exports load as VTU or VTM, with connected edges and point fields on 2D boundary patches.
 - [x] ParaView `.series` manifests open as ordered snapshot groups and expose each snapshot's time.
 - [x] FluidX3D binary VTK field snapshots load as a volume on a 3D lattice or a surface on a 2D lattice.
-- [ ] 4D (time-resolved 3D) visualisation. Ordered by dependency:
+- [x] 4D (time-resolved 3D) visualisation. Ordered by dependency:
   - [x] Derived outputs follow time (`crates/igv-command/src/pipeline.rs`): CFD commands (`slice`, `clip`,
         `iso_surface`, `contour`, `glyphs`, `streamlines`, `field_lines`, `calculate`) join a filter pipeline kept on
         the session and re-run on every load that replaces the scene (snapshot step, file group, `open`, `reload`, playback). A
