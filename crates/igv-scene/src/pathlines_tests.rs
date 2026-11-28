@@ -360,3 +360,65 @@ fn magnitude_seeds_are_placed_on_the_start_snapshot() {
     let still = series(&[(0.0, [0.0; 3]), (1.0, [0.1, 0.0, 0.0])]);
     assert!(run(&still, seeds(), &PathOptions::default()).unwrap_err().contains("non-zero"));
 }
+
+/// `v` with its point field `U` replaced by cell data: the mean of `U` over each tetrahedron's corners.
+fn as_cell_data(mut v: VolumeMesh) -> VolumeMesh {
+    let u = v.scalars.iter().find(|a| a.name == "U").unwrap().values.clone();
+    let cells: Vec<f32> = v
+        .tets
+        .iter()
+        .flat_map(|t| (0..3).map(|c| t.iter().map(|&i| u[i as usize * 3 + c]).sum::<f32>() / 4.0).collect::<Vec<_>>())
+        .collect();
+    v.scalars.retain(|a| a.name != "U");
+    v.scalars.push(ScalarArray {
+        name: "U".into(),
+        location: crate::scene::ScalarLocation::Cell,
+        components: 3,
+        values: cells,
+        units: Some("m/s".into()),
+    });
+    v
+}
+
+#[test]
+fn cell_data_fields_are_averaged_to_the_points_in_every_snapshot() {
+    // Uniform fields that change between snapshots: averaging each snapshot's cells to its points is exact, so the
+    // trace equals the point-data one (it would fail or differ if only the first snapshot were averaged).
+    let points = series(&UNSTEADY);
+    let cells: Vec<(f64, VolumeMesh)> = points.iter().map(|(t, v)| (*t, as_cell_data(v.clone()))).collect();
+    let seeds = || Seeds::Points(vec![[0.2, 0.5, 0.5], [0.3, 0.3, 0.4]]);
+    let a = run(&points, seeds(), &PathOptions::default()).unwrap();
+    let b = run(&cells, seeds(), &PathOptions::default()).unwrap();
+    assert!(!a.averaged_from_cells && b.averaged_from_cells);
+    assert_eq!((b.curves, b.stops.clone()), (2, vec![(ParticleStop::EndTime, 2)]));
+    assert_eq!(a.mesh.positions.len(), b.mesh.positions.len());
+    for (p, q) in pts(&a.mesh).iter().zip(pts(&b.mesh)) {
+        assert!((*p - q).length() < 1e-5, "{p} vs {q}");
+    }
+    // The curves carry the averaged field, interpolated in time, its magnitude and units, and the point arrays.
+    for n in ["U", "U magnitude", "p", "particle time"] {
+        for (x, y) in arr(&a.mesh, n).iter().zip(arr(&b.mesh, n)) {
+            assert!((x - y).abs() < 1e-5, "{n}: {x} vs {y}");
+        }
+    }
+    let units = |m: &MeshData| m.scalars.iter().find(|s| s.name == "U").and_then(|s| s.units.clone());
+    assert_eq!(units(&b.mesh).as_deref(), Some("m/s"));
+    // Streaklines and timelines take the same path.
+    let streak = PathOptions { mode: TraceMode::Streakline, release_interval: Some(0.5), ..Default::default() };
+    assert!(run(&cells, seeds(), &streak).unwrap().averaged_from_cells);
+    // Every snapshot needs the cell array, with three components.
+    let mut missing = cells.clone();
+    missing[1].1.scalars.retain(|s| s.name != "U");
+    let e = run(&missing, seeds(), &PathOptions::default()).unwrap_err();
+    assert!(e.contains("t = 1") && e.contains("no cell array named 'U'"), "{e}");
+    let mut scalar = cells.clone();
+    for (_, v) in &mut scalar {
+        let a = v.scalars.iter_mut().find(|s| s.name == "U").unwrap();
+        a.components = 1;
+        a.values.truncate(v.tets.len());
+    }
+    assert!(run(&scalar, seeds(), &PathOptions::default()).unwrap_err().contains("3-component"));
+    // A name that is neither a point nor a cell array is still an error.
+    let e = pathlines(cells.iter().map(|(t, v)| Ok((*t, v))), "nope", &seeds(), &PathOptions::default());
+    assert!(e.unwrap_err().contains("no point array named 'nope'"));
+}

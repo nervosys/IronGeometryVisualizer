@@ -22,12 +22,12 @@ const DEFAULT_TIMELINES: usize = 5;
 pub(crate) fn spec(vec3: &Value) -> CommandSpec {
     CommandSpec {
         name: "pathlines",
-        summary: "Trace particles through the time-varying 3-component point vector field of the loaded file series (a .series manifest) and add the result as one mesh of line segments, or of tubes with tubes: radius. The field is interpolated linearly in time between the two snapshots around each instant and integrated with RK4 in space and time; a step moves about step_fraction of the local cell and never crosses a snapshot time. Modes: pathline (one particle per seed released at start_time; the curve is its trajectory), streakline (a particle released from every seed every release_interval, default the span / 50; at end_time the curve of a seed joins its particles, oldest first) and timeline (the seeds released together at start_time and joined in seed order at each of times, default 5 evenly spaced times from start_time to end_time; rect seeds give one curve per row). start_time and end_time default to the first and last snapshot. Each vertex carries every point array interpolated in space and time, '<field> magnitude', 'particle time' (the solver time of a pathline vertex, or the time a streakline or timeline shows), 'release time' and 'particle' (the seed number, or the timeline number). A particle ends where it leaves the volume, where the field is below min_speed in both snapshots around it, at end_time or at max_steps; particles that left break streaklines and timelines. Only the snapshots around [start_time, end_time] are loaded, in time order, at most two at a time; every snapshot must be on the same mesh. Seeds are as for streamlines and are placed on the snapshot at start_time.",
+        summary: "Trace particles through the time-varying 3-component vector field of the loaded file series (a .series manifest) and add the result as one mesh of line segments, or of tubes with tubes: radius. The field is interpolated linearly in time between the two snapshots around each instant and integrated with RK4 in space and time; a step moves about step_fraction of the local cell and never crosses a snapshot time. Modes: pathline (one particle per seed released at start_time; the curve is its trajectory), streakline (a particle released from every seed every release_interval, default the span / 50; at end_time the curve of a seed joins its particles, oldest first) and timeline (the seeds released together at start_time and joined in seed order at each of times, default 5 evenly spaced times from start_time to end_time; rect seeds give one curve per row). start_time and end_time default to the first and last snapshot. Each vertex carries every point array interpolated in space and time, '<field> magnitude', 'particle time' (the solver time of a pathline vertex, or the time a streakline or timeline shows), 'release time' and 'particle' (the seed number, or the timeline number). A particle ends where it leaves the volume, where the field is below min_speed in both snapshots around it, at end_time or at max_steps; particles that left break streaklines and timelines. Only the snapshots around [start_time, end_time] are loaded, in time order, at most two at a time; every snapshot must be on the same mesh. A cell-data field (used when the first snapshot has no point array of that name) is averaged to the points in every snapshot, each source cell once, and the curves carry the averaged values; the result then has averaged_from_cells: true and a note. Seeds are as for streamlines and are placed on the snapshot at start_time.",
         params: obj(
             json!({
                 "mode": {"type": "string", "enum": ["pathline", "streakline", "timeline"], "default": "pathline"},
                 "volume": {"type": "integer", "minimum": 0, "default": 0, "description": "Index of the volume in each snapshot."},
-                "field": {"type": "string", "description": "Name of a 3-component point array present in every snapshot."},
+                "field": {"type": "string", "description": "Name of a 3-component point array present in every snapshot, or of a cell array (averaged to the points)."},
                 "seeds": seeds_schema(vec3),
                 "start_time": {"type": "number", "description": "Release time (the first streakline release). Default: the first snapshot time."},
                 "end_time": {"type": "number", "description": "Default: the last snapshot time."},
@@ -169,6 +169,12 @@ impl Session {
         out["start_time"] = json!(r.start_time);
         out["end_time"] = json!(r.end_time);
         out["snapshots_loaded"] = json!(r.snapshots);
+        out["averaged_from_cells"] = json!(r.averaged_from_cells);
+        if r.averaged_from_cells {
+            out["note"] = json!(format!(
+                "'{field}' is cell data; it was averaged to the points (each source cell once) in every snapshot before integrating"
+            ));
+        }
         match mode {
             TraceMode::Streakline => out["release_interval"] = json!(release_interval),
             TraceMode::Timeline => out["times"] = json!(r.times),
@@ -188,8 +194,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    /// `n`^3 hexahedra on the unit cube as an ASCII VTK unstructured grid, with the uniform point vector "U" and the
-    /// point scalar "p" = x.
+    /// `n`^3 hexahedra on the unit cube as an ASCII VTK unstructured grid, with the uniform point vector "U", the
+    /// point scalar "p" = x and the same uniform vector as cell data, "Uc".
     fn vtu(n: usize, u: [f32; 3]) -> String {
         let m = n + 1;
         let id = |i: usize, j: usize, k: usize| i + m * (j + m * k);
@@ -206,7 +212,7 @@ mod tests {
                 }
             }
         }
-        let (mut conn, mut offsets, mut types) = (String::new(), String::new(), String::new());
+        let (mut conn, mut offsets, mut types, mut uc) = (String::new(), String::new(), String::new(), String::new());
         let mut c = 0;
         for k in 0..n {
             for j in 0..n {
@@ -219,6 +225,7 @@ mod tests {
                     c += 1;
                     offsets += &format!("{} ", 8 * c);
                     types += "12 ";
+                    uc += &format!("{} {} {} ", u[0], u[1], u[2]);
                 }
             }
         }
@@ -230,6 +237,9 @@ mod tests {
     <DataArray Name="U" type="Float32" NumberOfComponents="3" format="ascii">{uu}</DataArray>
     <DataArray Name="p" type="Float32" format="ascii">{p}</DataArray>
   </PointData>
+  <CellData>
+    <DataArray Name="Uc" type="Float32" NumberOfComponents="3" format="ascii">{uc}</DataArray>
+  </CellData>
   <Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">{points}</DataArray></Points>
   <Cells>
     <DataArray Name="connectivity" type="Int32" format="ascii">{conn}</DataArray>
@@ -253,6 +263,8 @@ mod tests {
         let comps = Regex::new(r#"NumberOfComponents="(\d+)""#).unwrap();
         let mut v = VolumeMesh { name: "flow".into(), ..Default::default() };
         let (mut conn, mut offsets, mut types) = (Vec::new(), Vec::new(), Vec::new());
+        let cells = text.find("<CellData>").zip(text.find("</CellData>")).map_or(0..0, |(a, b)| a..b);
+        let mut cell_arrays = Vec::new();
         for cap in array.captures_iter(text) {
             let nums: Vec<f64> = cap[2].split_whitespace().map(|x| x.parse().ok()).collect::<Option<_>>()?;
             let n = name.captures(&cap[1]).map(|c| c[1].to_string());
@@ -261,6 +273,13 @@ mod tests {
                 Some("connectivity") => conn = nums.iter().map(|x| *x as u32).collect(),
                 Some("offsets") => offsets = nums.iter().map(|x| *x as usize).collect(),
                 Some("types") => types = nums.iter().map(|x| *x as u8).collect(),
+                Some(n) if cells.contains(&cap.get(0)?.start()) => cell_arrays.push(ScalarArray {
+                    name: n.into(),
+                    location: ScalarLocation::Cell,
+                    components: comps.captures(&cap[1]).map_or(Some(1), |c| c[1].parse().ok())?,
+                    values: nums.iter().map(|x| *x as f32).collect(),
+                    units: None,
+                }),
                 Some(n) => v.scalars.push(ScalarArray {
                     name: n.into(),
                     location: ScalarLocation::Point,
@@ -274,6 +293,12 @@ mod tests {
         for (end, ty) in offsets.iter().zip(types) {
             v.add_cell(ty, conn.get(begin..*end)?)?;
             begin = *end;
+        }
+        // Cell data is per tetrahedron in a VolumeMesh: repeat each cell's tuple for the tetrahedra it was split into.
+        for mut a in cell_arrays {
+            let k = a.components.max(1) as usize;
+            a.values = v.source_cell.iter().flat_map(|&c| a.values[c as usize * k..][..k].to_vec()).collect();
+            v.scalars.push(a);
         }
         Some(v)
     }
@@ -371,6 +396,8 @@ mod tests {
         for n in ["U", "p", "U magnitude", "particle time", "release time", "particle"] {
             assert!(r["arrays"].as_array().unwrap().iter().any(|a| a == n), "{n}");
         }
+        assert_eq!(r["averaged_from_cells"], false);
+        assert!(r.get("note").is_none());
         // the exact pathline of the piecewise-linear-in-time uniform field ends at (0.6, 0.55, 0.5)
         let m = &s.scene.meshes[r["mesh"].as_u64().unwrap() as usize];
         let end = m.positions.last().unwrap();
@@ -454,6 +481,25 @@ mod tests {
             .unwrap();
         assert_eq!((r["seeds"].clone(), r["curves"].clone()), (json!(4), json!(4)));
         assert_eq!(s.scene.meshes.len(), 5);
+    }
+
+    /// A cell-data field is averaged to the points in every snapshot, and the result says so.
+    #[test]
+    fn cell_data_fields_are_averaged_to_the_points() {
+        let c = case("pathline-cells", &UNSTEADY);
+        let (mut s, _log) = session();
+        s.execute("open", json!({"path": c.manifest.0})).unwrap();
+        let p = json!({"field": "Uc", "seeds": {"type": "points", "points": [[0.2, 0.5, 0.5]]}});
+        let r = s.execute("pathlines", p).unwrap();
+        assert_eq!(r["averaged_from_cells"], true);
+        assert!(r["note"].as_str().unwrap().contains("averaged to the points"), "{}", r["note"]);
+        for n in ["Uc", "Uc magnitude", "p", "particle time"] {
+            assert!(r["arrays"].as_array().unwrap().iter().any(|a| a == n), "{n}");
+        }
+        // the cells hold the same uniform fields as the points, so the pathline is the point-data one
+        let m = &s.scene.meshes[r["mesh"].as_u64().unwrap() as usize];
+        let end = m.positions.last().unwrap();
+        assert!((end[0] - 0.6).abs() < 1e-5 && (end[1] - 0.55).abs() < 1e-5 && (end[2] - 0.5).abs() < 1e-6, "{end:?}");
     }
 
     #[test]

@@ -1,5 +1,7 @@
-//! Unsteady particle tracing: pathlines, streaklines and timelines through a time-varying point vector field, given
-//! as a time series of snapshots on one tetrahedral mesh (CFD post-processing).
+//! Unsteady particle tracing: pathlines, streaklines and timelines through a time-varying vector field, given as a
+//! time series of snapshots on one tetrahedral mesh (CFD post-processing). The field is a 3-component point array,
+//! or a cell array averaged to the points in every snapshot (each source cell once, as for
+//! [`crate::field_lines`]) when the first snapshot has no point array of that name.
 //!
 //! Field: in space the field is piecewise linear (barycentric interpolation in the containing tetrahedron, as for
 //! [`crate::streamlines`]); in time it is linear between the two snapshots that bracket the time. Every snapshot
@@ -39,7 +41,7 @@
 //! interval being integrated) at any time, so a long series never has to be in memory at once. Every particle is
 //! advanced through one interval before the next snapshot is read.
 
-use crate::scene::MeshData;
+use crate::scene::{MeshData, ScalarArray, ScalarLocation};
 use crate::streamlines::{
     ArrayLayout, CurveBuilder, Locator, Seeds, cell_scales, interp_vec, point_arrays, vector_field,
 };
@@ -160,6 +162,9 @@ pub struct Pathlines {
     pub snapshots: usize,
     /// Timelines: the times drawn.
     pub times: Vec<f64>,
+    /// The field was cell data, averaged to the points in every snapshot before integrating; the curves carry the
+    /// averaged point values under the field's name.
+    pub averaged_from_cells: bool,
 }
 
 /// The two snapshots bracketing an interval `[ta, tb]` (the same one twice, with `ta == tb`, at the very end).
@@ -174,21 +179,27 @@ struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
+    /// `ua` and `ub` are the field's point values in `a` and `b`. With `averaged` (a cell-data field) the last
+    /// entry of the layout is the field itself, read from `ua` / `ub` rather than from the point arrays.
     fn new(
-        a: &'a VolumeMesh,
-        b: &'a VolumeMesh,
-        ta: f64,
-        tb: f64,
-        field: &str,
+        (a, b): (&'a VolumeMesh, &'a VolumeMesh),
+        (ta, tb): (f64, f64),
+        (ua, ub): (&'a [f32], &'a [f32]),
+        averaged: bool,
         layout: &ArrayLayout,
     ) -> Result<Self, String> {
-        let arrays = |v: &'a VolumeMesh, t: f64| -> Result<Vec<&'a [f32]>, String> {
+        let arrays = |v: &'a VolumeMesh, t: f64, field: &'a [f32]| -> Result<Vec<&'a [f32]>, String> {
             let have = point_arrays(v);
+            let last = layout.names.len().wrapping_sub(1);
             layout
                 .names
                 .iter()
                 .zip(&layout.components)
-                .map(|(n, &k)| {
+                .enumerate()
+                .map(|(i, (n, &k))| {
+                    if averaged && i == last {
+                        return Ok(field);
+                    }
                     have.iter()
                         .find(|a| &a.name == n && a.components.max(1) == k)
                         .map(|a| a.values.as_slice())
@@ -201,15 +212,7 @@ impl<'a> Window<'a> {
                 })
                 .collect()
         };
-        Ok(Window {
-            mesh: a,
-            ua: vector_field(a, field).map_err(|e| format!("the snapshot at t = {ta}: {e}"))?,
-            ub: vector_field(b, field).map_err(|e| format!("the snapshot at t = {tb}: {e}"))?,
-            arrays_a: arrays(a, ta)?,
-            arrays_b: arrays(b, tb)?,
-            ta,
-            tb,
-        })
+        Ok(Window { mesh: a, ua, ub, arrays_a: arrays(a, ta, ua)?, arrays_b: arrays(b, tb, ub)?, ta, tb })
     }
 
     fn alpha(&self, t: f64) -> f64 {
@@ -288,13 +291,12 @@ impl<'o> Run<'o> {
     fn new(
         o: &'o PathOptions,
         seeds: &'o Seeds,
-        field: &str,
         (loc, layout): (&'o Locator, &'o ArrayLayout),
         start: f64,
         win: &Window,
     ) -> Result<Self, String> {
         let a = win.mesh;
-        let pts = seeds.generate(a, field)?;
+        let pts = seeds.generate_with(a, win.ua)?;
         let max_mag = |u: &[f32]| {
             u.chunks_exact(3).map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max)
         };
@@ -614,7 +616,35 @@ impl<'o> Run<'o> {
             end_time: t,
             snapshots,
             times: self.drawn,
+            averaged_from_cells: false,
         }
+    }
+}
+
+/// A cell-data field averaged to the points of `v` (each source cell once), or `None` for a point field, whose values
+/// are read in place with [`field_values`].
+fn averaged_field(v: &VolumeMesh, field: &str, from_cells: bool, t: f64) -> Result<Option<Vec<f32>>, String> {
+    if !from_cells {
+        return Ok(None);
+    }
+    let at = |e: String| format!("the snapshot at t = {t}: {e}");
+    let a = v.scalars.iter().find(|a| a.name == field && a.location == ScalarLocation::Cell).ok_or_else(|| {
+        at(format!("volume has no cell array named '{field}' (the first snapshot's field is cell data)"))
+    })?;
+    if a.components != 3 {
+        return Err(at(format!("'{field}' has {} components; tracing needs a 3-component vector", a.components)));
+    }
+    if a.values.len() != v.tets.len() * 3 {
+        return Err(at(format!("cell array '{field}' does not have one tuple per tetrahedron")));
+    }
+    Ok(Some(crate::calc::volume_cells_to_points(v, 3, &a.values)))
+}
+
+/// The field's point values in the snapshot `v` at time `t`: the averaged cell field, else the point array.
+fn field_values<'v>(v: &'v VolumeMesh, avg: &'v Option<Vec<f32>>, field: &str, t: f64) -> Result<&'v [f32], String> {
+    match avg {
+        Some(a) => Ok(a),
+        None => vector_field(v, field).map_err(|e| format!("the snapshot at t = {t}: {e}")),
     }
 }
 
@@ -718,14 +748,26 @@ where
         Ok(Some((t, v)))
     };
     let (mut ta, mut a) = next()?.ok_or("pathlines need at least two snapshots, and the series has none")?;
-    vector_field(a.borrow(), field).map_err(|e| format!("the snapshot at t = {ta}: {e}"))?;
+    // A point array wins; otherwise a cell array of that name is averaged to the points in every snapshot.
+    let has = |loc: ScalarLocation| a.borrow().scalars.iter().any(|s| s.name == field && s.location == loc);
+    let from_cells = !has(ScalarLocation::Point) && has(ScalarLocation::Cell);
+    let mut fa = averaged_field(a.borrow(), field, from_cells, ta)?;
+    field_values(a.borrow(), &fa, field, ta)?;
     let first_time = ta;
     let start = o.start_time.unwrap_or(first_time);
     if start < first_time {
         return Err(format!("start_time ({start}) is before the first snapshot (t = {first_time})"));
     }
-    // Every snapshot has this mesh, so one locator serves them all; the arrays are those of the first snapshot.
-    let layout = ArrayLayout::new(point_arrays(a.borrow()), field);
+    // Every snapshot has this mesh, so one locator serves them all; the arrays are those of the first snapshot, then
+    // the averaged field when it is cell data.
+    let averaged_meta = from_cells.then(|| ScalarArray {
+        name: field.to_string(),
+        location: ScalarLocation::Point,
+        components: 3,
+        values: Vec::new(),
+        units: a.borrow().scalars.iter().find(|s| s.name == field).and_then(|s| s.units.clone()),
+    });
+    let layout = ArrayLayout::new(point_arrays(a.borrow()).into_iter().chain(averaged_meta.as_ref()), field);
     let loc = Locator::new(a.borrow());
     let name = a.borrow().name.clone();
     let origin = a.borrow().origin;
@@ -742,21 +784,27 @@ where
                  snapshot on one mesh"
             )
         })?;
+        // Snapshots before the start are only stepped over; their field is not needed.
+        let fb = if tb > start { averaged_field(b.borrow(), field, from_cells, tb)? } else { None };
         if tb > start {
-            let win = Window::new(a.borrow(), b.borrow(), ta, tb, field, &layout)?;
+            let fields = (field_values(a.borrow(), &fa, field, ta)?, field_values(b.borrow(), &fb, field, tb)?);
+            let win = Window::new((a.borrow(), b.borrow()), (ta, tb), fields, from_cells, &layout)?;
             let r = match run.as_mut() {
                 Some(r) => r,
-                None => run.insert(Run::new(o, seeds, field, (&loc, &layout), start, &win)?),
+                None => run.insert(Run::new(o, seeds, (&loc, &layout), start, &win)?),
             };
             let end = o.end_time.map_or(tb, |e| e.min(tb));
             r.advance_window(&win, end)?;
             if o.end_time.is_some_and(|e| e <= tb) {
                 let r = run.take().expect("the run started in this interval");
-                return Ok(r.finish(&win, end, &name, origin, count.get()));
+                let mut out = r.finish(&win, end, &name, origin, count.get());
+                out.averaged_from_cells = from_cells;
+                return Ok(out);
             }
         }
         // Drop the older snapshot before the next one is read, so at most two are held.
         a = b;
+        fa = fb;
         ta = tb;
     }
     if !have_two {
@@ -768,8 +816,11 @@ where
     if let Some(e) = o.end_time {
         return Err(format!("end_time ({e}) is after the last snapshot (t = {ta})"));
     }
-    let win = Window::new(a.borrow(), a.borrow(), ta, ta, field, &layout)?;
-    Ok(r.finish(&win, ta, &name, origin, count.get()))
+    let ua = field_values(a.borrow(), &fa, field, ta)?;
+    let win = Window::new((a.borrow(), a.borrow()), (ta, ta), (ua, ua), from_cells, &layout)?;
+    let mut out = r.finish(&win, ta, &name, origin, count.get());
+    out.averaged_from_cells = from_cells;
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -379,9 +379,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         a time; the command loads only the snapshots around `[start_time, end_time]` through the loader, in time
         order, and also runs in the background through `cfd_job`. Every snapshot must be on the same mesh (an
         error otherwise). Output is one line or tube mesh with the arrays interpolated in space and time,
-        `<field> magnitude`, `particle time`, `release time` and `particle`. Not done: moving or changing meshes,
-        cell-data vectors (point arrays only; `field_lines` averages cells, pathlines do not yet), a timeline
-        surface for 2D seed sets. Render golden: `cfd_pathlines` (see Render goldens).
+        `<field> magnitude`, `particle time`, `release time` and `particle`. A cell-data vector (used when the first
+        snapshot has no point array of that name) is averaged to the points in every snapshot, once per source cell
+        as for `field_lines`, carried on the curves under its name and reported (`averaged_from_cells`, `note`).
+        Not done: moving or changing meshes, a timeline surface for 2D seed sets. Render golden: `cfd_pathlines`
+        (see Render goldens).
   - [x] Field lines: `igv_scene::field_lines` and the `field_lines` command, a thin layer over the streamlines
         integrator (RK4, arc-length step). Both directions by default; closed-loop detection (a line that returns
         within a tolerance of its seed after a minimum arc length ends on the seed with stop reason `closed`, and the

@@ -260,7 +260,7 @@ impl Seeds {
     }
 
     /// The seed points, with the field's point values (3 per point) in `vecs`.
-    fn generate_with(&self, vol: &VolumeMesh, vecs: &[f32]) -> Result<Vec<[f64; 3]>, String> {
+    pub(crate) fn generate_with(&self, vol: &VolumeMesh, vecs: &[f32]) -> Result<Vec<[f64; 3]>, String> {
         let finite = |v: [f64; 3]| v.iter().all(|x| x.is_finite());
         let pts: Vec<[f64; 3]> = match self {
             Seeds::Points(p) => {
