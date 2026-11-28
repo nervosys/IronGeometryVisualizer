@@ -9,7 +9,10 @@
 //! - coordinates `x`, `y`, `z` (the point position, origin included; cell centroids when evaluating per cell);
 //! - operators `+ - * / ^` (`^` is right-associative and binds tighter than unary minus, so `-2^2` is `-4`),
 //!   unary minus and parentheses;
-//! - functions `sqrt abs min max sin cos tan exp log pow mag dot cross` and the vector literal `vec(a, b, c)`.
+//! - functions `sqrt abs min max sin cos tan exp log pow mag dot cross` and the vector literal `vec(a, b, c)`;
+//! - vector calculus on volumes: `grad(s)` (a vector), `div(v)`, `curl(v)` (vorticity), `Q(v)` (the Q criterion,
+//!   `0.5 * (|Omega|^2 - |S|^2)`), `lambda2(v)` (the middle eigenvalue of `S^2 + Omega^2`) and `helicity(v)`
+//!   (`v . curl v`), with `S` and `Omega` the symmetric and antisymmetric parts of the velocity gradient.
 //!
 //! Values are scalars or 3-vectors. `scalar * vector`, `vector * scalar`, `vector / scalar`, `vector +- vector` and
 //! unary minus work on vectors; anything else that mixes the two is an error, as is `vector * vector` (use `dot` or
@@ -20,12 +23,29 @@
 //! point data. Mixing them is an error unless `location` says which; then cell arrays are averaged onto the points
 //! (each point takes the mean of the cells that use it) or point arrays onto the cells (mean of the cell's vertices).
 //!
-//! Errors carry the 1-based character position of the problem in the expression.
+//! Vector calculus: the derivative functions need the mesh, not just per-element arithmetic. Their argument is always
+//! evaluated at the points (cell arrays inside it are averaged to the points first, as above), and the gradient of
+//! that piecewise-linear field is taken per tetrahedron (constant in each, see `calc_vector`). Per cell the result is
+//! that tetrahedron's value; per point it is the mean over the tetrahedra around the point, each source cell counted
+//! once (the same weighting as the cell-to-point averaging). `Q`, `lambda2` and `helicity` at a point are computed from
+//! the averaged gradient, not by averaging per-tetrahedron results. Degenerate (zero-volume) tetrahedra are skipped:
+//! their cell result is NaN and they add nothing to the point means (a point touched only by such cells gets NaN).
+//! There is no tensor value: `grad` takes a scalar, and the gradient of a vector is reached through `div`, `curl`,
+//! `Q`, `lambda2`, `helicity` or per component (`grad(U.x)` is the first row). The derivative functions need a volume;
+//! on a surface mesh they are an error (a tangential surface gradient is not implemented).
+//!
+//! Errors carry the 1-based character position of the problem in the expression; errors of a derivative function
+//! point at its name.
 
 use crate::scene::{MeshData, ScalarArray, ScalarLocation};
 use crate::volume::VolumeMesh;
+use glam::DMat3;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt;
+
+#[path = "calc_vector.rs"]
+mod vector;
 
 /// A parse or evaluation error with the 1-based character position in the expression (when there is one).
 #[derive(Debug, Clone, PartialEq)]
@@ -235,7 +255,16 @@ const FUNCTIONS: &[(&str, usize)] = &[
     ("dot", 2),
     ("cross", 2),
     ("vec", 3),
+    ("grad", 1),
+    ("div", 1),
+    ("curl", 1),
+    ("Q", 1),
+    ("lambda2", 1),
+    ("helicity", 1),
 ];
+
+/// The functions that differentiate, so need the mesh topology (a volume).
+const DERIVATIVES: &[&str] = &["grad", "div", "curl", "Q", "lambda2", "helicity"];
 
 /// Parsing, evaluating and dropping the tree all recurse, so both limits keep a hostile expression from overflowing
 /// the stack (which aborts the process): nesting through signs, parentheses and arguments, and overall length,
@@ -479,11 +508,28 @@ impl Val {
     }
 }
 
-struct Ctx {
+struct Ctx<'a> {
     n: usize,
+    loc: ScalarLocation,
     coords: Vec<[f64; 3]>,
     /// Array name to (components, values at the evaluation location).
     arrays: HashMap<String, (usize, Vec<f32>)>,
+    /// The point-located view that derivative arguments are evaluated in, when this context is per cell and the
+    /// expression differentiates. A point context is its own view.
+    points: Option<Box<Ctx<'a>>>,
+    geo: &'a Geo<'a>,
+}
+
+/// The mesh, for the derivative functions, with the per-tetrahedron inverse edge matrices computed on first use.
+struct Geo<'a> {
+    topo: &'a Topo<'a>,
+    inv: OnceCell<Vec<Option<DMat3>>>,
+}
+
+impl Geo<'_> {
+    fn inverse_edges(&self) -> &[Option<DMat3>] {
+        self.inv.get_or_init(|| vector::inverse_edges(self.topo.positions, self.topo.conn))
+    }
 }
 
 fn scalar_arg(v: Val, f: &str, pos: usize) -> Result<Vec<f64>, CalcError> {
@@ -502,7 +548,7 @@ fn vector_arg(v: Val, f: &str, pos: usize) -> Result<Vec<[f64; 3]>, CalcError> {
     }
 }
 
-fn eval(e: &Expr, cx: &Ctx) -> Result<Val, CalcError> {
+fn eval(e: &Expr, cx: &Ctx<'_>) -> Result<Val, CalcError> {
     match &e.node {
         Node::Num(n) => Ok(Val::S(vec![*n; cx.n])),
         Node::Coord(k) => Ok(Val::S(cx.coords.iter().map(|c| c[*k]).collect())),
@@ -560,6 +606,7 @@ fn eval(e: &Expr, cx: &Ctx) -> Result<Val, CalcError> {
                 _ => Err(CalcError::at(e.pos, format!("'^' needs two scalars ({} and {})", l.kind(), r.kind()))),
             }
         }
+        Node::Call(f, args) if DERIVATIVES.contains(f) => eval_derivative(f, e.pos, &args[0], cx),
         Node::Call(f, args) => {
             let mut vals = Vec::with_capacity(args.len());
             for a in args {
@@ -624,6 +671,98 @@ fn eval(e: &Expr, cx: &Ctx) -> Result<Val, CalcError> {
     }
 }
 
+/// A derivative function: evaluate the argument at the points, take the per-tetrahedron gradient and bring the result
+/// to the context's location. Errors point at the function name (`pos`).
+fn eval_derivative(f: &str, pos: usize, arg: &Expr, cx: &Ctx<'_>) -> Result<Val, CalcError> {
+    let pcx = match cx.loc {
+        ScalarLocation::Point => cx,
+        ScalarLocation::Cell => cx.points.as_deref().expect("a point view is built when the expression differentiates"),
+    };
+    let geo = cx.geo;
+    let Topo { conn, groups, positions, .. } = *geo.topo;
+    let npts = positions.len();
+    // Per-tetrahedron gradients of `comps` components, brought to the context's location (NaN where undefined).
+    let at_location = |comps: usize, vals: &[f64]| -> Vec<f64> {
+        let (g, valid) = vector::tet_gradients(conn, geo.inverse_edges(), comps, vals);
+        match cx.loc {
+            ScalarLocation::Cell => g,
+            ScalarLocation::Point => {
+                let k = 3 * comps;
+                let (mut avg, cnt) = vector::cells_to_points_f64(conn, 4, groups, npts, k, &g, Some(&valid));
+                for (i, v) in avg.iter_mut().enumerate() {
+                    if cnt[i / k] == 0 {
+                        *v = f64::NAN;
+                    }
+                }
+                avg
+            }
+        }
+    };
+    match (f, eval(arg, pcx)?) {
+        ("grad", Val::S(s)) => Ok(Val::V(at_location(1, &s).chunks_exact(3).map(|g| [g[0], g[1], g[2]]).collect())),
+        ("grad", Val::V(_)) => Err(CalcError::at(
+            pos,
+            "grad of a vector is a 3x3 tensor, which the calculator has no value for; use div, curl, Q, lambda2 or \
+             helicity, or the gradient of one component such as grad(U.x)",
+        )),
+        (_, Val::S(_)) => Err(CalcError::at(pos, format!("{f} needs a vector argument, not a scalar"))),
+        (_, Val::V(v)) => {
+            let flat: Vec<f64> = v.iter().flatten().copied().collect();
+            let jac = at_location(3, &flat);
+            let mats = jac.chunks_exact(9).map(vector::mat);
+            Ok(match f {
+                "div" => Val::S(mats.map(|j| vector::div(&j)).collect()),
+                "curl" => Val::V(mats.map(|j| vector::curl(&j)).collect()),
+                "Q" => Val::S(mats.map(|j| vector::q_criterion(&j)).collect()),
+                "lambda2" => Val::S(mats.map(|j| vector::lambda2(&j)).collect()),
+                _ => {
+                    // helicity: the vector at the context's location (per cell: the mean of the corners).
+                    let at: Vec<[f64; 3]> = match cx.loc {
+                        ScalarLocation::Point => v,
+                        ScalarLocation::Cell => conn
+                            .chunks_exact(4)
+                            .map(|t| {
+                                let mut s = [0.0; 3];
+                                for &i in t {
+                                    let q = v.get(i as usize).copied().unwrap_or([f64::NAN; 3]);
+                                    for k in 0..3 {
+                                        s[k] += q[k] / 4.0;
+                                    }
+                                }
+                                s
+                            })
+                            .collect(),
+                    };
+                    Val::S(
+                        mats.zip(at)
+                            .map(|(j, u)| {
+                                let w = vector::curl(&j);
+                                u[0] * w[0] + u[1] * w[1] + u[2] * w[2]
+                            })
+                            .collect(),
+                    )
+                }
+            })
+        }
+    }
+}
+
+/// The first derivative function call in the expression (leftmost), with its position.
+fn first_derivative(e: &Expr) -> Option<(&'static str, usize)> {
+    match &e.node {
+        Node::Num(_) | Node::Coord(_) | Node::Array(_) => None,
+        Node::Neg(a) | Node::Comp(a, _) => first_derivative(a),
+        Node::Bin(_, a, b) => first_derivative(a).or_else(|| first_derivative(b)),
+        Node::Call(f, args) => {
+            if DERIVATIVES.contains(f) {
+                Some((f, e.pos))
+            } else {
+                args.iter().find_map(first_derivative)
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Arrays, locations, entry points
 
@@ -653,7 +792,7 @@ fn loc_name(l: ScalarLocation) -> &'static str {
     }
 }
 
-/// Mean of each cell's value over the cells touching a point.
+/// Mean of each cell's value over the cells touching a point (each source cell once, see `cells_to_points_f64`).
 fn cells_to_points(
     conn: &[u32],
     stride: usize,
@@ -662,46 +801,15 @@ fn cells_to_points(
     comps: usize,
     vals: &[f32],
 ) -> Vec<f32> {
-    let ncells = conn.len() / stride;
-    // Cells that share a group (the tets split from one source cell) count once per point: their values are averaged
-    // first, so the split pattern does not weight some corners of a cell more than others.
-    let groups = groups.filter(|g| g.len() == ncells);
-    let mut sum = vec![0.0f64; npts * comps];
-    let mut cnt = vec![0u32; npts];
-    let mut run_sum: HashMap<usize, (Vec<f64>, u32)> = HashMap::new();
-    let mut start = 0;
-    while start < ncells {
-        let mut end = start + 1;
-        if let Some(g) = groups {
-            while end < ncells && g[end] == g[start] {
-                end += 1;
-            }
-        }
-        run_sum.clear();
-        for ci in start..end {
-            for &p in &conn[ci * stride..(ci + 1) * stride] {
-                let p = p as usize;
-                if p >= npts {
-                    continue;
-                }
-                let e = run_sum.entry(p).or_insert_with(|| (vec![0.0; comps], 0));
-                e.1 += 1;
-                for c in 0..comps {
-                    e.0[c] += f64::from(vals[ci * comps + c]);
-                }
-            }
-        }
-        for (&p, (s, n)) in &run_sum {
-            cnt[p] += 1;
-            for c in 0..comps {
-                sum[p * comps + c] += s[c] / f64::from(*n);
-            }
-        }
-        start = end;
-    }
-    (0..npts * comps)
-        .map(|i| if cnt[i / comps] == 0 { 0.0 } else { (sum[i] / f64::from(cnt[i / comps])) as f32 })
-        .collect()
+    let vals: Vec<f64> = vals.iter().map(|v| f64::from(*v)).collect();
+    let (avg, _) = vector::cells_to_points_f64(conn, stride, groups, npts, comps, &vals, None);
+    avg.into_iter().map(|v| v as f32).collect()
+}
+
+/// Average a volume's cell array (`comps` per tetrahedron) to its points, each source cell once.
+pub(crate) fn volume_cells_to_points(vol: &VolumeMesh, comps: usize, vals: &[f32]) -> Vec<f32> {
+    let conn: Vec<u32> = vol.tets.iter().flatten().copied().collect();
+    cells_to_points(&conn, 4, Some(&vol.source_cell), vol.positions.len(), comps, vals)
 }
 
 /// Mean of a cell's vertex values.
@@ -739,6 +847,17 @@ fn calculate_on(
         return Err(CalcError::plain("result_name must not be empty"));
     }
     let ast = parse(expression)?;
+    let derivative = first_derivative(&ast);
+    if let (Some((f, pos)), false) = (derivative, topo.stride == 4) {
+        return Err(CalcError::at(
+            pos,
+            format!(
+                "{f} needs a volume (tetrahedra): derivatives are not defined on a surface mesh (no tangential \
+                 gradient yet); run calculate on a volume"
+            ),
+        ));
+    }
+    let differentiates = derivative.is_some();
     let mut refs = Vec::new();
     collect_refs(&ast, &mut refs);
     let Topo { positions, origin, conn, stride, groups } = topo;
@@ -806,8 +925,7 @@ fn calculate_on(
         ScalarLocation::Cell => ncells,
     };
 
-    // Bring the arrays to the evaluation location.
-    let mut arrays = HashMap::new();
+    // Check the arrays.
     for (name, &idx) in &chosen {
         let a = &scalars[idx];
         let comps = a.components.max(1) as usize;
@@ -833,39 +951,62 @@ fn calculate_on(
                 ),
             ));
         }
-        let vals = match (a.location, eval_loc) {
-            (ScalarLocation::Point, ScalarLocation::Cell) => points_to_cells(conn, stride, comps, &a.values),
-            (ScalarLocation::Cell, ScalarLocation::Point) => {
-                cells_to_points(conn, stride, groups, npts, comps, &a.values)
-            }
-            _ => a.values.clone(),
-        };
-        arrays.insert(name.clone(), (comps, vals));
     }
 
-    // Coordinates at the evaluation location (cell centroids per cell).
+    // The arrays and coordinates at a location (coordinates at cells are centroids).
     let uses_coords = refs.iter().any(|(r, _)| matches!(r, RefKind::Coord));
-    let world = |p: [f32; 3]| [origin[0] + f64::from(p[0]), origin[1] + f64::from(p[1]), origin[2] + f64::from(p[2])];
-    let coords: Vec<[f64; 3]> = if !uses_coords {
-        Vec::new()
-    } else if eval_loc == ScalarLocation::Point {
-        positions.iter().map(|p| world(*p)).collect()
-    } else {
-        conn.chunks_exact(stride)
-            .map(|cell| {
-                let mut s = [0.0; 3];
-                for &p in cell {
-                    let w = world(positions.get(p as usize).copied().unwrap_or([0.0; 3]));
-                    for k in 0..3 {
-                        s[k] += w[k];
+    let arrays_at = |loc: ScalarLocation| -> HashMap<String, (usize, Vec<f32>)> {
+        chosen
+            .iter()
+            .map(|(name, &idx)| {
+                let a = &scalars[idx];
+                let comps = a.components.max(1) as usize;
+                let vals = match (a.location, loc) {
+                    (ScalarLocation::Point, ScalarLocation::Cell) => points_to_cells(conn, stride, comps, &a.values),
+                    (ScalarLocation::Cell, ScalarLocation::Point) => {
+                        cells_to_points(conn, stride, groups, npts, comps, &a.values)
                     }
-                }
-                s.map(|v| v / stride as f64)
+                    _ => a.values.clone(),
+                };
+                (name.clone(), (comps, vals))
             })
             .collect()
     };
+    let world = |p: [f32; 3]| [origin[0] + f64::from(p[0]), origin[1] + f64::from(p[1]), origin[2] + f64::from(p[2])];
+    let coords_at = |loc: ScalarLocation| -> Vec<[f64; 3]> {
+        if !uses_coords {
+            Vec::new()
+        } else if loc == ScalarLocation::Point {
+            positions.iter().map(|p| world(*p)).collect()
+        } else {
+            conn.chunks_exact(stride)
+                .map(|cell| {
+                    let mut s = [0.0; 3];
+                    for &p in cell {
+                        let w = world(positions.get(p as usize).copied().unwrap_or([0.0; 3]));
+                        for k in 0..3 {
+                            s[k] += w[k];
+                        }
+                    }
+                    s.map(|v| v / stride as f64)
+                })
+                .collect()
+        }
+    };
 
-    let val = eval(&ast, &Ctx { n, coords, arrays })?;
+    let geo = Geo { topo: &topo, inv: OnceCell::new() };
+    let points = (differentiates && eval_loc == ScalarLocation::Cell).then(|| {
+        Box::new(Ctx {
+            n: npts,
+            loc: ScalarLocation::Point,
+            coords: coords_at(ScalarLocation::Point),
+            arrays: arrays_at(ScalarLocation::Point),
+            points: None,
+            geo: &geo,
+        })
+    });
+    let cx = Ctx { n, loc: eval_loc, coords: coords_at(eval_loc), arrays: arrays_at(eval_loc), points, geo: &geo };
+    let val = eval(&ast, &cx)?;
     let (components, values): (u32, Vec<f32>) = match val {
         Val::S(s) => (1, s.into_iter().map(|v| v as f32).collect()),
         Val::V(v) => (3, v.into_iter().flat_map(|t| t.map(|c| c as f32)).collect()),

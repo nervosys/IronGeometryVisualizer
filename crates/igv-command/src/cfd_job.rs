@@ -40,6 +40,7 @@ impl CfdJob {
                 | "contour"
                 | "glyphs"
                 | "streamlines"
+                | "field_lines"
                 | "probe"
                 | "line_plot"
                 | "boundary_plot"
