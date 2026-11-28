@@ -88,28 +88,24 @@ fn fs_flat(in: OOut) -> @location(0) vec4<f32> {
     return in.color;
 }
 
-// Scalar bar: pixel rectangle frame.misc4 = (x, y, w, h). Parts: border, gradient, 5 ticks.
+// Scalar bar: horizontal gradient in the pixel rectangle frame.misc4 = (x, y, w, h), low values on the left, inside
+// a one pixel dark border (F3D layout; the title and value labels are text, drawn by the caller, see scalar_bar.rs).
+// Parts: border, gradient.
 @vertex
 fn vs_bar(@builtin(vertex_index) vid: u32) -> OOut {
     let part = vid / 6u;
     let c = quad_corner(vid % 6u);
     let r = frame.misc4;
     let s = frame.misc0.w;
-    var centre = vec2<f32>(r.x + r.z * 0.5, r.y + r.w * 0.5);
+    let centre = vec2<f32>(r.x + r.z * 0.5, r.y + r.w * 0.5);
     var half = vec2<f32>(r.z * 0.5, r.w * 0.5);
     var col = vec4<f32>(0.0);
     var kind = 1u;
     if (part == 0u) {
-        half = half + vec2<f32>(2.0 * s);
+        half = half + vec2<f32>(s);
         col = vec4<f32>(0.05, 0.05, 0.05, 1.0);
-    } else if (part == 1u) {
-        kind = 2u;
     } else {
-        let i = f32(part - 2u);
-        let tick_len = 6.0 * s;
-        centre = vec2<f32>(r.x + r.z + 2.0 * s + tick_len * 0.5, r.y + r.w * (i / 4.0));
-        half = vec2<f32>(tick_len * 0.5, 1.0 * s);
-        col = vec4<f32>(0.92, 0.92, 0.92, 1.0);
+        kind = 2u;
     }
     let px = centre + c * half;
     var o: OOut;
@@ -123,7 +119,7 @@ fn vs_bar(@builtin(vertex_index) vid: u32) -> OOut {
 @fragment
 fn fs_bar(in: OOut) -> @location(0) vec4<f32> {
     if (in.kind == 2u) {
-        let t = clamp(1.0 - in.uv.y, 0.0, 1.0);
+        let t = clamp(in.uv.x, 0.0, 1.0);
         let c = textureSampleLevel(cmap_lut, cmap_samp, lut_uv(t), 0.0).rgb;
         return vec4<f32>(srgb_encode(c), 1.0);
     }

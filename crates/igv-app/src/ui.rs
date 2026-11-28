@@ -104,6 +104,35 @@ pub struct ViewInfo {
     pub loading: Option<String>,
     /// `--axes-grid` tick and axis-name labels, in window pixels (see `igv_render_wgpu::axes_grid`).
     pub axes_labels: Vec<igv_render_wgpu::axes_grid::ScreenLabel>,
+    /// Scalar bar title and value label anchors, in window pixels (see `igv_render_wgpu::scalar_bar`).
+    pub scalar_bar: Option<igv_render_wgpu::scalar_bar::ScalarBarLayout>,
+}
+
+/// Draw the scalar bar title and value labels at the anchors the renderer laid out, in the overlay font colour with
+/// a contrasting outline (as offscreen frames draw them). Anchors are window pixels; egui works in points.
+fn draw_scalar_bar_labels(ctx: &egui::Context, v: &ViewInfo) {
+    let Some(bar) = &v.scalar_bar else { return };
+    let ppp = ctx.pixels_per_point().max(0.1);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("scalar_bar_labels")));
+    // A monospace font whose capitals are about as tall as the bitmap font's (cap height ~0.73 em).
+    let size = (bar.cap_height() / 0.73 / ppp).max(6.0);
+    let font = v.style.font;
+    let lum = 0.2126 * f32::from(font.r()) + 0.7152 * f32::from(font.g()) + 0.0722 * f32::from(font.b());
+    let outline = if lum > 127.0 { Color32::from_black_alpha(217) } else { Color32::from_white_alpha(217) };
+    let screen = ctx.screen_rect();
+    for l in bar.labels() {
+        let galley = painter.layout_no_wrap(l.text.clone(), egui::FontId::monospace(size), font);
+        let gs = galley.size();
+        // Centre on x, baseline at about 80% of the row height; keep the text on screen.
+        let mut min = egui::pos2(l.x / ppp - gs.x * 0.5, l.baseline / ppp - gs.y * 0.8);
+        min.x = min.x.min(screen.max.x - gs.x - 1.0).max(screen.min.x + 1.0);
+        for (dx, dy) in
+            [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)]
+        {
+            painter.galley_with_override_text_color(min + egui::vec2(dx, dy), galley.clone(), outline);
+        }
+        painter.galley(min, galley, font);
+    }
 }
 
 /// Draw the `--axes-grid` labels over the scene, in the overlay font and colours. `labels` are window pixels; egui
@@ -166,6 +195,7 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
     }
 
     draw_axes_labels(ctx, v);
+    draw_scalar_bar_labels(ctx, v);
 
     if !v.info_lines.is_empty() {
         egui::Area::new(egui::Id::new("info")).anchor(Align2::LEFT_TOP, [8.0, 8.0]).interactable(false).show(

@@ -423,13 +423,13 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         (0.3, 0.05) flow, with `U` and a pressure-like `p`; and one static file of two parallel smoothed wires, `B`.
         Cases: `cfd_pathlines` (line seeds, by `particle time`), `cfd_field_lines` (closed loops around each wire and
         around both), `cfd_playback_t0` / `cfd_playback_t2` (a `calculate` of curl(U).z then a named slice, union
-        colouring range with `scan`, `seek_time`; the frames differ, the scalar bar is the same pixel for pixel and
-        the setup checks the range does not change on seeking), `cfd_glyphs_slice` (`count` + `seed` on the named
-        slice), `cfd_flow_dashes` (streamlines with `flow_animation` at a fixed `flow_time`, `flow_spacing` set) and
-        `cfd_lic` (LIC on the slice, modulated by |U|). `IGV_REGRESS_ONLY` runs or blesses a subset by name prefix;
-        the suite now clears the filter pipeline and the union range between cases. No RTX CFD cases: flow dashes
-        and LIC are wgpu only. Not done: goldens of a real cavity series (needs the OpenFOAM import below),
-        streaklines, timelines and tubes.
+        colouring range with `scan`, `seek_time`; the frames differ, the scalar bar and its labels are the same pixel
+        for pixel and the setup checks the range does not change on seeking), `cfd_glyphs_slice` (`count` + `seed`
+        on the named slice), `cfd_flow_dashes` (streamlines with `flow_animation` at a fixed `flow_time`,
+        `flow_spacing` set) and `cfd_lic` (LIC on the slice, modulated by |U|). `IGV_REGRESS_ONLY` runs or blesses a
+        subset by name prefix; the suite now clears the filter pipeline and the union range between cases. No RTX
+        CFD cases: flow dashes and LIC are wgpu only. Not done: goldens of a real cavity series (needs the OpenFOAM
+        import below), streaklines, timelines and tubes.
 - [ ] Native OpenFOAM case import (polyMesh and time directories) in the converter and render goldens for a cavity.
 - [ ] Rendering precedence: ray tracing over volume over point sprites.
 - [ ] Physicality field status: hatch or dim fields that are not certified.

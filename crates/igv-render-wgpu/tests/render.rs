@@ -326,6 +326,81 @@ fn scalar_colouring_point_and_cell_arrays() {
     });
 }
 
+/// The scalar bar runs along the bottom (F3D layout) and offscreen frames carry its title and value labels, at the
+/// anchors of the same `ScalarBarLayout` the window draws them from.
+#[test]
+fn scalar_bar_has_title_and_value_labels() {
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut mesh = uv_sphere(1.0, 32, 64, [0.0; 3]);
+        let ys: Vec<f32> = mesh.positions.iter().map(|p| p[1]).collect();
+        mesh.scalars.push(ScalarArray {
+            name: "height".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: ys,
+            units: None,
+        });
+        let mut scene = Scene::new("bar");
+        scene.add_mesh(mesh, None);
+        let (w, h) = (320u32, 200u32);
+        for bg in [[0.2f32, 0.2, 0.2], [0.92, 0.92, 0.92]] {
+            let mut o = opts(w, h);
+            o.background = [bg[0], bg[1], bg[2], 1.0];
+            o.anti_aliasing = AntiAliasing::None;
+            o.scalar_coloring = Some("height".into());
+            o.colormap = "viridis".into();
+            let plain = render(r, &scene, &cam, &o);
+            assert!(r.scalar_bar_layout(&scene, &o, w, h).is_none(), "no bar requested");
+            o.scalar_bar = true;
+            let bar = render(r, &scene, &cam, &o);
+            let l = r.scalar_bar_layout(&scene, &o, w, h).expect("bar layout");
+            assert_eq!(l.title.text, "height (Magnitude)");
+            let ticks: Vec<&str> = l.ticks.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(ticks, ["-1.00", "-0.333", "0.333", "1.00"]);
+            let [x, y, bw, bh] = l.rect.map(|v| v as u32);
+            // Gradient low to high, left to right (viridis: purple to yellow).
+            let (lo, hi) = (pixel(&bar.image, x + 2, y + bh / 2), pixel(&bar.image, x + bw - 3, y + bh / 2));
+            assert!(lo[2] > lo[1] && hi[1] > hi[2], "gradient {lo:?} .. {hi:?}");
+            // Only the bar and its text band change; the band holds glyphs in the font colour and dark outlines.
+            let band_top = (l.title.baseline - l.cap_height()) as u32 - 2;
+            let tick_top = (l.ticks[0].baseline - l.cap_height()) as u32;
+            let (mut ink, mut outline, mut outside) = (0, 0, 0);
+            let mut near_tick = [0; 4];
+            for py in 0..h {
+                for px in 0..w {
+                    let (a, b) = (pixel(&plain.image, px, py), pixel(&bar.image, px, py));
+                    if a == b {
+                        continue;
+                    }
+                    if py < band_top {
+                        outside += 1;
+                    }
+                    if py + 1 >= y {
+                        continue;
+                    }
+                    if b[0] > 230 && b[1] > 230 && b[2] > 230 {
+                        ink += 1;
+                        if py >= tick_top {
+                            for (i, t) in l.ticks.iter().enumerate() {
+                                if (px as f32 - t.x).abs() < 30.0 {
+                                    near_tick[i] += 1;
+                                }
+                            }
+                        }
+                    } else if b[0] < 40 && b[1] < 40 && b[2] < 40 {
+                        outline += 1;
+                    }
+                }
+            }
+            assert_eq!(outside, 0, "pixels changed above the scalar bar text");
+            assert!(ink > 200 && outline > ink, "background {bg:?}: ink {ink}, outline {outline}");
+            assert!(near_tick.iter().all(|n| *n > 15), "every value label is drawn: {near_tick:?}");
+            save_png(&format!("scalar_bar_labels_{}", (bg[0] * 100.0) as u32), &bar.image);
+        }
+    });
+}
+
 #[test]
 fn anti_aliasing_modes_keep_dimensions_and_smooth_edges() {
     with_renderer(|r| {

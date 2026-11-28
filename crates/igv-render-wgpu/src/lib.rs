@@ -4,7 +4,7 @@
 //! * Reverse-Z depth (`Depth32Float`, clear 0, `Greater`), HDR (`Rgba16Float`) colour, ACES / Khronos tone mapping.
 //! * glTF metal-roughness PBR with image-based lighting, shadow map, SSAO, weighted blended OIT, FXAA / SSAA.
 //! * 3D Gaussian splats: EWA projection, SH colour, per-frame GPU radix depth sort (CPU fallback), premultiplied-over blending.
-//! * Points, lines, wireframe edges, grid, axes and scalar colouring with a scalar bar.
+//! * Points, lines, wireframe edges, grid, axes and scalar colouring with a scalar bar (labels: [`scalar_bar`]).
 //!
 //! Every approximation that affects an image is reported in [`igv_scene::FrameMeta::approximations`].
 
@@ -12,11 +12,13 @@ pub mod axes_grid;
 mod colormap;
 mod env;
 mod final_shader;
+mod font5x7;
 mod gpu_sort;
 mod gpu_types;
 mod mipmap;
 mod pipelines;
 mod render;
+pub mod scalar_bar;
 mod scene_gpu;
 mod splats;
 

@@ -7,6 +7,7 @@ use crate::final_shader::{FinalParams, FinalShaderGpu};
 use crate::gpu_types::*;
 use crate::mipmap::MipGen;
 use crate::pipelines::*;
+use crate::scalar_bar::{self, ScalarBarLayout};
 use crate::scene_gpu::*;
 use crate::splats::{self, SplatRenderer};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -415,6 +416,30 @@ impl WgpuRenderer {
         Ok(meta)
     }
 
+    /// Where the scalar bar of a `width` x `height` frame of `scene` goes and what its title and value labels say, or
+    /// `None` when no bar is drawn (no colouring, direct scalars or `scalar_bar` off). The window draws this text
+    /// over [`Self::render_to_view`] frames; offscreen frames ([`RenderBackend::render`]) already carry it. Uses the
+    /// same cached scalar range as the frame itself.
+    pub fn scalar_bar_layout(
+        &mut self,
+        scene: &Scene,
+        options: &RenderOptions,
+        width: u32,
+        height: u32,
+    ) -> Option<ScalarBarLayout> {
+        if !options.scalar_bar || options.scalar_coloring.is_none() || width == 0 || height == 0 {
+            return None;
+        }
+        self.ensure_scene(scene).ok()?;
+        let ((lo, hi), name) = self.prepare_scalars(scene, options, &mut Vec::new()).ok()??;
+        if !scalar_bar_visible(options, true) {
+            return None;
+        }
+        let comp = ColorComponent::from_option(options.scalar_component);
+        let title = scalar_bar::title(&name, comp);
+        Some(ScalarBarLayout::new(title, f64::from(lo), f64::from(hi), width, height, options.font_scale))
+    }
+
     /// The grid reflection inputs shared by the offscreen and window paths: the model re-rendered mirrored about the
     /// grid plane (`refl`), the unmirrored model's coverage (`cover`) and the clamped strength. `None` when the
     /// reflection is off (strength 0, no grid or an empty scene), in which case nothing is rendered.
@@ -734,13 +759,14 @@ impl WgpuRenderer {
         self.cmaps.insert(key, (tex, view));
     }
 
-    /// Upload scalar data for the requested array; returns the value range when colouring is active.
+    /// Upload scalar data for the requested array; returns the value range and the resolved array name when
+    /// colouring is active.
     fn prepare_scalars(
         &mut self,
         scene: &Scene,
         options: &RenderOptions,
         approx: &mut Vec<String>,
-    ) -> Result<Option<(f32, f32)>, RenderError> {
+    ) -> Result<Option<ResolvedScalars>, RenderError> {
         let Some(name) = options.scalar_coloring.as_deref() else {
             if let Some(sg) = self.scene_gpu.as_mut() {
                 if self.scalar_cache.is_some() {
@@ -827,14 +853,14 @@ impl WgpuRenderer {
             return Ok(None);
         };
         if comp == ColorComponent::Direct {
-            return Ok(Some((0.0, 1.0)));
+            return Ok(Some(((0.0, 1.0), name.to_string())));
         }
         let (mut lo, mut hi) = options.scalar_range.map_or(auto, |r| (r[0], r[1]));
         if hi <= lo {
             hi = lo + 1e-6;
             lo -= 1e-6;
         }
-        Ok(Some((lo, hi)))
+        Ok(Some(((lo, hi), name.to_string())))
     }
 
     fn get_env(&mut self, options: &RenderOptions) -> Result<(Arc<Env>, Option<Arc<Env>>), RenderError> {
@@ -1016,7 +1042,7 @@ impl WgpuRenderer {
         self.ensure_scene(scene)?;
         tm("scene resident", t0);
         self.ensure_override_textures(options, &mut approx);
-        let scalar_range = self.prepare_scalars(scene, options, &mut approx)?;
+        let scalar_range = self.prepare_scalars(scene, options, &mut approx)?.map(|(r, _)| r);
         let (default_env, hdri_env) = self.get_env(options)?;
         tm("environment", t0);
         let use_hdri_light = hdri_env.is_some() && options.hdri_ambient;
@@ -1212,10 +1238,9 @@ impl WgpuRenderer {
         self.splats.sync_scene(scene);
         let splat_limit = self.max_storage_binding.min(self.max_buffer);
         let scalar_on = scalar_range.is_some();
-        // F3D draws no scalar bar for direct scalars (the values are colours, not a scale).
         let scalar_direct =
             scalar_on && ColorComponent::from_option(options.scalar_component) == ColorComponent::Direct;
-        let scalar_bar = options.scalar_bar && scalar_on && !scalar_direct;
+        let scalar_bar = scalar_bar_visible(options, scalar_on);
         let mirror = self.mirror;
         let flow_prefs: Option<Vec<&str>> = options.flow_animation.then(|| options.flow_arrays());
         for inst in scene.instances.iter().filter(|i| i.visible) {
@@ -1688,13 +1713,7 @@ impl WgpuRenderer {
                 0.0,
             ],
             misc3: [shadow_texel, 0.0008, (diag * 0.05) as f32, 1.5],
-            misc4: if scalar_bar {
-                let bw = 22.0 * ps;
-                let bh = (ih as f32 * 0.5).max(40.0);
-                [iw as f32 - bw - 56.0 * ps, (ih as f32 - bh) * 0.5, bw, bh]
-            } else {
-                [0.0; 4]
-            },
+            misc4: if scalar_bar { scalar_bar::bar_rect(w, h, options.font_scale).map(|v| v * ps) } else { [0.0; 4] },
         };
         self.queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
         if shadow_active {
@@ -2192,7 +2211,7 @@ impl WgpuRenderer {
                 pass.set_pipeline(pipes.get(PipeKey::Bar));
                 pass.set_bind_group(0, &frame_bg, &[0]);
                 pass.set_bind_group(1, &cmap_bg, &[]);
-                pass.draw(0..42, 0..1);
+                pass.draw(0..12, 0..1);
             }
         }
         {
@@ -2285,6 +2304,15 @@ impl WgpuRenderer {
         })
     }
 }
+
+/// Whether a frame with these options shows the scalar bar, given that scalar colouring is active. F3D draws no
+/// scalar bar for direct scalars (the values are colours, not a scale).
+fn scalar_bar_visible(options: &RenderOptions, scalar_on: bool) -> bool {
+    options.scalar_bar && scalar_on && ColorComponent::from_option(options.scalar_component) != ColorComponent::Direct
+}
+
+/// The effective colouring range and the resolved array name of a frame with scalar colouring.
+type ResolvedScalars = ((f32, f32), String);
 
 /// Draw runs of instanced meshes. `mat_group` is the bind group index of the material; `full` also binds the
 /// geometry group (3) and honours scalar-expanded vertex data.
@@ -2527,6 +2555,11 @@ impl RenderBackend for WgpuRenderer {
             out.meta.approximations.push(
                 "grid reflection: model re-rendered mirrored about the grid plane and blended under the frame (mirrored surfaces are drawn double sided)".into(),
             );
+        }
+        // Offscreen frames carry the scalar bar text too (the window draws it with egui instead): burnt into the
+        // read-back image with the built-in bitmap font, after any final shader.
+        if let Some(bar) = self.scalar_bar_layout(scene, options, out.image.width, out.image.height) {
+            bar.stamp(&mut out.image, options.font_color);
         }
         Ok(out)
     }
