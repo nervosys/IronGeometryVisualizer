@@ -183,6 +183,7 @@ fn wgpu_cases() -> Vec<Case> {
     );
 
     cfd_cases(&mut add);
+    vtk_cases(&mut add);
 
     // F3D test models, only when reference/ is present (it is gitignored, so CI skips them).
     for (name, file, th) in [
@@ -351,6 +352,80 @@ fn cfd_cases(add: &mut impl FnMut(&'static str, Threshold, Setup)) {
             mid_slice(s)?;
             ex(s, "lic", json!({"mesh": "mid", "field": "U", "resolution": 256, "kernel_length": 20, "seed": 1}))?;
             ex(s, "set_options", json!({"options": {"scalar_coloring": "U", "colormap": "viridis"}}))
+        }),
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// VTK volume filters (slice, clip, iso-surface, contours) on the procedural gyroid cube (models::write_gyroid_volume).
+
+/// Open the gyroid cube, hide its boundary surface (the filters' results are added after it) and look at it
+/// obliquely from the +x +y +z octant.
+fn open_gyroid(s: &mut Session, m: &Models) -> Result<(), String> {
+    open(s, &m.gyroid_vtk, false)?;
+    if s.scene.volumes.is_empty() {
+        return Err("the gyroid file brought no volume cells".into());
+    }
+    let n = s.scene.instances.len();
+    hide_loaded(s, n)?;
+    ex(
+        s,
+        "set_camera",
+        json!({"eye": [3.9, 2.9, 5.0], "target": [0.0, -0.05, 0.0], "up": [0.0, 1.0, 0.0], "orthographic": false, "fov_y_deg": 30.0}),
+    )
+}
+
+fn vtk_cases(add: &mut impl FnMut(&'static str, Threshold, Setup)) {
+    add(
+        "vtk_slice",
+        RASTER,
+        Box::new(|s, m| {
+            open_gyroid(s, m)?;
+            ex(s, "slice", json!({"origin": [0.0, 0.0237, 0.0], "normal": [0.35, 1.0, 0.5], "name": "oblique"}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"scalar_coloring": "g", "colormap": "coolwarm", "scalar_bar": true, "override_roughness": 1.0}}),
+            )
+        }),
+    );
+    add(
+        "vtk_clip",
+        RASTER,
+        Box::new(|s, m| {
+            open_gyroid(s, m)?;
+            ex(s, "clip", json!({"origin": [0.1, 0.0, 0.0], "normal": [1.0, 0.0, 0.6], "keep": "negative"}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"scalar_coloring": "g", "colormap": "viridis", "scalar_bar": true, "override_roughness": 1.0}}),
+            )
+        }),
+    );
+    add(
+        "vtk_iso_surface",
+        RASTER,
+        Box::new(|s, m| {
+            open_gyroid(s, m)?;
+            ex(s, "iso_surface", json!({"field": "g", "value": 0.05, "name": "gyroid"}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"scalar_coloring": "r", "colormap": "plasma", "scalar_bar": true, "override_roughness": 1.0}}),
+            )
+        }),
+    );
+    add(
+        "vtk_contours",
+        RASTER,
+        Box::new(|s, m| {
+            open_gyroid(s, m)?;
+            ex(s, "contour", json!({"field": "g", "values": [-0.9, 0.9], "name": "levels"}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"scalar_coloring": "level", "colormap": "coolwarm", "scalar_bar": true, "override_roughness": 1.0}}),
+            )
         }),
     );
 }

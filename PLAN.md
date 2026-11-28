@@ -343,7 +343,9 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         single-level volume command);
   - [x] retain VTK volume cells and arrays through the converter's validated grid reader. IGV fills
         `Scene::volumes` alongside the boundary surface and copies each cell tuple to its tetrahedra.
-  - [ ] Add VTK render goldens for slice, clip and iso-surface.
+  - [x] VTK render goldens for slice, clip and iso-surface: `vtk_slice`, `vtk_clip`, `vtk_iso_surface` and
+        `vtk_contours` in `igv-regress`, on a procedural legacy VTK hexahedral cube with a gyroid field
+        (`models::write_gyroid_volume`).
   - [x] vector glyphs (arrows scaled and coloured by a vector field): `igv_scene::glyphs` (`glyphs_mesh`, `glyphs_volume`, `glyphs_normals`) and the `glyphs` command;
   - [~] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), coloured by a
         field: done (`igv_scene::streamlines`: `streamlines`, `Seeds` for points, line, disc, rectangle and an inlet

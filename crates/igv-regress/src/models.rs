@@ -16,6 +16,8 @@ pub struct Models {
     pub cfd_series: PathBuf,
     /// Static two-wire magnetic field `B` on the same grid (see [`write_cfd_field`]).
     pub cfd_field: PathBuf,
+    /// A 3D cube volume with a gyroid field (see [`write_gyroid_volume`]).
+    pub gyroid_vtk: PathBuf,
 }
 
 /// Write all procedural files into `<temp>/igv-regress-models`.
@@ -30,6 +32,7 @@ pub fn generate() -> Result<Models, String> {
         sky_hdr: dir.join("sky.hdr"),
         cfd_series: dir.join("cfd").join("vortex.series"),
         cfd_field: dir.join("cfd").join("wires.vtk"),
+        gyroid_vtk: dir.join("cfd").join("gyroid.vtk"),
         dir,
     };
     write_sphere_stl(&m.sphere_stl)?;
@@ -43,6 +46,7 @@ pub fn generate() -> Result<Models, String> {
     write_sky_hdr(&m.sky_hdr, false)?;
     write_cfd_series(&m.cfd_series)?;
     write_cfd_field(&m.cfd_field)?;
+    write_gyroid_volume(&m.gyroid_vtk)?;
     Ok(m)
 }
 
@@ -185,30 +189,41 @@ pub const CFD_TIMES: [f64; 3] = [0.0, 1.0, 2.0];
 /// A point array's values at a position.
 type PointFn = dyn Fn([f32; 3]) -> Vec<f32>;
 
-/// Point positions of the slab grid, x fastest.
-fn cfd_points() -> Vec<[f32; 3]> {
-    let [nx, ny, nz] = CFD_GRID;
+/// The slab: `[-1, 1]^2 x [0, CFD_DEPTH]`.
+const CFD_BOUNDS: ([f32; 3], [f32; 3]) = ([-1.0, -1.0, 0.0], [1.0, 1.0, CFD_DEPTH]);
+
+/// Point positions of a regular `dims` grid over the box `lo..hi`, x fastest.
+fn grid_points(dims: [usize; 3], (lo, hi): ([f32; 3], [f32; 3])) -> Vec<[f32; 3]> {
+    let [nx, ny, nz] = dims;
+    let at = |a: usize, i: usize, n: usize| lo[a] + (hi[a] - lo[a]) * i as f32 / (n - 1) as f32;
     let mut pts = Vec::with_capacity(nx * ny * nz);
     for k in 0..nz {
         for j in 0..ny {
             for i in 0..nx {
-                pts.push([
-                    -1.0 + 2.0 * i as f32 / (nx - 1) as f32,
-                    -1.0 + 2.0 * j as f32 / (ny - 1) as f32,
-                    CFD_DEPTH * k as f32 / (nz - 1) as f32,
-                ]);
+                pts.push([at(0, i, nx), at(1, j, ny), at(2, k, nz)]);
             }
         }
     }
     pts
 }
 
-/// ASCII legacy VTK `UNSTRUCTURED_GRID` of the slab's hexahedra (VTK type 12) with point arrays: `(name, components,
-/// values per point)`.
+/// ASCII legacy VTK `UNSTRUCTURED_GRID` of the slab's hexahedra (see [`write_hex_grid`]).
 fn write_cfd_grid(path: &Path, title: &str, arrays: &[(&str, usize, &PointFn)]) -> Result<(), String> {
+    write_hex_grid(path, title, CFD_GRID, CFD_BOUNDS, arrays)
+}
+
+/// ASCII legacy VTK `UNSTRUCTURED_GRID` of the hexahedra (VTK type 12) of a regular `dims` grid over `bounds`, with
+/// point arrays: `(name, components, values per point)`.
+fn write_hex_grid(
+    path: &Path,
+    title: &str,
+    dims: [usize; 3],
+    bounds: ([f32; 3], [f32; 3]),
+    arrays: &[(&str, usize, &PointFn)],
+) -> Result<(), String> {
     use std::fmt::Write;
-    let [nx, ny, nz] = CFD_GRID;
-    let pts = cfd_points();
+    let [nx, ny, nz] = dims;
+    let pts = grid_points(dims, bounds);
     let mut s =
         format!("# vtk DataFile Version 3.0\n{title}\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS {} float\n", pts.len());
     for p in &pts {
@@ -306,6 +321,38 @@ pub fn write_cfd_field(path: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(e)?;
     }
     write_cfd_grid(path, "igv regress two wires", &[("B", 3, &|p| cfd_wires(p).to_vec())])
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A 3D volume for the slice, clip and contour goldens: hexahedra over the cube [-1, 1]^3.
+
+/// Grid points along each axis of the cube volume.
+pub const GYROID_GRID: usize = 25;
+
+/// A gyroid, `sin x cos y + sin y cos z + sin z cos x` at 1.25 periods across the cube, so its zero level is a
+/// labyrinth of two interleaved tunnel networks. Range about `-1.5..1.5`.
+pub fn gyroid(p: [f32; 3]) -> f32 {
+    let [x, y, z] = p.map(|c| c * 1.25 * PI);
+    x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos()
+}
+
+/// The cube volume with point arrays `g` ([`gyroid`]), `r` (distance from the centre) and `U` (a swirl about z
+/// rising with height: `(-y, x, z)`).
+pub fn write_gyroid_volume(path: &Path) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(e)?;
+    }
+    write_hex_grid(
+        path,
+        "igv regress gyroid volume",
+        [GYROID_GRID; 3],
+        ([-1.0; 3], [1.0; 3]),
+        &[
+            ("g", 1, &|p| vec![gyroid(p)]),
+            ("r", 1, &|p| vec![dot(p, p).sqrt()]),
+            ("U", 3, &|p| vec![-p[1], p[0], p[2]]),
+        ],
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------
