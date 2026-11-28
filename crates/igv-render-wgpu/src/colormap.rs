@@ -367,6 +367,27 @@ fn open_limited(path: &Path) -> Result<image::DynamicImage, String> {
     reader.decode().map_err(|e| format!("cannot read colormap {what}: {e}"))
 }
 
+/// Read an opacity map image (F3D `--volume-opacity-file`): the first channel of its first row, normalised, as
+/// `value, opacity` pairs with value = i / (w - 1), as F3D's `Read1DMap` for opacity.
+pub fn opacity_file(path: &Path) -> Result<Vec<f32>, String> {
+    let img = open_limited(path)?;
+    let w = img.width();
+    if w == 0 {
+        return Err(format!("opacity map {} is empty", path.display()));
+    }
+    if img.height() != 1 {
+        log::warn!("opacity map {}: height is not 1, only the first row is used", path.display());
+    }
+    // Channel 0 as stored (a grey image's luminance, a colour image's red), as F3D reads it.
+    let chan0 = img.to_rgba32f();
+    Ok((0..w)
+        .flat_map(|i| {
+            let x = if w > 1 { i as f32 / (w - 1) as f32 } else { 0.0 };
+            [x, chan0.get_pixel(i, 0).0[0].clamp(0.0, 1.0)]
+        })
+        .collect())
+}
+
 /// Embedded copy of a bundled map for a file spec such as `viridis` or `viridis.png` that no search dir holds.
 fn bundled_for_file_spec(name: &str) -> Option<Result<Vec<Stop>, String>> {
     let stem = Path::new(name).file_stem()?.to_string_lossy().to_ascii_lowercase();

@@ -5,6 +5,7 @@
 //! * glTF metal-roughness PBR with image-based lighting, shadow map, SSAO, weighted blended OIT, FXAA / SSAA.
 //! * 3D Gaussian splats: EWA projection, SH colour, per-frame GPU radix depth sort (CPU fallback), premultiplied-over blending.
 //! * Points, lines, wireframe edges, grid, axes and scalar colouring with a scalar bar (labels: [`scalar_bar`]).
+//! * Direct volume rendering of tetrahedral volumes: CPU resampling to a 3D texture, GPU ray marching.
 //!
 //! Every approximation that affects an image is reported in [`igv_scene::FrameMeta::approximations`].
 
@@ -21,6 +22,7 @@ mod render;
 pub mod scalar_bar;
 mod scene_gpu;
 mod splats;
+mod volume;
 
 pub use render::{WgpuRenderer, backend_preference};
 

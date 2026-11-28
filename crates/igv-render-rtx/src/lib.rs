@@ -664,6 +664,14 @@ impl RtxRenderer {
         if opts.ambient_occlusion || opts.shadows {
             approx.push("ambient_occlusion/shadows flags have no effect: the path tracer always computes them".into());
         }
+        if opts.volume && !scene.volumes.is_empty() {
+            // F3D gives ray tracing precedence over volume rendering: the volume is not drawn.
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                log::warn!("volume rendering is not implemented by the RTX backend; volumes are not drawn")
+            });
+            approx.push("volume rendering is not supported by the RTX backend (ray tracing takes precedence, as in F3D); volumes were not drawn".into());
+        }
 
         // ---- environment ----
         let want_hdri = opts.hdri_file.as_deref().filter(|s| !s.is_empty());

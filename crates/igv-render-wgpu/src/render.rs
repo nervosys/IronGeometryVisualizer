@@ -10,6 +10,7 @@ use crate::pipelines::*;
 use crate::scalar_bar::{self, ScalarBarLayout};
 use crate::scene_gpu::*;
 use crate::splats::{self, SplatRenderer};
+use crate::volume::VolumeRenderer;
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use igv_scene::{
     Aabb, AntiAliasing, BackfaceType, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind, PointSprites,
@@ -166,6 +167,8 @@ pub struct WgpuRenderer {
     offscreen: Option<(Tex, u32, u32)>,
     readback: Option<GrowBuf>,
     splats: SplatRenderer,
+    /// Volume rendering (F3D `--volume`): resampled grid cache and the ray-marching pass.
+    volumes: VolumeRenderer,
     /// Compiled `--final-shader`, rebuilt when the source text changes.
     final_shader: Option<FinalShaderGpu>,
     /// Image the normal final pass writes when a final shader runs: (texture, render view, raw non-sRGB view, w, h, format).
@@ -293,6 +296,7 @@ impl WgpuRenderer {
         let limits = device.limits();
         let layouts = Layouts::new(&device);
         let splats = SplatRenderer::new(&device);
+        let volumes = VolumeRenderer::new(&device);
         let defaults = Defaults::new(&device, &queue);
         let mk = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
@@ -344,6 +348,7 @@ impl WgpuRenderer {
             final_tex: None,
             final_shader_failed: None,
             splats,
+            volumes,
         }
     }
 
@@ -427,6 +432,7 @@ impl WgpuRenderer {
         width: u32,
         height: u32,
     ) -> Option<ScalarBarLayout> {
+        let options = &*volume_forced(scene, options);
         if !options.scalar_bar || options.scalar_coloring.is_none() || width == 0 || height == 0 {
             return None;
         }
@@ -786,7 +792,8 @@ impl WgpuRenderer {
         self.ensure_cmap(options, approx);
         // Resolve the array once for the whole scene (default name, alphabetical order, field), so every mesh and
         // point set colours with the same one.
-        let all = igv_scene::coloring::collect_arrays(scene);
+        let with_volumes = volume_on(scene, options);
+        let all = igv_scene::coloring::collect_arrays_with(scene, with_volumes);
         let Some(res) = igv_scene::coloring::resolve(&all, name, options.coloring_by_cells) else {
             approx.push(format!("scalar array '{name}' not found on any visible geometry; colouring skipped"));
             self.scalar_cache = None;
@@ -799,6 +806,7 @@ impl WgpuRenderer {
         key_bytes.extend_from_slice(name.as_bytes());
         key_bytes.push(u8::from(by_cells));
         key_bytes.extend_from_slice(&options.scalar_component.map_or(i32::MIN, |c| c.max(-2)).to_le_bytes());
+        key_bytes.push(u8::from(with_volumes));
         let key = igv_scene::fnv1a(&key_bytes);
 
         let cached = self.scalar_cache.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| *r);
@@ -845,6 +853,11 @@ impl WgpuRenderer {
                     }
                 }
             }
+            // Volume rendering colours the volumes with the same scale: their range joins the automatic one.
+            if with_volumes {
+                let vcomp = if direct { None } else { comp.index() };
+                merge(igv_scene::volume_render::volume_range(&scene.volumes, name, by_cells, vcomp));
+            }
             self.scalar_cache = Some((key, range));
             range
         };
@@ -861,6 +874,58 @@ impl WgpuRenderer {
             lo -= 1e-6;
         }
         Ok(Some(((lo, hi), name.to_string())))
+    }
+
+    /// Resample (cached) the colouring field of the volumes for volume rendering and settle the colour range and
+    /// opacity function. `None` when the frame draws no volume.
+    fn prepare_volume(
+        &mut self,
+        scene: &Scene,
+        options: &RenderOptions,
+        resolved: Option<&ResolvedScalars>,
+        approx: &mut Vec<String>,
+    ) -> Option<VolumeFrame> {
+        if !volume_on(scene, options) || self.mirror.is_some() {
+            return None;
+        }
+        let Some(((lo, hi), name)) = resolved else {
+            approx.push("volume rendering: no colouring array on the volumes; no volume drawn".into());
+            return None;
+        };
+        let all = igv_scene::coloring::collect_arrays_with(scene, true);
+        let by_cells = igv_scene::coloring::resolve(&all, name, options.coloring_by_cells).is_some_and(|a| a.cells);
+        let comp = ColorComponent::from_option(options.scalar_component);
+        let direct = comp == ColorComponent::Direct;
+        let vcomp = if direct { None } else { comp.index() };
+        let res = options.volume_resolution;
+        let Some(grid) = self.volumes.prepare(&self.device, &self.queue, scene, name, by_cells, vcomp, res) else {
+            approx.push(format!("volume rendering: no volume carries the array '{name}'; no volume drawn"));
+            return None;
+        };
+        let (dims, bounds, array_range, ms) = (grid.dims, grid.bounds, grid.array_range, grid.resample_ms);
+        if self.volumes.drawable().is_none() {
+            approx.push("volume rendering: the resampled grid is empty; no volume drawn".into());
+            return None;
+        }
+        let mut color_range = (*lo, *hi);
+        if direct {
+            approx.push("volume rendering does not support direct scalars; the magnitude is coloured".into());
+            let (mut a, mut b) = options.scalar_range.map_or(array_range.unwrap_or((0.0, 1.0)), |r| (r[0], r[1]));
+            if b <= a {
+                b = a + 1e-6;
+                a -= 1e-6;
+            }
+            color_range = (a, b);
+        }
+        let map = self.volumes.opacity_map(&options.volume_opacity_map, options.volume_opacity_file.as_deref(), approx);
+        if !igv_scene::volume_render::opacity_map_valid(&map) {
+            approx.push("opacity map empty or with an odd number of elements; the linear opacity ramp was used".into());
+        }
+        approx.push(format!(
+            "volume rendering: '{name}' resampled onto a {}x{}x{} grid (barycentric per tetrahedron, {ms:.0} ms),              emission-absorption ray marching at half the node spacing, unshaded",
+            dims[0], dims[1], dims[2]
+        ));
+        Some(VolumeFrame { bounds, color_range, opacity: igv_scene::opacity_table(&map, options.volume_inverse) })
     }
 
     fn get_env(&mut self, options: &RenderOptions) -> Result<(Arc<Env>, Option<Arc<Env>>), RenderError> {
@@ -953,6 +1018,7 @@ impl WgpuRenderer {
         readback: Option<(&wgpu::Texture, &wgpu::Buffer, u32)>,
     ) -> Result<FrameMeta, RenderError> {
         use wgpu::TextureFormat as F;
+        let options = &*volume_forced(scene, options);
         let target_srgb = match format {
             F::Rgba8UnormSrgb | F::Bgra8UnormSrgb => true,
             F::Rgba8Unorm | F::Bgra8Unorm | F::Rgb10a2Unorm => false,
@@ -1042,7 +1108,9 @@ impl WgpuRenderer {
         self.ensure_scene(scene)?;
         tm("scene resident", t0);
         self.ensure_override_textures(options, &mut approx);
-        let scalar_range = self.prepare_scalars(scene, options, &mut approx)?.map(|(r, _)| r);
+        let resolved = self.prepare_scalars(scene, options, &mut approx)?;
+        let scalar_range = resolved.as_ref().map(|(r, _)| *r);
+        let volume_frame = self.prepare_volume(scene, options, resolved.as_ref(), &mut approx);
         let (default_env, hdri_env) = self.get_env(options)?;
         tm("environment", t0);
         let use_hdri_light = hdri_env.is_some() && options.hdri_ambient;
@@ -1072,7 +1140,10 @@ impl WgpuRenderer {
         // Camera (all matrices in f64; only camera-relative products are cast).
         let view_m = camera.view();
         let eye = camera.eye();
-        let bounds = self.scene_bounds(scene);
+        let mut bounds = self.scene_bounds(scene);
+        if let Some(vf) = &volume_frame {
+            bounds.union(&vf.bounds);
+        }
         let diag = if bounds.is_empty() { 1.0 } else { bounds.diagonal().max(1e-9) };
         // Point sprites (F3D `--point-sprites`): any non-`none` type implies drawing mesh vertices as points. Sprite
         // radius follows vtkF3DRenderer::ConfigurePointSprites: size * diagonal * 0.001, or `size` if absolute.
@@ -1442,6 +1513,12 @@ impl WgpuRenderer {
         let has_oit = !trans_runs.is_empty();
         if has_oit {
             approx.push("weighted blended OIT".into());
+            if volume_frame.is_some() {
+                approx.push(
+                    "the volume joins the translucent meshes in the weighted blended OIT as one layer per pixel at its mean depth"
+                        .into(),
+                );
+            }
         }
         let ao_on = options.ambient_occlusion && !opaque_runs.is_empty();
         if ao_on {
@@ -1608,6 +1685,9 @@ impl WgpuRenderer {
             }
         }
 
+        if volume_frame.is_some() {
+            self.volumes.ensure_pipeline(&self.device, &self.layouts, has_oit);
+        }
         tm("pipelines ready", t0);
         // Frame uniform.
         let mut flags = 0u32;
@@ -1719,6 +1799,9 @@ impl WgpuRenderer {
             misc4: if scalar_bar { scalar_bar::bar_rect(w, h, options.font_scale).map(|v| v * ps) } else { [0.0; 4] },
         };
         self.queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
+        if let Some(vf) = &volume_frame {
+            self.volumes.write_uniform(&self.queue, &view_m, vf.color_range, &vf.opacity, options.volume_unit_distance);
+        }
         if shadow_active {
             let sf = FrameUniform { proj: mat4_to_f32(&shadow_proj), ..frame };
             self.queue.write_buffer(&self.shadow_frame_buf, 0, bytemuck::bytes_of(&sf));
@@ -1911,6 +1994,10 @@ impl WgpuRenderer {
             })
         };
         let final_bg = post_bg(&targets.ldr.view, &targets.ldr.view);
+        let vol_bg = volume_frame.as_ref().and_then(|_| {
+            let lut = self.cmaps.get(&self.cmap_key).map_or(&d.dummy_lut, |c| &c.1);
+            self.volumes.bind_group(device, &targets.depth.view, lut)
+        });
         let oit_bg = targets.oit.as_ref().map(|(a, r)| post_bg(&a.view, &r.view));
         let blur_bg = targets.ao.as_ref().map(|a| post_bg(&a.raw.view, &a.raw.view));
         let ssao_depth_bg = targets.ao.as_ref().map(|a| {
@@ -2113,6 +2200,23 @@ impl WgpuRenderer {
             }
         }
 
+        // 3b. Volume rendering over the opaque frame, stopping at its depth (into the OIT targets when translucent meshes
+        // are drawn, below).
+        if let (Some(bg), false) = (&vol_bg, has_oit) {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("volume"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.hdr.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.volumes.encode(&mut pass, &frame_bg, bg, false);
+        }
+
         // 4. Translucent meshes: weighted blended OIT, then composite onto the HDR target.
         if has_oit {
             let (accum, reveal) = targets.oit.as_ref().expect("oit");
@@ -2149,6 +2253,20 @@ impl WgpuRenderer {
                 pass.set_bind_group(0, &frame_bg, &[0]);
                 pass.set_bind_group(1, &env_bg, &[]);
                 draw_mesh_runs(&mut pass, sg, &trans_runs, inst_buf, 2, true);
+            }
+            if let Some(bg) = &vol_bg {
+                let load = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("volume oit"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment { view: &accum.view, resolve_target: None, ops: load }),
+                        Some(wgpu::RenderPassColorAttachment { view: &reveal.view, resolve_target: None, ops: load }),
+                    ],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                self.volumes.encode(&mut pass, &frame_bg, bg, true);
             }
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("oit composite"),
@@ -2316,6 +2434,27 @@ fn scalar_bar_visible(options: &RenderOptions, scalar_on: bool) -> bool {
 
 /// The effective colouring range and the resolved array name of a frame with scalar colouring.
 type ResolvedScalars = ((f32, f32), String);
+
+/// Whether the frame draws volumes: `--volume` and a scene with volume cells.
+fn volume_on(scene: &Scene, options: &RenderOptions) -> bool {
+    options.volume && !scene.volumes.is_empty()
+}
+
+/// F3D: volume rendering forces colouring, with the first array when none is chosen.
+fn volume_forced<'a>(scene: &Scene, options: &'a RenderOptions) -> std::borrow::Cow<'a, RenderOptions> {
+    if volume_on(scene, options) && options.scalar_coloring.is_none() {
+        std::borrow::Cow::Owned(RenderOptions { scalar_coloring: Some(String::new()), ..options.clone() })
+    } else {
+        std::borrow::Cow::Borrowed(options)
+    }
+}
+
+/// What the volume pass of a frame needs once the grid is resident.
+struct VolumeFrame {
+    bounds: Aabb,
+    color_range: (f32, f32),
+    opacity: Vec<f32>,
+}
 
 /// Draw runs of instanced meshes. `mat_group` is the bind group index of the material; `full` also binds the
 /// geometry group (3) and honours scalar-expanded vertex data.
