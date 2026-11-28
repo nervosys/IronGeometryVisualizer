@@ -348,11 +348,19 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [ ] Time playback over snapshot groups: play, pause, step, loop and speed, keyed to solver time, not to the frame
         index. It shares the M6 controls (`--animation-autoplay`, `-speed-factor`, `-time`, `--frame-rate`, Space,
         W). Prefetch the next snapshot on a background thread so playback does not stall on loads.
-  - [ ] Unsteady particle tracing across snapshots: pathlines (particles advected through the time-varying field,
-        linear interpolation in time between the two bracketing snapshots, RK4 in space and time), streaklines
-        (particles released continuously from seeds) and timelines (a seed line released at once). It keeps two
-        adjacent snapshot volumes resident, not the whole series. Output is line meshes carrying `particle time`,
-        `particle` and the interpolated arrays, like streamlines.
+  - [x] Unsteady particle tracing across snapshots: `igv_scene::pathlines` and the `pathlines` command. Modes:
+        pathline (one particle per seed from `start_time`), streakline (a release from every seed each
+        `release_interval`, joined by release time at `end_time`) and timeline (the seeds released together and
+        joined at each of `times`; a rect gives one curve per row). The field is linear in time between the two
+        bracketing snapshots and barycentric in space; RK4 in space and time with the streamline step (a fraction
+        of the cell over the larger snapshot speed, capped by the gradient time scale) that also lands on every
+        snapshot time, release and timeline time. The integrator reads snapshots from an iterator and holds two at
+        a time; the command loads only the snapshots around `[start_time, end_time]` through the loader, in time
+        order, and also runs in the background through `cfd_job`. Every snapshot must be on the same mesh (an
+        error otherwise). Output is one line or tube mesh with the arrays interpolated in space and time,
+        `<field> magnitude`, `particle time`, `release time` and `particle`. Not done: moving or changing meshes,
+        cell-data vectors (point arrays only, as for streamlines), a timeline surface for 2D seed sets, and a
+        render golden (below).
   - [ ] Field lines: field lines of any vector field, for example magnetic B or electric E, with the arc-length
         integrator streamlines already use. Add both directions by default, closed-loop detection (stop when a line
         returns near its seed), cell-data vectors averaged to points automatically, and seeding weighted by field

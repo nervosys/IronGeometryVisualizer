@@ -1,4 +1,4 @@
-//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `probe`, `line_plot`, `boundary_plot`,
+//! CFD post-processing commands: `slice`, `clip`, `iso_surface`, `contour`, `glyphs`, `streamlines`, `pathlines`, `probe`, `line_plot`, `boundary_plot`,
 //! `calculate` (field calculator, adds an array) and `report` (per-patch statistics, data only).
 //!
 //! Each runs a pure CPU pass from `igv_scene::volume` over a volume (or, for `slice` and `clip`, a surface mesh) and
@@ -8,6 +8,21 @@
 use crate::{CommandError, CommandSpec, Session, num, obj, str_param, vec3_param};
 use igv_scene::{GlyphOptions, GlyphShape, Levels, MeshData, Plane, Seeds, StreamDirection, StreamOptions};
 use serde_json::{Value, json};
+
+/// The JSON Schema of the `seeds` parameter of `streamlines` and `pathlines`.
+pub(crate) fn seeds_schema(vec3: &Value) -> Value {
+    json!({"type": "object", "description": "type is points, line, disc, rect or inlet; the other keys depend on it (see the streamlines summary).", "properties": {
+        "type": {"type": "string", "enum": ["points", "line", "disc", "rect", "inlet"]},
+        "points": {"type": "array", "items": vec3},
+        "a": vec3, "b": vec3,
+        "count": {"type": "integer", "minimum": 1},
+        "center": vec3, "normal": vec3,
+        "radius": {"type": "number", "minimum": 0},
+        "u": vec3, "v": vec3,
+        "nu": {"type": "integer", "minimum": 1}, "nv": {"type": "integer", "minimum": 1},
+        "max_count": {"type": "integer", "minimum": 1, "default": 100},
+    }, "required": ["type"]})
+}
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
     let vec3 = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
@@ -93,17 +108,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 json!({
                     "volume": {"type": "integer", "minimum": 0, "default": 0},
                     "field": {"type": "string", "description": "Name of a 3-component point array."},
-                    "seeds": {"type": "object", "description": "type is points, line, disc, rect or inlet; the other keys depend on it (see the summary).", "properties": {
-                        "type": {"type": "string", "enum": ["points", "line", "disc", "rect", "inlet"]},
-                        "points": {"type": "array", "items": vec3.clone()},
-                        "a": vec3.clone(), "b": vec3.clone(),
-                        "count": {"type": "integer", "minimum": 1},
-                        "center": vec3.clone(), "normal": vec3.clone(),
-                        "radius": {"type": "number", "minimum": 0},
-                        "u": vec3.clone(), "v": vec3.clone(),
-                        "nu": {"type": "integer", "minimum": 1}, "nv": {"type": "integer", "minimum": 1},
-                        "max_count": {"type": "integer", "minimum": 1, "default": 100},
-                    }, "required": ["type"]},
+                    "seeds": seeds_schema(&vec3),
                     "direction": {"type": "string", "enum": ["forward", "backward", "both"], "default": "forward"},
                     "step_fraction": {"type": "number", "exclusiveMinimum": 0, "default": 0.25, "description": "Step length as a fraction of the local tetrahedron size."},
                     "max_length": {"type": "number", "exclusiveMinimum": 0, "description": "Arc length cap per direction. Default: 10 times the bounds diagonal."},
@@ -116,6 +121,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 &["field", "seeds"],
             ),
         },
+        crate::pathlines::spec(&vec3),
         CommandSpec {
             name: "probe",
             summary: "Read fields at a point. A volume probe samples the containing tetrahedron. A mesh probe interpolates on the closest triangle or line segment and returns its position and distance from the query.",
@@ -191,7 +197,7 @@ enum Source {
     Mesh(usize),
 }
 
-fn index(p: &Value, k: &str) -> Result<Option<usize>, CommandError> {
+pub(crate) fn index(p: &Value, k: &str) -> Result<Option<usize>, CommandError> {
     match p.get(k) {
         None => Ok(None),
         Some(v) => v
@@ -242,6 +248,7 @@ impl Session {
             "line_plot" => return self.line_plot_command(p),
             "boundary_plot" => return self.boundary_plot_command(p),
             "streamlines" => return self.streamlines_command(p),
+            "pathlines" => return self.pathlines_command(p),
             "contour" => return self.contour_command(p),
             "calculate" => return self.calculate_command(p),
             "report" => return self.report_command(p),
@@ -321,7 +328,7 @@ impl Session {
     }
 
     /// Name the result, add it to the scene and describe it. An empty result is reported and adds nothing.
-    fn add_result(&mut self, mut mesh: MeshData, from: String, p: &Value) -> Value {
+    pub(crate) fn add_result(&mut self, mut mesh: MeshData, from: String, p: &Value) -> Value {
         if let Some(n) = p.get("name").and_then(Value::as_str) {
             mesh.name = n.to_string();
         }
@@ -551,7 +558,7 @@ impl Session {
     }
 }
 
-fn seeds_param(p: &Value) -> Result<Seeds, CommandError> {
+pub(crate) fn seeds_param(p: &Value) -> Result<Seeds, CommandError> {
     let s = p
         .get("seeds")
         .filter(|s| s.is_object())
@@ -609,7 +616,7 @@ fn seeds_param(p: &Value) -> Result<Seeds, CommandError> {
     }
 }
 
-fn stream_options(p: &Value) -> Result<StreamOptions, CommandError> {
+pub(crate) fn stream_options(p: &Value) -> Result<StreamOptions, CommandError> {
     let positive = |k: &str| -> Result<Option<f64>, CommandError> {
         match p.get(k) {
             None => Ok(None),
