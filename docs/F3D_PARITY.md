@@ -22,9 +22,9 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Todo |
 |---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 129 | 105 | 24 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 62 | 14 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 39 | 8 |
+| 1. Options (`03-OPTIONS.md`) | 126 | 102 | 24 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 74 | 60 | 14 |
+| 3. Commands (`07-COMMANDS.md`) | 44 | 36 | 8 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 17 | 7 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 6 | 5 |

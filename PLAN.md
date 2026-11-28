@@ -85,8 +85,8 @@ the fallback.
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 98/130, interactions 58/76, commands 35/47, formats 19/52, other features
-20/35. Some rows are stale; see M1.
+Parity (`docs/F3D_PARITY.md`): options 102/130, interactions 60/76, commands 36/47, formats 19/52, other features
+21/35. Some rows are stale; see M1.
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
 
