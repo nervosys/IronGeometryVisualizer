@@ -359,3 +359,50 @@ fn lic_follows_snapshot_steps() {
     assert!(!s.scene.instances[1].visible && s.scene.instances[2].visible, "the slice is hidden again");
     assert_eq!(s.scene.instances[2].material, Some(0));
 }
+
+#[test]
+fn volume_rendering_colours_the_volumes_and_widens_the_union() {
+    let m = Manifest::write("volume", &[("s1.vtu", 0.0), ("s4.vtu", 1.0)]);
+    let mut s = session();
+    s.execute("open", json!({"path": m.0})).unwrap();
+    // Surfaces only: the wall's p runs 1..3 on the first snapshot.
+    s.execute("set_options", json!({"options": {"scalar_coloring": "p"}})).unwrap();
+    assert_eq!(s.execute("coloring_range", json!({"mode": "union"})).unwrap()["range"], json!([1.0, 3.0]));
+    s.execute("coloring_range", json!({"mode": "per_snapshot"})).unwrap();
+    s.execute("set_options", json!({"options": {"scalar_coloring": null}})).unwrap();
+
+    // V: colouring is forced (no array chosen means the first one), the result says so.
+    let on = s.execute("toggle_volume_rendering", json!({})).unwrap();
+    assert_eq!(on["volume"], true);
+    assert!(on.get("warning").is_none());
+    assert!(s.options.volume);
+    // The array cycle skips "off" while volume rendering is on.
+    for _ in 0..3 {
+        s.execute("cycle_coloring", json!({"target": "array"})).unwrap();
+        assert!(s.options.scalar_coloring.is_some(), "volume rendering keeps a colouring array");
+    }
+    // The volume's p (1..4 on s1, 4..7 on s4) joins the union range.
+    s.execute("set_options", json!({"options": {"scalar_coloring": "p"}})).unwrap();
+    assert_eq!(s.execute("coloring_range", json!({"mode": "union"})).unwrap()["range"], json!([1.0, 4.0]));
+    s.execute("load_next_file_group", json!({})).unwrap();
+    assert_eq!(s.options.scalar_range, Some([1.0, 7.0]));
+    // The framing covers the volume cells.
+    assert!((s.view_bounds().max[2] - 1.0).abs() < 1e-9);
+
+    let off = s.execute("toggle_volume_rendering", json!({})).unwrap();
+    assert_eq!(off["volume"], false);
+    // libf3d option names reach the same fields.
+    s.execute("set", json!({"option": "model.volume.enable", "value": "true"})).unwrap();
+    s.execute("set", json!({"option": "model.volume.inverse", "value": "1"})).unwrap();
+    assert!(s.options.volume && s.options.volume_inverse);
+    s.execute("set", json!({"option": "model.scivis.opacity_map", "value": "0,1,1,0"})).unwrap();
+    assert_eq!(s.options.volume_opacity_map, vec![0.0, 1.0, 1.0, 0.0]);
+    s.execute("set", json!({"option": "volume_opacity_file", "value": "ramp.png"})).unwrap();
+    assert_eq!(s.options.volume_opacity_file.as_deref(), Some("ramp.png"));
+
+    // No volume cells: a warning.
+    let mut plain = session();
+    plain.execute("open", json!({"path": "plain.obj"})).unwrap();
+    let w = plain.execute("toggle_volume_rendering", json!({})).unwrap();
+    assert!(w["warning"].as_str().unwrap().contains("no volume cells"));
+}

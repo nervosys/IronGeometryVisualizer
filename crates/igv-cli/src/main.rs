@@ -1446,4 +1446,19 @@ mod tests {
         assert!(cli.coloring_by_cells);
         assert_eq!(cli.coloring_component, Some(1));
     }
+
+    #[test]
+    fn volume_flags_parse() {
+        let p =
+            options_patch(&cli(&["-v", "-i", "--volume-opacity-map=-1,0,0.5,1", "--volume-resolution=64"])).unwrap();
+        assert_eq!(p["volume"], true);
+        assert_eq!(p["volume_inverse"], true);
+        assert_eq!(p["volume_opacity_map"], serde_json::json!([-1.0, 0.0, 0.5, 1.0]));
+        assert_eq!(p["volume_resolution"], 64);
+        let p = options_patch(&cli(&["--volume-opacity-file", "ramp.png"])).unwrap();
+        assert_eq!(p["volume_opacity_file"], "ramp.png");
+        assert!(p.get("volume").is_none());
+        assert!(options_patch(&cli(&["--volume-opacity-map=0,a"])).is_err());
+        assert!(options_patch(&cli(&["--volume-resolution=4"])).is_err());
+    }
 }

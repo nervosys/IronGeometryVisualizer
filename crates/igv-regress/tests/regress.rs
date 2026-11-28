@@ -254,7 +254,32 @@ fn cfd_playback(s: &mut Session, m: &Models, time: f64) -> Result<(), String> {
     hide_loaded(s, n)
 }
 
+/// Volume rendering of the vortex's speed, seen obliquely. `inverse` flips the opacity ramp; without it the colouring
+/// range is the union over the snapshots (it includes the volume's own range) and the view steps to t = 2, so the
+/// resampled grid must follow the snapshot.
+fn cfd_volume(s: &mut Session, m: &Models, inverse: bool) -> Result<(), String> {
+    let n = open_cfd(s, &m.cfd_series)?;
+    ex(
+        s,
+        "set_camera",
+        json!({"eye": [0.0, -2.6, 3.4], "target": [0.0, 0.0, 0.15], "up": [0.0, 0.0, 1.0], "orthographic": false, "fov_y_deg": 30.0}),
+    )?;
+    ex(
+        s,
+        "set_options",
+        json!({"options": {"volume": true, "volume_inverse": inverse, "scalar_coloring": "U", "colormap": "viridis", "scalar_bar": true, "volume_resolution": 96}}),
+    )?;
+    if !inverse {
+        ex(s, "coloring_range", json!({"mode": "union", "scan": true}))?;
+        ex(s, "seek_time", json!({"time": 2.0}))?;
+        hide_loaded(s, n)?;
+    }
+    Ok(())
+}
+
 fn cfd_cases(add: &mut impl FnMut(&'static str, Threshold, Setup)) {
+    add("cfd_volume", RASTER, Box::new(|s, m| cfd_volume(s, m, false)));
+    add("cfd_volume_inverse", RASTER, Box::new(|s, m| cfd_volume(s, m, true)));
     add(
         "cfd_pathlines",
         RASTER,

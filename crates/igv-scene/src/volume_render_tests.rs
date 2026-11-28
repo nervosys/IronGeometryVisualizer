@@ -202,8 +202,7 @@ fn scene_bounds_and_arrays_include_volumes_on_request() {
     let b = s.view_bounds(true);
     assert!((b.max[0] - 2.0).abs() < 1e-6 && b.min[1].abs() < 1e-6, "{b:?}");
     assert!(crate::coloring::collect_arrays(&s).is_empty());
-    let names: Vec<_> =
-        crate::coloring::collect_arrays_with(&s, true).into_iter().map(|a| (a.name, a.cells)).collect();
+    let names: Vec<_> = crate::coloring::collect_arrays_with(&s, true).into_iter().map(|a| (a.name, a.cells)).collect();
     assert_eq!(names, [("f".to_string(), false), ("id".to_string(), true), ("v".to_string(), false)]);
 }
 
