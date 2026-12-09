@@ -3,7 +3,9 @@
 use crate::gpu_types::*;
 use crate::mipmap::{MipGen, mip_count};
 use crate::pipelines::{Defaults, Layouts};
-use igv_scene::{AlphaMode, ColorComponent, MeshData, PbrMaterial, PointData, RenderError, ScalarLocation, Scene};
+use igv_scene::{
+    Aabb, AlphaMode, ColorComponent, MeshData, PbrMaterial, PointData, RenderError, ScalarLocation, Scene,
+};
 use std::mem::size_of;
 use wgpu::util::DeviceExt;
 
@@ -36,6 +38,8 @@ pub struct MeshGpu {
     pub vcount: u32,
     pub icount: u32,
     pub has_normals: bool,
+    /// Bounding box of `MeshData::positions` in local space (without `origin`), for per-instance frustum culling.
+    pub local_bounds: Aabb,
     /// Segment index pairs for `MeshData::lines` (Uint32x2 per segment).
     pub lines: Option<(wgpu::Buffer, u32)>,
     pub edges: Option<(wgpu::Buffer, u32)>,
@@ -120,6 +124,8 @@ pub struct PointChunk {
 
 pub struct PointsGpu {
     pub chunks: Vec<PointChunk>,
+    /// Bounding box of `PointData::positions` in local space (without `origin`), for per-instance frustum culling.
+    pub local_bounds: Aabb,
 }
 
 pub struct MaterialGpu {
@@ -315,6 +321,10 @@ fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderE
             *v = build_vertex(m, first + i);
         }
     });
+    let mut local_bounds = Aabb::EMPTY;
+    for p in &m.positions {
+        local_bounds.grow([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+    }
     Ok(Some(MeshGpu {
         vbuf,
         ibuf: ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -326,6 +336,7 @@ fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderE
         vcount: n as u32,
         icount: 0,
         has_normals,
+        local_bounds,
         lines: None,
         edges: None,
         pos: None,
@@ -578,7 +589,11 @@ fn upload_points(ctx: &UploadCtx, p: &PointData) -> Result<Option<PointsGpu>, Re
         let base_bg = geom_bind_group(ctx, &ctx.defaults.dummy_storage, None);
         chunks.push(PointChunk { buf, count: count as u32, base_bg, scalar: None });
     }
-    Ok(Some(PointsGpu { chunks }))
+    let mut local_bounds = Aabb::EMPTY;
+    for q in &p.positions {
+        local_bounds.grow([f64::from(q[0]), f64::from(q[1]), f64::from(q[2])]);
+    }
+    Ok(Some(PointsGpu { chunks, local_bounds }))
 }
 
 /// Raw positions for vertex-pulling line quads.

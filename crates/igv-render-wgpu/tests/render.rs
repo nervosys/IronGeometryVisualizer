@@ -2198,3 +2198,66 @@ fn display_depth_blur_hdri_rotation_and_blending() {
         assert!(diff_pixels(&m_sort.image, &m_stoch.image) > 50, "stochastic differs from sorted alpha");
     });
 }
+
+#[test]
+fn frustum_culling_skips_offscreen_instances_and_keeps_shadows() {
+    with_renderer(|r| {
+        let s_one = sphere_scene(0.8, [0.0; 3]);
+        let mut s_many = s_one.clone();
+        // Add two spheres clearly outside the view frustum (far left and behind camera).
+        let mesh_i = 0;
+        let mat_i = s_many.instances[0].material;
+        for (name, tx, ty, tz) in [("off_left", -25.0, 0.0, 0.0), ("behind_cam", 0.0, 0.0, 12.0)] {
+            s_many.instances.push(Instance {
+                name: name.into(),
+                geometry: igv_scene::Geometry::Mesh(mesh_i),
+                material: mat_i,
+                transform: glam::DMat4::from_translation(glam::DVec3::new(tx, ty, tz)).to_cols_array(),
+                visible: true,
+                source_id: 0,
+            });
+        }
+        s_many.touch();
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = opts(128, 128);
+        o.anti_aliasing = AntiAliasing::None;
+        let a = render(r, &s_one, &cam, &o);
+        assert_eq!(r.last_culled_instances(), 0);
+        let b = render(r, &s_many, &cam, &o);
+        assert_eq!(r.last_culled_instances(), 2, "two off-screen spheres should be frustum culled");
+        assert_eq!(a.image.hash(), b.image.hash(), "culling off-screen spheres must not alter pixels");
+
+        // Orthographic frustum culling too.
+        let mut ortho_cam = cam;
+        ortho_cam.projection = igv_scene::Projection::Orthographic { height: 3.0 };
+        let oa = render(r, &s_one, &ortho_cam, &o);
+        let ob = render(r, &s_many, &ortho_cam, &o);
+        assert_eq!(r.last_culled_instances(), 2);
+        assert_eq!(oa.image.hash(), ob.image.hash());
+
+        // Off-screen shadow caster: floor in view, occluder sphere directly above the floor outside top of camera frustum.
+        let mut floor_only = Scene::new("shadow_cull");
+        floor_only.add_mesh(plane(4.0, 0.0), None);
+        floor_only.lights.push(Light {
+            kind: LightKind::Directional,
+            color: [1.0; 3],
+            intensity: 3.0,
+            position: [0.0; 3],
+            direction: [0.0, -1.0, 0.0],
+            cone: 0.0,
+        });
+        let mut with_caster = floor_only.clone();
+        with_caster.add_mesh(uv_sphere(1.0, 24, 16, [0.0, 6.0, 0.0]), None);
+        let sh_cam = Camera {
+            eye: [0.0, 1.8, 3.2],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            projection: igv_scene::Projection::Perspective { fov_y_deg: 25.0 },
+        };
+        o.shadows = true;
+        let lit = render(r, &floor_only, &sh_cam, &o).image;
+        let shadowed = render(r, &with_caster, &sh_cam, &o).image;
+        assert_eq!(r.last_culled_instances(), 1, "overhead caster is outside the camera frustum");
+        assert!(pixel(&shadowed, 64, 64)[0] + 10 < pixel(&lit, 64, 64)[0], "culled caster must still cast shadow");
+    });
+}

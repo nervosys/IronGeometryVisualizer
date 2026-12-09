@@ -143,9 +143,72 @@ struct MeshEntry {
     mat: usize,
     translucent: bool,
     double_sided: bool,
+    in_frustum: bool,
     view_z: f32,
     data: InstanceData,
     shadow_mv: [[f32; 4]; 4],
+}
+
+/// Six view-space frustum planes extracted from the reverse-Z projection matrix (`z_clip in [0, w_clip]`).
+/// Each plane `(a, b, c, d)` keeps points with `a*x + b*y + c*z + d >= 0`.
+#[derive(Clone, Copy)]
+struct Frustum {
+    planes: [[f64; 4]; 6],
+}
+
+impl Frustum {
+    fn from_proj(proj: &DMat4) -> Self {
+        let row = |k: usize| [proj.col(0)[k], proj.col(1)[k], proj.col(2)[k], proj.col(3)[k]];
+        let add = |a: [f64; 4], b: [f64; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+        let sub = |a: [f64; 4], b: [f64; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+        let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+        Self {
+            planes: [
+                add(r3, r0), // left:   x + w >= 0
+                sub(r3, r0), // right:  w - x >= 0
+                add(r3, r1), // bottom: y + w >= 0
+                sub(r3, r1), // top:    w - y >= 0
+                r2,          // far:    z >= 0 (reverse-Z)
+                sub(r3, r2), // near:   w - z >= 0 (reverse-Z)
+            ],
+        }
+    }
+
+    /// Conservative Arvo AABB-in-frustum test: transforms `local` by `mv` into a view-space AABB, expands by `pad`,
+    /// and returns `false` only when the entire box lies strictly outside at least one plane.
+    fn intersects_local_aabb(&self, local: &Aabb, mv: &DMat4, pad: f64) -> bool {
+        if local.is_empty() || !mv.is_finite() {
+            return true;
+        }
+        let mut vmin = mv.w_axis.truncate().to_array();
+        let mut vmax = vmin;
+        for j in 0..3 {
+            let col = mv.col(j).truncate().to_array();
+            let lo = local.min[j];
+            let hi = local.max[j];
+            for i in 0..3 {
+                let a = col[i] * lo;
+                let b = col[i] * hi;
+                vmin[i] += a.min(b);
+                vmax[i] += a.max(b);
+            }
+        }
+        if pad > 0.0 {
+            for i in 0..3 {
+                vmin[i] -= pad;
+                vmax[i] += pad;
+            }
+        }
+        for [nx, ny, nz, d] in self.planes {
+            let px = if nx >= 0.0 { vmax[0] } else { vmin[0] };
+            let py = if ny >= 0.0 { vmax[1] } else { vmin[1] };
+            let pz = if nz >= 0.0 { vmax[2] } else { vmin[2] };
+            if nx * px + ny * py + nz * pz + d < 0.0 {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 struct Run {
@@ -234,6 +297,8 @@ pub struct WgpuRenderer {
     final_tex: Option<FinalTex>,
     /// Final shader source that failed to compile, with the error (not recompiled until the source changes).
     final_shader_failed: Option<(String, String)>,
+    /// Number of visible scene instances skipped by view-frustum culling on the most recent frame.
+    last_culled_instances: u32,
 }
 
 type FinalTex = (wgpu::Texture, wgpu::TextureView, wgpu::TextureView, u32, u32, wgpu::TextureFormat);
@@ -412,6 +477,7 @@ impl WgpuRenderer {
             final_shader: None,
             final_tex: None,
             final_shader_failed: None,
+            last_culled_instances: 0,
             splats,
             splat_gpu_default,
             volumes,
@@ -639,6 +705,11 @@ impl WgpuRenderer {
     /// Whether TAA is actively accumulating additional Halton jitter samples for the current static view.
     pub fn taa_converging(&self) -> bool {
         self.taa.as_ref().is_some_and(|t| t.frame > 0 && t.frame < TAA_WINDOW_SAMPLES)
+    }
+
+    /// Number of visible scene instances skipped by view-frustum culling on the most recent frame.
+    pub fn last_culled_instances(&self) -> u32 {
+        self.last_culled_instances
     }
 
     /// Build every pipeline for `format` now instead of on first use (avoids a first-frame hitch), and surface
@@ -1455,6 +1526,9 @@ impl WgpuRenderer {
         let scalar_bar = scalar_bar_visible(options, scalar_on);
         let mirror = self.mirror;
         let flow_prefs: Option<Vec<&str>> = options.flow_animation.then(|| options.flow_arrays());
+        let frustum = Frustum::from_proj(&proj);
+        let sprite_pad = if sprites != PointSprites::None { f64::from(sprite_params[1]).max(0.0) } else { diag * 0.02 };
+        let mut culled_instances = 0u32;
         for inst in scene.instances.iter().filter(|i| i.visible) {
             let m_world = mirror.map_or_else(|| inst.matrix(), |r| r * inst.matrix());
             let mat_idx = inst.material.filter(|&i| i < scene.materials.len()).unwrap_or(default_mat);
@@ -1469,6 +1543,14 @@ impl WgpuRenderer {
                     let (Some(mesh), Some(Some(g))) = (scene.meshes.get(mi), sg.meshes.get_mut(mi)) else { continue };
                     let model = m_world * DMat4::from_translation(DVec3::from(mesh.origin));
                     let mv = view_m * model;
+                    let pad = if points_mode { sprite_pad } else { 0.0 };
+                    let in_frustum = frustum.intersects_local_aabb(&g.local_bounds, &mv, pad);
+                    if !in_frustum {
+                        culled_instances += 1;
+                        if !shadow_active || points_mode || g.icount == 0 {
+                            continue;
+                        }
+                    }
                     let uniform_base = DrawUniform { mv: mat4_to_f32(&mv), color, params: [0.0; 4], misc: [0; 4] };
                     let point_scalars = scalar_on && g.scalar.as_ref().is_some_and(|s| s.expanded.is_none());
                     if points_mode {
@@ -1488,6 +1570,10 @@ impl WgpuRenderer {
                     if g.icount > 0 {
                         ensure_mesh_bg(&ctx, g);
                         let mat = &sg.materials[mat_idx];
+                        let translucent = mat.translucent || opacity_override.is_some();
+                        if !in_frustum && translucent {
+                            continue;
+                        }
                         let mut flags = if g.has_normals { INST_FLAG_HAS_NORMALS } else { 0 };
                         if scalar_on && g.scalar.is_some() {
                             flags |= INST_FLAG_SCALAR;
@@ -1506,16 +1592,20 @@ impl WgpuRenderer {
                         entries.push(MeshEntry {
                             geom: mi,
                             mat: mat_idx,
-                            translucent: mat.translucent || opacity_override.is_some(),
+                            translucent,
                             double_sided: match options.backface_type {
                                 Some(BackfaceType::Visible) => true,
                                 Some(BackfaceType::Hidden) => mirror.is_some(),
                                 None => mat.double_sided || mirror.is_some(),
                             },
+                            in_frustum,
                             view_z: mv.w_axis.z as f32,
                             data: InstanceData { mv: mat4_to_f32(&mv), nrm, misc: [flags, 0, 0, 0] },
                             shadow_mv: mat4_to_f32(&smv),
                         });
+                    }
+                    if !in_frustum {
+                        continue;
                     }
                     if g.lines.is_some() && ensure_pos_buffer(&ctx, g, mesh) {
                         ensure_mesh_bg(&ctx, g);
@@ -1589,6 +1679,10 @@ impl WgpuRenderer {
                     let (Some(pd), Some(Some(g))) = (scene.points.get(pi), sg.points.get(pi)) else { continue };
                     let model = m_world * DMat4::from_translation(DVec3::from(pd.origin));
                     let mv = view_m * model;
+                    if !frustum.intersects_local_aabb(&g.local_bounds, &mv, sprite_pad) {
+                        culled_instances += 1;
+                        continue;
+                    }
                     for (ci, c) in g.chunks.iter().enumerate() {
                         let scalar_ok = scalar_on && c.scalar.is_some();
                         aux.push(Aux {
@@ -1651,19 +1745,36 @@ impl WgpuRenderer {
         } else {
             entries.sort_by_key(|e| (e.translucent, e.double_sided, e.mat, e.geom));
         }
+        self.last_culled_instances = culled_instances;
         let mut insts: Vec<InstanceData> = Vec::with_capacity(entries.len());
-        let mut shadow_insts: Vec<InstanceData> = Vec::with_capacity(entries.len());
+        let mut shadow_insts: Vec<InstanceData> = Vec::with_capacity(if shadow_active { entries.len() } else { 0 });
         let mut opaque_runs: Vec<Run> = Vec::new();
         let mut trans_runs: Vec<Run> = Vec::new();
-        for (i, e) in entries.iter().enumerate() {
+        let mut shadow_runs: Vec<Run> = Vec::new();
+        for e in &entries {
+            if shadow_active && !e.translucent {
+                let si = shadow_insts.len() as u32;
+                shadow_insts.push(InstanceData { mv: e.shadow_mv, ..e.data });
+                match shadow_runs.last_mut() {
+                    Some(r) if r.geom == e.geom && r.mat == e.mat && r.first + r.count == si => r.count += 1,
+                    _ => shadow_runs.push(Run {
+                        geom: e.geom,
+                        mat: e.mat,
+                        first: si,
+                        count: 1,
+                        double_sided: e.double_sided,
+                    }),
+                }
+            }
+            if !e.in_frustum {
+                continue;
+            }
+            let vi = insts.len() as u32;
             insts.push(e.data);
-            shadow_insts.push(InstanceData { mv: e.shadow_mv, ..e.data });
             let runs = if e.translucent { &mut trans_runs } else { &mut opaque_runs };
             match runs.last_mut() {
-                Some(r) if r.geom == e.geom && r.mat == e.mat && r.first + r.count == i as u32 => r.count += 1,
-                _ => {
-                    runs.push(Run { geom: e.geom, mat: e.mat, first: i as u32, count: 1, double_sided: e.double_sided })
-                }
+                Some(r) if r.geom == e.geom && r.mat == e.mat && r.first + r.count == vi => r.count += 1,
+                _ => runs.push(Run { geom: e.geom, mat: e.mat, first: vi, count: 1, double_sided: e.double_sided }),
             }
         }
         let has_trans = !trans_runs.is_empty() && !display_depth;
@@ -2358,7 +2469,7 @@ impl WgpuRenderer {
             draw_mesh_runs(
                 &mut pass,
                 sg,
-                &opaque_runs,
+                &shadow_runs,
                 &self.shadow_inst_buf.as_ref().expect("shadow inst").buf,
                 1,
                 false,
