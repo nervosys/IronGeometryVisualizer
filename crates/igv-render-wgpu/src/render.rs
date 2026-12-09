@@ -13,8 +13,8 @@ use crate::splats::{self, SplatRenderer};
 use crate::volume::VolumeRenderer;
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use igv_scene::{
-    Aabb, AntiAliasing, BackfaceType, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind, PointSprites,
-    RenderBackend, RenderError, RenderOptions, RenderOutput, Scene, ToneMapping,
+    Aabb, AntiAliasing, BackfaceType, BlendingMode, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind,
+    PointSprites, RenderBackend, RenderError, RenderOptions, RenderOutput, Scene, ToneMapping,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,6 +64,12 @@ struct AoTargets {
     blur: Tex,
 }
 
+struct BlurTargets {
+    bg: Tex,
+    vert: Tex,
+    diag: Tex,
+}
+
 struct Targets {
     w: u32,
     h: u32,
@@ -72,6 +78,7 @@ struct Targets {
     ldr: Tex,
     oit: Option<(Tex, Tex)>,
     ao: Option<AoTargets>,
+    blur: Option<BlurTargets>,
 }
 
 struct GrowBuf {
@@ -90,6 +97,7 @@ struct MeshEntry {
     mat: usize,
     translucent: bool,
     double_sided: bool,
+    view_z: f32,
     data: InstanceData,
     shadow_mv: [[f32; 4]; 4],
 }
@@ -157,6 +165,7 @@ pub struct WgpuRenderer {
     frame_buf: wgpu::Buffer,
     shadow_frame_buf: wgpu::Buffer,
     post_buf: wgpu::Buffer,
+    bokeh_buf: wgpu::Buffer,
     grid_buf: wgpu::Buffer,
     axes_grid_buf: wgpu::Buffer,
     /// Set while drawing the grid-reflection pass: reflects every instance through the grid plane.
@@ -167,6 +176,7 @@ pub struct WgpuRenderer {
     offscreen: Option<(Tex, u32, u32)>,
     readback: Option<GrowBuf>,
     splats: SplatRenderer,
+    splat_gpu_default: bool,
     /// Volume rendering (F3D `--volume`): resampled grid cache and the ray-marching pass.
     volumes: VolumeRenderer,
     /// Compiled `--final-shader`, rebuilt when the source text changes.
@@ -305,9 +315,11 @@ impl WgpuRenderer {
         let frame_buf = mk("frame", std::mem::size_of::<FrameUniform>() as u64, uni);
         let shadow_frame_buf = mk("shadow frame", std::mem::size_of::<FrameUniform>() as u64, uni);
         let post_buf = mk("post params", std::mem::size_of::<PostParams>() as u64, uni);
+        let bokeh_buf = mk("bokeh params", std::mem::size_of::<PostParams>() as u64, uni);
         let grid_buf = mk("grid", std::mem::size_of::<GridUniform>() as u64, uni);
         let axes_grid_buf = mk("axes grid", std::mem::size_of::<AxesGridUniform>() as u64, uni);
         let flow_dummy_bg = flow_bind_group(&device, &layouts.flow, &defaults.dummy_storage);
+        let splat_gpu_default = !matches!(std::env::var("IGV_SPLAT_SORT").as_deref(), Ok("cpu"));
         Self {
             mipgen: MipGen::new(&device),
             ibl: IblGpu::new(&device),
@@ -336,6 +348,7 @@ impl WgpuRenderer {
             frame_buf,
             shadow_frame_buf,
             post_buf,
+            bokeh_buf,
             grid_buf,
             axes_grid_buf,
             mirror: None,
@@ -348,6 +361,7 @@ impl WgpuRenderer {
             final_tex: None,
             final_shader_failed: None,
             splats,
+            splat_gpu_default,
             volumes,
         }
     }
@@ -359,6 +373,7 @@ impl WgpuRenderer {
 
     /// Choose the GPU (default) or CPU splat sort; `IGV_SPLAT_SORT=cpu` selects the CPU path at start-up.
     pub fn set_splat_gpu_sort(&mut self, on: bool) {
+        self.splat_gpu_default = on;
         self.splats.set_gpu_sort(on);
     }
 
@@ -577,13 +592,19 @@ impl WgpuRenderer {
             PipeKey::Mesh { cull_back: true },
             PipeKey::Mesh { cull_back: false },
             PipeKey::MeshOit,
+            PipeKey::MeshAlpha,
+            PipeKey::MeshStochastic,
             PipeKey::Depth,
             PipeKey::Points { compact: true, variant: PointVariant::Flat },
             PipeKey::Points { compact: false, variant: PointVariant::Flat },
             PipeKey::Lines,
             PipeKey::Grid,
-            PipeKey::Sky,
+            PipeKey::Sky { depth: true },
+            PipeKey::Sky { depth: false },
+            PipeKey::BokehDir,
+            PipeKey::BokehRhomboid,
             PipeKey::Tonemap,
+            PipeKey::DisplayDepth,
             PipeKey::OitComposite,
             PipeKey::Ssao,
             PipeKey::Blur,
@@ -943,8 +964,10 @@ impl WgpuRenderer {
         if let Some((_, e)) = self.env_cache.iter().find(|(k, _)| *k == key) {
             return Ok((default, Some(e.clone())));
         }
-        let img: EnvImage = env::load_hdri(path, self.max_texture_dim.min(4096))?;
-        let e = self.ibl.build_env(&self.device, &self.queue, &mut self.mipgen, &img);
+        let max_dim = self.max_texture_dim.min(4096);
+        let img: EnvImage = env::load_hdri(path, max_dim)?;
+        let cache_key = env::hdri_cache_key(path, max_dim);
+        let e = self.ibl.build_env_cached(&self.device, &self.queue, &mut self.mipgen, &img, cache_key);
         self.env_cache.retain(|(k, _)| k.path != key.path);
         if self.env_cache.len() >= 4 {
             self.env_cache.remove(0);
@@ -953,7 +976,7 @@ impl WgpuRenderer {
         Ok((default, Some(e)))
     }
 
-    fn ensure_targets(&mut self, w: u32, h: u32, need_oit: bool, need_ao: bool) {
+    fn ensure_targets(&mut self, w: u32, h: u32, need_oit: bool, need_ao: bool, need_blur: bool) {
         let rt = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         if self.targets.as_ref().is_none_or(|t| t.w != w || t.h != h) {
             let d = &self.device;
@@ -965,6 +988,7 @@ impl WgpuRenderer {
                 ldr: make_tex(d, "ldr", w, h, LDR_FORMAT, rt),
                 oit: None,
                 ao: None,
+                blur: None,
             });
         }
         let t = self.targets.as_mut().expect("targets");
@@ -979,6 +1003,13 @@ impl WgpuRenderer {
                 depth: make_tex(&self.device, "ao depth", w, h, DEPTH_FORMAT, rt),
                 raw: make_tex(&self.device, "ao raw", w, h, AO_FORMAT, rt),
                 blur: make_tex(&self.device, "ao blur", w, h, AO_FORMAT, rt),
+            });
+        }
+        if need_blur && t.blur.is_none() {
+            t.blur = Some(BlurTargets {
+                bg: make_tex(&self.device, "blur bg", w, h, HDR_FORMAT, rt),
+                vert: make_tex(&self.device, "blur vert", w, h, HDR_FORMAT, rt),
+                diag: make_tex(&self.device, "blur diag", w, h, HDR_FORMAT, rt),
             });
         }
     }
@@ -1135,7 +1166,19 @@ impl WgpuRenderer {
                     .into(),
             );
         }
-        let sky_env = if options.hdri_skybox { hdri_env.clone() } else { None };
+        let display_depth = options.display_depth;
+        if display_depth && options.scalar_coloring.is_some() {
+            self.ensure_cmap(options, &mut approx);
+        }
+        let sky_env = if options.hdri_skybox && !display_depth { hdri_env.clone() } else { None };
+        let blur_coc = if options.blur_coc.is_finite() { options.blur_coc.abs() } else { 20.0 };
+        let blur_sky = options.blur_background && sky_env.is_some() && blur_coc > 0.0;
+        if blur_sky {
+            approx.push(format!("background hexagonal bokeh blur (coc {blur_coc:.1} px)"));
+        }
+        if display_depth {
+            approx.push("depth buffer display (opaque geometry only)".into());
+        }
 
         // Camera (all matrices in f64; only camera-relative products are cast).
         let view_m = camera.view();
@@ -1185,7 +1228,10 @@ impl WgpuRenderer {
         let view_rot = DMat4::from_mat3(view_rot3);
         let inv_view = view_m.inverse();
         let up_world = DVec3::from(options.up.vector()).normalize();
-        let env_from_world = DMat3::from_quat(DQuat::from_rotation_arc(up_world, DVec3::Y));
+        let mut env_from_world = DMat3::from_quat(DQuat::from_rotation_arc(up_world, DVec3::Y));
+        if options.hdri_rotation.is_finite() && options.hdri_rotation != 0.0 {
+            env_from_world = DMat3::from_rotation_y(f64::from(options.hdri_rotation).to_radians()) * env_from_world;
+        }
         let env_from_view = DMat4::from_mat3(env_from_world * view_rot3.transpose());
 
         // Lights.
@@ -1371,6 +1417,7 @@ impl WgpuRenderer {
                                 Some(BackfaceType::Hidden) => mirror.is_some(),
                                 None => mat.double_sided || mirror.is_some(),
                             },
+                            view_z: mv.w_axis.z as f32,
                             data: InstanceData { mv: mat4_to_f32(&mv), nrm, misc: [flags, 0, 0, 0] },
                             shadow_mv: mat4_to_f32(&smv),
                         });
@@ -1494,7 +1541,21 @@ impl WgpuRenderer {
                     .push("multiple splat instances are sorted per instance, instances ordered by centre depth".into());
             }
         }
-        entries.sort_by_key(|e| (e.translucent, e.double_sided, e.mat, e.geom));
+        let sort_translucent = matches!(options.blending, BlendingMode::Sort | BlendingMode::SortCpu);
+        if sort_translucent {
+            // Opaque entries sorted by state; translucent entries sorted back-to-front by view-space Z (most negative first).
+            entries.sort_by(|a, b| {
+                a.translucent.cmp(&b.translucent).then_with(|| {
+                    if a.translucent {
+                        a.view_z.total_cmp(&b.view_z)
+                    } else {
+                        (a.double_sided, a.mat, a.geom).cmp(&(b.double_sided, b.mat, b.geom))
+                    }
+                })
+            });
+        } else {
+            entries.sort_by_key(|e| (e.translucent, e.double_sided, e.mat, e.geom));
+        }
         let mut insts: Vec<InstanceData> = Vec::with_capacity(entries.len());
         let mut shadow_insts: Vec<InstanceData> = Vec::with_capacity(entries.len());
         let mut opaque_runs: Vec<Run> = Vec::new();
@@ -1510,7 +1571,11 @@ impl WgpuRenderer {
                 }
             }
         }
-        let has_oit = !trans_runs.is_empty();
+        let has_trans = !trans_runs.is_empty() && !display_depth;
+        let has_oit = has_trans && options.blending == BlendingMode::Ddp;
+        let has_alpha =
+            has_trans && matches!(options.blending, BlendingMode::None | BlendingMode::Sort | BlendingMode::SortCpu);
+        let has_stochastic = has_trans && options.blending == BlendingMode::Stochastic;
         if has_oit {
             approx.push("weighted blended OIT".into());
             if volume_frame.is_some() {
@@ -1519,6 +1584,14 @@ impl WgpuRenderer {
                         .into(),
                 );
             }
+        } else if has_alpha {
+            approx.push(match options.blending {
+                BlendingMode::None => "unsorted alpha blending (--blending=none)".into(),
+                BlendingMode::SortCpu => "back-to-front sorted alpha blending (CPU sort)".into(),
+                _ => "back-to-front sorted alpha blending".into(),
+            });
+        } else if has_stochastic {
+            approx.push("stochastic screen-door transparency (--blending=stochastic)".into());
         }
         let ao_on = options.ambient_occlusion && !opaque_runs.is_empty();
         if ao_on {
@@ -1596,6 +1669,7 @@ impl WgpuRenderer {
         let splat_draws = if splat_pending.is_empty() {
             Vec::new()
         } else {
+            self.splats.set_gpu_sort(self.splat_gpu_default && options.blending != BlendingMode::SortCpu);
             self.splats.plan_frame(&self.device, &self.queue, scene, &splat_pending)
         };
         if let Some(i) = splat_sort_note {
@@ -1605,7 +1679,10 @@ impl WgpuRenderer {
             }
             .into();
         }
-        self.ensure_targets(iw, ih, has_oit, ao_on);
+        let has_oit = has_oit && !display_depth;
+        let ao_on = ao_on && !display_depth;
+        let shadow_active = shadow_active && !display_depth;
+        self.ensure_targets(iw, ih, has_oit, ao_on, blur_sky);
         if shadow_active && self.shadow.is_none() {
             self.shadow = Some(make_tex(
                 &self.device,
@@ -1622,7 +1699,7 @@ impl WgpuRenderer {
             let l = &self.layouts;
             let p = &mut self.pipes;
             let d = &self.device;
-            p.ensure(d, l, PipeKey::Tonemap);
+            p.ensure(d, l, if display_depth { PipeKey::DisplayDepth } else { PipeKey::Tonemap });
             p.ensure(
                 d,
                 l,
@@ -1646,6 +1723,12 @@ impl WgpuRenderer {
             if has_oit {
                 p.ensure(d, l, PipeKey::MeshOit);
                 p.ensure(d, l, PipeKey::OitComposite);
+            }
+            if has_alpha {
+                p.ensure(d, l, PipeKey::MeshAlpha);
+            }
+            if has_stochastic {
+                p.ensure(d, l, PipeKey::MeshStochastic);
             }
             if ao_on || shadow_active {
                 p.ensure(d, l, PipeKey::Depth);
@@ -1675,7 +1758,11 @@ impl WgpuRenderer {
                 self.splats.ensure_pipeline(d, l);
             }
             if sky_env.is_some() {
-                p.ensure(d, l, PipeKey::Sky);
+                p.ensure(d, l, PipeKey::Sky { depth: !blur_sky });
+                if blur_sky {
+                    p.ensure(d, l, PipeKey::BokehDir);
+                    p.ensure(d, l, PipeKey::BokehRhomboid);
+                }
             }
             if options.axes {
                 p.ensure(d, l, PipeKey::Axes);
@@ -1700,7 +1787,7 @@ impl WgpuRenderer {
         if ao_on {
             flags |= FLAG_AO;
         }
-        if scalar_on {
+        if scalar_on || (display_depth && options.scalar_coloring.is_some()) {
             flags |= FLAG_SCALAR;
         }
         if scalar_direct {
@@ -1749,6 +1836,15 @@ impl WgpuRenderer {
         if options.base_ior.is_some() {
             flags |= FLAG_OV_IOR;
         }
+        match options.unlit {
+            Some(true) => flags |= FLAG_FORCE_UNLIT,
+            Some(false) => flags |= FLAG_FORCE_LIT,
+            None => {}
+        }
+        let (tex_xf0, tex_xf1) = match options.textures_transform {
+            Some(m) => ([m[0][0], m[0][1], m[0][2], 0.0], [m[1][0], m[1][1], m[1][2], 0.0]),
+            None => ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]),
+        };
         let ef = options.emissive_factor.unwrap_or([0.0; 3]);
         let oc = options.override_color.unwrap_or([1.0; 3]);
         let mut light_arr = [GpuLight::default(); MAX_LIGHTS];
@@ -1795,6 +1891,25 @@ impl WgpuRenderer {
                 0.0,
                 0.0,
             ],
+            axis_colors: {
+                let enc = |c: f32| {
+                    let x = c.clamp(0.0, 1.0);
+                    if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+                };
+                let to_srgb = |opt: Option<[f32; 3]>, def: [f32; 3]| -> [f32; 4] {
+                    match opt {
+                        Some(l) => [enc(l[0]), enc(l[1]), enc(l[2]), 1.0],
+                        None => [def[0], def[1], def[2], 1.0],
+                    }
+                };
+                [
+                    to_srgb(options.x_color, [0.9, 0.25, 0.25]),
+                    to_srgb(options.y_color, [0.3, 0.8, 0.3]),
+                    to_srgb(options.z_color, [0.3, 0.45, 0.95]),
+                ]
+            },
+            tex_xf0,
+            tex_xf1,
             misc3: [shadow_texel, 0.0008, (diag * 0.05) as f32, 1.5],
             misc4: if scalar_bar { scalar_bar::bar_rect(w, h, options.font_scale).map(|v| v * ps) } else { [0.0; 4] },
         };
@@ -1814,9 +1929,21 @@ impl WgpuRenderer {
             texel: [1.0 / iw as f32, 1.0 / ih as f32, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post));
+        if blur_sky {
+            let scaled_coc = blur_coc * ps;
+            let step = 2.0 / scaled_coc.max(8.0);
+            let bp = PostParams {
+                target_srgb: 0,
+                mode: 0,
+                a: 0,
+                b: 0,
+                texel: [1.0 / iw as f32, 1.0 / ih as f32, scaled_coc, step],
+            };
+            self.queue.write_buffer(&self.bokeh_buf, 0, bytemuck::bytes_of(&bp));
+        }
 
         // Grid uniform.
-        let grid_on = options.grid && !bounds.is_empty();
+        let grid_on = options.grid && !bounds.is_empty() && !display_depth;
         if grid_on {
             let reference = if up_world.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
             let u = up_world.cross(reference).normalize();
@@ -1836,6 +1963,32 @@ impl WgpuRenderer {
             let cv3 = view_m.transform_point3(plane_c);
             let uv3 = view_m.transform_vector3(u);
             let vv3 = view_m.transform_vector3(v);
+            let any_axis_color = options.x_color.is_some() || options.y_color.is_some() || options.z_color.is_some();
+            let (axis_u_color, axis_v_color) = if any_axis_color {
+                let srgb = |r: f64, g: f64, b: f64| {
+                    [
+                        igv_scene::srgb_to_linear(r) as f32,
+                        igv_scene::srgb_to_linear(g) as f32,
+                        igv_scene::srgb_to_linear(b) as f32,
+                    ]
+                };
+                let cx = options.x_color.unwrap_or_else(|| srgb(249.0 / 255.0, 67.0 / 255.0, 6.0 / 255.0));
+                let cy = options.y_color.unwrap_or_else(|| srgb(122.0 / 255.0, 1.0, 122.0 / 255.0));
+                let cz = options.z_color.unwrap_or_else(|| srgb(120.0 / 255.0, 139.0 / 255.0, 1.0));
+                let blend = |d: DVec3| {
+                    let (fx, fy, fz) = (d.x.abs() as f32, d.y.abs() as f32, d.z.abs() as f32);
+                    let sum = (fx + fy + fz).max(1e-6);
+                    [
+                        (cx[0] * fx + cy[0] * fy + cz[0] * fz) / sum,
+                        (cx[1] * fx + cy[1] * fy + cz[1] * fz) / sum,
+                        (cx[2] * fx + cy[2] * fy + cz[2] * fz) / sum,
+                        1.0,
+                    ]
+                };
+                (blend(u), blend(v))
+            } else {
+                ([0.0; 4], [0.0; 4])
+            };
             let g = GridUniform {
                 center_view: [cv3.x as f32, cv3.y as f32, cv3.z as f32, 0.0],
                 u_view: [uv3.x as f32, uv3.y as f32, uv3.z as f32, 0.0],
@@ -1848,12 +2001,15 @@ impl WgpuRenderer {
                     (cv / major).rem_euclid(1.0) as f32,
                 ],
                 color: gc,
+                axis_u_color,
+                axis_v_color,
+                origin_uv: [cu as f32, cv as f32, 0.0, 0.0],
             };
             self.queue.write_buffer(&self.grid_buf, 0, bytemuck::bytes_of(&g));
         }
 
         // Axes grid uniform: gridlines on the back faces of the bounding box.
-        let axes_grid_on = options.axes_grid && !bounds.is_empty();
+        let axes_grid_on = options.axes_grid && !bounds.is_empty() && !display_depth;
         let mut axes_grid_count = 0u32;
         if axes_grid_on {
             let lum = 0.2126 * options.background[0] + 0.7152 * options.background[1] + 0.0722 * options.background[2];
@@ -1903,8 +2059,11 @@ impl WgpuRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: draw_binding },
             ],
         });
-        let cmap_view =
-            if scalar_on { self.cmaps.get(&self.cmap_key).map_or(&d.dummy_lut, |c| &c.1) } else { &d.dummy_lut };
+        let cmap_view = if scalar_on || (display_depth && options.scalar_coloring.is_some()) {
+            self.cmaps.get(&self.cmap_key).map_or(&d.dummy_lut, |c| &c.1)
+        } else {
+            &d.dummy_lut
+        };
         let targets = self.targets.as_ref().expect("targets");
         let ao_view = if ao_on { &targets.ao.as_ref().expect("ao").blur.view } else { &d.white_r8 };
         let shadow_view = if shadow_active { &self.shadow.as_ref().expect("shadow").view } else { &d.dummy_depth };
@@ -2000,6 +2159,37 @@ impl WgpuRenderer {
         });
         let oit_bg = targets.oit.as_ref().map(|(a, r)| post_bg(&a.view, &r.view));
         let blur_bg = targets.ao.as_ref().map(|a| post_bg(&a.raw.view, &a.raw.view));
+        let depth_display_bg = display_depth.then(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("display depth bg"),
+                layout: &self.layouts.depth_tex,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&targets.depth.view),
+                }],
+            })
+        });
+        let bokeh_bgs = if blur_sky {
+            let b = targets.blur.as_ref().expect("blur");
+            let mk_bg = |label: &str, t0: &wgpu::TextureView, t1: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.layouts.post,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.bokeh_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(t0) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(t1) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&d.clamp_sampler) },
+                    ],
+                })
+            };
+            Some((
+                mk_bg("bokeh dir bg", &b.bg.view, &b.bg.view),
+                mk_bg("bokeh rhomboid bg", &b.vert.view, &b.diag.view),
+            ))
+        } else {
+            None
+        };
         let ssao_depth_bg = targets.ao.as_ref().map(|a| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ssao depth bg"),
@@ -2099,17 +2289,89 @@ impl WgpuRenderer {
             }
         }
 
+        // 2b. Blurred HDRI skybox background (F3D hexagonal bokeh blur into HDR before opaque geometry).
+        if let (Some(bg), Some((dir_bg, rh_bg))) = (&sky_bg, &bokeh_bgs) {
+            let b = targets.blur.as_ref().expect("blur");
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sky for blur"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &b.bg.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipes.get(PipeKey::Sky { depth: false }));
+                pass.set_bind_group(0, &frame_bg, &[0]);
+                pass.set_bind_group(1, bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("bokeh dir"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &b.vert.view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &b.diag.view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipes.get(PipeKey::BokehDir));
+                pass.set_bind_group(0, dir_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("bokeh rhomboid"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.hdr.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipes.get(PipeKey::BokehRhomboid));
+                pass.set_bind_group(0, rh_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+
         // 3. Main HDR pass.
         {
+            let hdr_load =
+                if bokeh_bgs.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.hdr.view,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load: hdr_load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth.view,
@@ -2119,11 +2381,13 @@ impl WgpuRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some(bg) = &sky_bg {
-                pass.set_pipeline(pipes.get(PipeKey::Sky));
-                pass.set_bind_group(0, &frame_bg, &[0]);
-                pass.set_bind_group(1, bg, &[]);
-                pass.draw(0..3, 0..1);
+            if bokeh_bgs.is_none() {
+                if let Some(bg) = &sky_bg {
+                    pass.set_pipeline(pipes.get(PipeKey::Sky { depth: true }));
+                    pass.set_bind_group(0, &frame_bg, &[0]);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
             // Opaque meshes, grouped by culling mode.
             for double_sided in [true, false] {
@@ -2137,6 +2401,13 @@ impl WgpuRenderer {
                 for r in subset {
                     draw_mesh_runs(&mut pass, sg, std::slice::from_ref(r), inst_buf, 2, true);
                 }
+            }
+            // Stochastic translucent meshes: alpha-hashed screen-door discard, depth-writing.
+            if has_stochastic {
+                pass.set_pipeline(pipes.get(PipeKey::MeshStochastic));
+                pass.set_bind_group(0, &frame_bg, &[0]);
+                pass.set_bind_group(1, &env_bg, &[]);
+                draw_mesh_runs(&mut pass, sg, &trans_runs, inst_buf, 2, true);
             }
             // Points, segments and edges.
             let mut current: Option<PipeKey> = None;
@@ -2195,14 +2466,21 @@ impl WgpuRenderer {
                 pass.draw(0..6, 0..axes_grid_count);
             }
             // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing.
-            if !splat_draws.is_empty() {
+            if !splat_draws.is_empty() && !display_depth {
                 self.splats.encode(&mut pass, &frame_bg, &splat_draws);
+            }
+            // Alpha-blended translucent meshes (`none`, `sort`, `sort_cpu`), depth-tested, not depth-writing.
+            if has_alpha {
+                pass.set_pipeline(pipes.get(PipeKey::MeshAlpha));
+                pass.set_bind_group(0, &frame_bg, &[0]);
+                pass.set_bind_group(1, &env_bg, &[]);
+                draw_mesh_runs(&mut pass, sg, &trans_runs, inst_buf, 2, true);
             }
         }
 
         // 3b. Volume rendering over the opaque frame, stopping at its depth (into the OIT targets when translucent meshes
         // are drawn, below).
-        if let (Some(bg), false) = (&vol_bg, has_oit) {
+        if let (Some(bg), false, false) = (&vol_bg, has_oit, display_depth) {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("volume"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2284,10 +2562,10 @@ impl WgpuRenderer {
             pass.draw(0..3, 0..1);
         }
 
-        // 5. Tone mapping into the LDR target; overlays; final AA / copy into the destination.
+        // 5. Tone mapping (or `--display-depth`) into the LDR target; overlays; final AA / copy into the destination.
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("tonemap"),
+                label: Some(if display_depth { "display depth" } else { "tonemap" }),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.ldr.view,
                     resolve_target: None,
@@ -2300,9 +2578,16 @@ impl WgpuRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(pipes.get(PipeKey::Tonemap));
-            pass.set_bind_group(0, &frame_bg, &[0]);
-            pass.set_bind_group(1, &hdr_bg, &[]);
+            if let Some(dbg) = &depth_display_bg {
+                pass.set_pipeline(pipes.get(PipeKey::DisplayDepth));
+                pass.set_bind_group(0, &frame_bg, &[0]);
+                pass.set_bind_group(1, dbg, &[]);
+                pass.set_bind_group(2, &cmap_bg, &[]);
+            } else {
+                pass.set_pipeline(pipes.get(PipeKey::Tonemap));
+                pass.set_bind_group(0, &frame_bg, &[0]);
+                pass.set_bind_group(1, &hdr_bg, &[]);
+            }
             pass.draw(0..3, 0..1);
         }
         let bar_on = scalar_bar;

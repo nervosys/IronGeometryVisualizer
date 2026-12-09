@@ -67,7 +67,7 @@ fn load_nested(
             let bytes = fs::read(&file).map_err(|e| super::map_io(&e, &file))?;
             load_nested(loader, &file, &bytes, &parents, budget)?
         } else {
-            loader.load_inner(&file)?
+            loader.load_inner(&file, None)?
         };
         if let Some(name) = dataset.attribute("name").filter(|name| !nested && !name.is_empty()) {
             let has_faces = block.meshes.iter().any(|m| !m.indices.is_empty());

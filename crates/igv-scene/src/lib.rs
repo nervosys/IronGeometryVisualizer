@@ -30,8 +30,8 @@ pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
 pub use glyphs::{GlyphOptions, GlyphSample, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use lic::{Lic, LicOptions, lic_mesh};
 pub use options::{
-    AntiAliasing, BackfaceType, FLOW_ARRAYS, InteractionStyle, PointSprites, RenderOptions, ToneMapping, UpAxis,
-    step_light_intensity,
+    AntiAliasing, BackfaceType, BlendingMode, FLOW_ARRAYS, InteractionStyle, PointSprites, RenderOptions, ToneMapping,
+    UpAxis, parse_srgb_color, srgb_to_linear, step_light_intensity,
 };
 pub use pathlines::{ParticleStop, PathOptions, Pathlines, TraceMode, pathlines};
 pub use probe::{
@@ -40,7 +40,7 @@ pub use probe::{
 pub use report::{FieldReport, PatchReport, mean_difference, patch_report};
 pub use scene::{
     Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
-    ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform,
+    ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform, mul_affine2, parse_transform2d,
 };
 pub use streamlines::{
     Seeds, StopReason, StreamDirection, StreamInfo, StreamOptions, Streamlines, field_lines, streamlines,
@@ -175,6 +175,11 @@ pub struct FormatInfo {
 /// Turns files into scenes. Implemented by `igv-load` over IronGeometryConverter.
 pub trait Loader: Send + Sync {
     fn load(&self, path: &Path) -> Result<Scene, LoadError>;
+    /// Load `path`, optionally overriding format detection with a format name or extension (`--force-reader`).
+    fn load_with_format(&self, path: &Path, format: Option<&str>) -> Result<Scene, LoadError> {
+        let _ = format;
+        self.load(path)
+    }
     fn formats(&self) -> Vec<FormatInfo>;
 }
 

@@ -153,6 +153,7 @@ struct App<'a> {
     graphics_backends: std::vec::IntoIter<wgpu::Backends>,
     graphics_error: Option<String>,
     startup_shift: bool,
+    startup_ctrl: bool,
     gfx: Option<Gfx>,
     started: Instant,
     fatal: Option<String>,
@@ -222,6 +223,7 @@ impl<'a> App<'a> {
             graphics_backends: igv_render_wgpu::backend_preference().into_iter(),
             graphics_error: None,
             startup_shift: false,
+            startup_ctrl: false,
             gfx: None,
             started: now,
             fatal: None,
@@ -580,10 +582,11 @@ impl<'a> App<'a> {
     }
 
     /// A file dropped on the window: an `.hdr` / `.exr` sets the HDRI, anything else opens. With Shift the file is
-    /// the HDRI whatever its extension (F3D "Shift + drop HDRI").
-    fn drop_file(&mut self, path: PathBuf, shift: bool) {
+    /// the HDRI whatever its extension (F3D "Shift + drop HDRI"). With Ctrl it is always opened as a scene file
+    /// (F3D "Ctrl + drop").
+    fn drop_file(&mut self, path: PathBuf, shift: bool, ctrl: bool) {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if shift || ext == "hdr" || ext == "exr" {
+        if shift || (!ctrl && (ext == "hdr" || ext == "exr")) {
             let p = path.to_string_lossy().to_string();
             let _ = self.exec("set_options", json!({"options": {"hdri_file": p}}), true);
             return;
@@ -769,7 +772,7 @@ impl<'a> App<'a> {
 
     // ---- input ----
 
-    fn gather(&mut self, ctx: &egui::Context) -> (Vec<(Action, bool)>, Vec<PathBuf>, bool) {
+    fn gather(&mut self, ctx: &egui::Context) -> (Vec<(Action, bool)>, Vec<PathBuf>, bool, bool) {
         let mut actions: Vec<(Action, bool)> = Vec::new();
         let wants_kb = ctx.wants_keyboard_input();
         let over_ui = ctx.wants_pointer_input();
@@ -841,8 +844,8 @@ impl<'a> App<'a> {
         actions.extend(
             pointer_actions(&pf, &PointerMode::from_options(&self.session.options)).into_iter().map(|a| (a, false)),
         );
-        let shift = ctx.input(|i| i.modifiers.shift);
-        (actions, drops, shift)
+        let (shift, ctrl) = ctx.input(|i| (i.modifiers.shift, i.modifiers.ctrl));
+        (actions, drops, shift, ctrl)
     }
 
     // ---- overlay text ----
@@ -921,6 +924,50 @@ impl<'a> App<'a> {
             }
         } else if let Some(p) = &self.pick_text {
             v.status_lines.push(p.clone());
+        }
+        if o.scene_hierarchy {
+            let s = &self.session.scene;
+            let items: Vec<ui::HierarchyItem> = s
+                .instances
+                .iter()
+                .enumerate()
+                .map(|(i, inst)| {
+                    let detail = match inst.geometry {
+                        igv_scene::Geometry::Mesh(mi) => s.meshes.get(mi).map_or_else(
+                            || "mesh".into(),
+                            |m| {
+                                let tris = m.indices.len() / 3;
+                                let lines = m.lines.len() / 2;
+                                if tris > 0 {
+                                    format!("{tris} tris")
+                                } else if lines > 0 {
+                                    format!("{lines} lines")
+                                } else {
+                                    format!("{} pts", m.positions.len())
+                                }
+                            },
+                        ),
+                        igv_scene::Geometry::Points(pi) => {
+                            s.points.get(pi).map_or_else(|| "points".into(), |p| format!("{} pts", p.positions.len()))
+                        }
+                        igv_scene::Geometry::Splats(si) => {
+                            s.splats.get(si).map_or_else(|| "splats".into(), |sp| format!("{} splats", sp.len()))
+                        }
+                    };
+                    let item_name = if inst.name.is_empty() { format!("instance[{i}]") } else { inst.name.clone() };
+                    ui::HierarchyItem { instance: i, name: item_name, detail, visible: inst.visible }
+                })
+                .collect();
+            let vols: Vec<String> = s
+                .volumes
+                .iter()
+                .enumerate()
+                .map(|(i, vol)| {
+                    let vname = if vol.name.is_empty() { format!("volume[{i}]") } else { vol.name.clone() };
+                    format!("volume: {vname} ({} tets)", vol.tets.len())
+                })
+                .collect();
+            v.hierarchy = Some((name, items, vols));
         }
         v
     }
@@ -1072,12 +1119,12 @@ impl<'a> App<'a> {
         let ctx = self.ctx.clone();
         let raw = g.egui_state.take_egui_input(&g.window);
         ctx.begin_pass(raw);
-        let (actions, drops, shift) = self.gather(&ctx);
+        let (actions, drops, shift, ctrl) = self.gather(&ctx);
         for (a, from_key) in actions {
             self.apply(a, from_key, el, &g.window);
         }
         for p in drops {
-            self.drop_file(p, shift);
+            self.drop_file(p, shift, ctrl);
         }
         self.pump_queue(el);
         self.sync_ui_text(&ctx);
@@ -1107,9 +1154,17 @@ impl<'a> App<'a> {
         if self.ui.console_open && self.ui.completer.is_none() {
             self.ui.completer = Some(self.build_completer());
         }
-        let submitted = ui::draw(&ctx, &mut self.ui, &view);
+        let ui_out = ui::draw(&ctx, &mut self.ui, &view);
         let out = ctx.end_pass();
-        if let Some(line) = submitted {
+        if ui_out.close_hierarchy {
+            let _ = self.exec("set_options", json!({"options": {"scene_hierarchy": false}}), true);
+            g.window.request_redraw();
+        }
+        for (instances, visible) in ui_out.visibility {
+            let _ = self.exec("set_visibility", json!({"instances": instances, "visible": visible}), true);
+            g.window.request_redraw();
+        }
+        if let Some(line) = ui_out.console_line {
             if self.run_console(&line) {
                 el.exit();
             } else {
@@ -1188,9 +1243,12 @@ impl ApplicationHandler<AppEvent> for App<'_> {
         // F3D --dpi-aware: scale the requested size by the display scale factor.
         let dpi = if o.dpi_aware { el.primary_monitor().map_or(1.0, |m| m.scale_factor()) } else { 1.0 };
         let (w, h) = ((f64::from(o.width) * dpi) as u32, (f64::from(o.height) * dpi) as u32);
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title(title_for(&self.session.files, self.title_time))
             .with_inner_size(PhysicalSize::new(w.clamp(160, 8192), h.clamp(120, 8192)));
+        if let Some([x, y]) = crate::userconf::window_position() {
+            attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -1266,8 +1324,11 @@ impl ApplicationHandler<AppEvent> for App<'_> {
         }
         let Some(g) = self.gfx.as_mut() else {
             match event {
-                WindowEvent::ModifiersChanged(modifiers) => self.startup_shift = modifiers.state().shift_key(),
-                WindowEvent::DroppedFile(path) => self.drop_file(path, self.startup_shift),
+                WindowEvent::ModifiersChanged(modifiers) => {
+                    self.startup_shift = modifiers.state().shift_key();
+                    self.startup_ctrl = modifiers.state().control_key();
+                }
+                WindowEvent::DroppedFile(path) => self.drop_file(path, self.startup_shift, self.startup_ctrl),
                 _ => {}
             }
             return;

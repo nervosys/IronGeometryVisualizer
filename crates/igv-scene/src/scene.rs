@@ -376,6 +376,80 @@ impl TextureTransforms {
     }
 }
 
+/// Compose two 2x3 row-major affine transforms: `a * b` (applies `b`, then `a`).
+pub fn mul_affine2(a: [[f32; 3]; 2], b: [[f32; 3]; 2]) -> [[f32; 3]; 2] {
+    [
+        [
+            a[0][0] * b[0][0] + a[0][1] * b[1][0],
+            a[0][0] * b[0][1] + a[0][1] * b[1][1],
+            a[0][0] * b[0][2] + a[0][1] * b[1][2] + a[0][2],
+        ],
+        [
+            a[1][0] * b[0][0] + a[1][1] * b[1][0],
+            a[1][0] * b[0][1] + a[1][1] * b[1][1],
+            a[1][0] * b[0][2] + a[1][1] * b[1][2] + a[1][2],
+        ],
+    ]
+}
+
+/// Parse an F3D `transform2d` string into a 2x3 row-major affine matrix `[[a, b, tx], [c, d, ty]]`.
+///
+/// Accepts F3D's two formats (`03-OPTIONS.md` / `options_tools.h`):
+/// - 9 comma-separated numbers for the 3x3 matrix (`m0,m1,m2,m3,m4,m5,m6,m7,m8`), taking its top two rows;
+/// - semicolon-separated `scale:sx[,sy];translation:tx,ty;angle:deg` clauses in any order (case-insensitive).
+pub fn parse_transform2d(s: &str) -> Option<[[f32; 3]; 2]> {
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return None;
+    }
+    let first = compact.as_bytes()[0];
+    if first.is_ascii_digit() || matches!(first, b'-' | b'+' | b'.') {
+        let nums: Result<Vec<f64>, _> = compact.split(',').map(str::parse::<f64>).collect();
+        let v = nums.ok()?;
+        if v.len() != 9 || !v.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        return Some([[v[0] as f32, v[1] as f32, v[2] as f32], [v[3] as f32, v[4] as f32, v[5] as f32]]);
+    }
+    let mut scale = [1.0f64, 1.0f64];
+    let mut trans = [0.0f64, 0.0f64];
+    let mut angle_deg = 0.0f64;
+    let mut seen_scale = false;
+    let mut seen_trans = false;
+    let mut seen_angle = false;
+    for part in compact.split(';').filter(|p| !p.is_empty()) {
+        let (key, rest) = part.split_once(':')?;
+        let vals: Result<Vec<f64>, _> = rest.split(',').map(str::parse::<f64>).collect();
+        let vals = vals.ok()?;
+        if vals.is_empty() || !vals.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "scale" if !seen_scale && (vals.len() == 1 || vals.len() == 2) => {
+                scale = if vals.len() == 1 { [vals[0], vals[0]] } else { [vals[0], vals[1]] };
+                seen_scale = true;
+            }
+            "translation" if !seen_trans && vals.len() == 2 => {
+                trans = [vals[0], vals[1]];
+                seen_trans = true;
+            }
+            "angle" if !seen_angle && vals.len() == 1 => {
+                angle_deg = vals[0];
+                seen_angle = true;
+            }
+            _ => return None,
+        }
+    }
+    if !(seen_scale || seen_trans || seen_angle) {
+        return None;
+    }
+    let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
+    Some([
+        [(cos_a * scale[0]) as f32, (-sin_a * scale[1]) as f32, trans[0] as f32],
+        [(sin_a * scale[0]) as f32, (cos_a * scale[1]) as f32, trans[1] as f32],
+    ])
+}
+
 impl Default for PbrMaterial {
     fn default() -> Self {
         Self {
@@ -868,5 +942,26 @@ mod tests {
         };
         assert_eq!(s.range(None), Some((1.0, 5.0)));
         assert_eq!(s.range(Some(0)), Some((0.0, 3.0)));
+    }
+
+    #[test]
+    fn parse_transform2d_and_compose() {
+        let m9 = parse_transform2d("2, 0, 0.5, 0, 3, -0.25, 0, 0, 1").unwrap();
+        assert_eq!(m9, [[2.0, 0.0, 0.5], [0.0, 3.0, -0.25]]);
+        let ms = parse_transform2d("scale:2,3;translation:0.5,-0.25;angle:0").unwrap();
+        assert_eq!(ms, m9);
+        let rot = parse_transform2d("angle:90;scale:2").unwrap();
+        assert!(rot[0][0].abs() < 1e-6 && (rot[0][1] + 2.0).abs() < 1e-6);
+        assert!((rot[1][0] - 2.0).abs() < 1e-6 && rot[1][1].abs() < 1e-6);
+        assert!(parse_transform2d("").is_none());
+        assert!(parse_transform2d("1,2,3").is_none());
+        assert!(parse_transform2d("bogus:1").is_none());
+        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        assert_eq!(mul_affine2(id, m9), m9);
+        assert_eq!(mul_affine2(m9, id), m9);
+        let t1 = [[1.0, 0.0, 1.0], [0.0, 1.0, 2.0]];
+        let s2 = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        // s2 * t1: scale(x + 1) = 2x + 2
+        assert_eq!(mul_affine2(s2, t1), [[2.0, 0.0, 2.0], [0.0, 2.0, 4.0]]);
     }
 }

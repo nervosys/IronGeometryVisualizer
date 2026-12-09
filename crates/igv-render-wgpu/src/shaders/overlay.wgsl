@@ -18,9 +18,9 @@ fn quad_corner(k: u32) -> vec2<f32> {
 }
 
 fn axis_color(axis: u32) -> vec3<f32> {
-    if (axis == 0u) { return vec3<f32>(0.9, 0.25, 0.25); }
-    if (axis == 1u) { return vec3<f32>(0.3, 0.8, 0.3); }
-    return vec3<f32>(0.3, 0.45, 0.95);
+    if (axis == 0u) { return frame.axis_colors[0].rgb; }
+    if (axis == 1u) { return frame.axis_colors[1].rgb; }
+    return frame.axis_colors[2].rgb;
 }
 
 fn axis_dir_screen(axis: u32) -> vec2<f32> {

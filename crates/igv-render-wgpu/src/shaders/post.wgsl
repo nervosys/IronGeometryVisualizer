@@ -137,3 +137,45 @@ fn fs_fxaa(in: FsOut) -> @location(0) vec4<f32> {
     if (l_b < l_min || l_b > l_max) { return finish(rgb_a); }
     return finish(rgb_b);
 }
+
+// Hexagonal bokeh blur (F3D `--blur-background`, matching vtkF3DHexagonalBokehBlurPass).
+// post.texel = (1/w, 1/h, coc, step) with step = 2 / max(coc, 8).
+fn bokeh_line(tex: texture_2d<f32>, uv_in: vec2<f32>, dir: vec2<f32>) -> vec3<f32> {
+    let inv_dims = post.texel.xy;
+    let coc = post.texel.z;
+    let step = max(post.texel.w, 0.005);
+    let uv = uv_in + 0.5 * inv_dims * dir;
+    var color = vec3<f32>(0.0);
+    var acc = 0.0;
+    var i = 0.0;
+    loop {
+        if (i >= 1.0) { break; }
+        let offset = i * coc * dir * inv_dims;
+        color = color + textureSampleLevel(tex, samp, uv + offset, 0.0).rgb;
+        acc = acc + 1.0;
+        i = i + step;
+    }
+    return color / max(acc, 1.0);
+}
+
+struct BokehDirOut {
+    @location(0) vert: vec4<f32>,
+    @location(1) diag: vec4<f32>,
+};
+
+@fragment
+fn fs_bokeh_dir(in: FsOut) -> BokehDirOut {
+    let c1 = bokeh_line(tex_a, in.uv, vec2<f32>(0.0, 1.0));
+    let c2 = bokeh_line(tex_a, in.uv, vec2<f32>(0.8660254, -0.5));
+    var o: BokehDirOut;
+    o.vert = vec4<f32>(c1, 1.0);
+    o.diag = vec4<f32>(c1 + c2, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_bokeh_rhomboid(in: FsOut) -> @location(0) vec4<f32> {
+    let c1 = bokeh_line(tex_a, in.uv, vec2<f32>(0.8660254, -0.5));
+    let c2 = bokeh_line(tex_b, in.uv, vec2<f32>(-0.8660254, -0.5));
+    return vec4<f32>((c1 + c2) / 3.0, 1.0);
+}

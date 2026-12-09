@@ -2050,3 +2050,136 @@ fn modulate_scalars_lets_the_texture_show_through_the_colour_map() {
         save_png("modulate_scalars", &modulated.image);
     });
 }
+
+#[test]
+fn axis_colors_unlit_and_textures_transform() {
+    with_renderer(|r| {
+        let mut s = Scene::new("m5m7");
+        s.materials.push(PbrMaterial { base_color: [0.8, 0.2, 0.2, 1.0], roughness: 0.7, ..Default::default() });
+        s.add_mesh(
+            MeshData {
+                name: "quad".into(),
+                positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+                normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+                uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+                indices: vec![0, 1, 2, 0, 2, 3],
+                ..Default::default()
+            },
+            Some(0),
+        );
+        let cam = camera_at([0.0; 3], 3.0);
+        let mut o = opts(128, 128);
+        o.anti_aliasing = AntiAliasing::None;
+
+        // --x-color / --y-color / --z-color change the axes triad and grid origin axes.
+        o.axes = true;
+        o.grid = true;
+        let def_img = render(r, &s, &cam, &o).image;
+        o.x_color = Some([0.0, 1.0, 1.0]);
+        o.y_color = Some([1.0, 0.0, 1.0]);
+        o.z_color = Some([1.0, 1.0, 0.0]);
+        let custom_img = render(r, &s, &cam, &o).image;
+        assert!(diff_pixels(&def_img, &custom_img) > 20, "custom axis colors change triad and grid");
+
+        // --unlit bypasses lighting.
+        o.axes = false;
+        o.grid = false;
+        let lit = render(r, &s, &cam, &o).image;
+        o.unlit = Some(true);
+        let unlit = render(r, &s, &cam, &o).image;
+        assert!(diff_pixels(&lit, &unlit) > 100, "--unlit changes lit PBR shading");
+
+        // --textures-transform shifts the UV checkerboard.
+        o.checkerboard = true;
+        let ck0 = render(r, &s, &cam, &o).image;
+        o.textures_transform = igv_scene::parse_transform2d("scale:2;translation:0.0625,0.0");
+        let ck1 = render(r, &s, &cam, &o).image;
+        assert!(diff_pixels(&ck0, &ck1) > 100, "--textures-transform shifts checkerboard UVs");
+    });
+}
+
+#[test]
+fn display_depth_blur_hdri_rotation_and_blending() {
+    with_renderer(|r| {
+        // Two overlapping quads at different depths for depth & blending checks.
+        let mut s = Scene::new("depth_blend");
+        s.materials.push(PbrMaterial {
+            base_color: [0.9, 0.1, 0.1, 0.5],
+            alpha_mode: AlphaMode::Blend,
+            double_sided: true,
+            ..Default::default()
+        });
+        s.materials.push(PbrMaterial { base_color: [0.1, 0.1, 0.9, 1.0], double_sided: true, ..Default::default() });
+        let quad = |z: f32, half: f32| MeshData {
+            name: format!("q_{z}"),
+            positions: vec![[-half, -half, z], [half, -half, z], [half, half, z], [-half, half, z]],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        s.add_mesh(quad(0.5, 0.35), Some(1));
+        s.add_mesh(quad(-0.5, 1.0), Some(1));
+        let cam = camera_at([0.0; 3], 4.0);
+        let mut o = opts(128, 128);
+        o.anti_aliasing = AntiAliasing::None;
+
+        // --display-depth: background is white (far = 255), front quad is darker than back quad.
+        o.display_depth = true;
+        let d_out = render(r, &s, &cam, &o);
+        let bg = pixel(&d_out.image, 4, 4);
+        let front = pixel(&d_out.image, 64, 64);
+        let back = pixel(&d_out.image, 24, 64);
+        assert_eq!(bg[0], 255, "background depth is far = 1.0: {bg:?}");
+        assert!(front[0] < back[0] && back[0] < 255, "front {front:?} < back {back:?} < bg");
+        assert_eq!(front[0], front[1], "grayscale without scalar_coloring");
+
+        // With --scalar-coloring, depth uses the active colormap.
+        o.scalar_coloring = Some(String::new());
+        o.colormap = "viridis".into();
+        let d_col = render(r, &s, &cam, &o);
+        assert!(diff_pixels(&d_out.image, &d_col.image) > 500, "colormapped depth differs from grayscale");
+        o.display_depth = false;
+        o.scalar_coloring = None;
+
+        // HDRI skybox blur (--blur-background + --blur-coc), rotation, and cache.
+        let dir = std::env::temp_dir().join(format!("igv-hdr-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hdr_path = dir.join("stripes.png");
+        let mut img = image::RgbImage::new(64, 32);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let v = if (x / 4 + y / 4) % 2 == 0 { 255 } else { 10 };
+            *px = image::Rgb([v, if x < 32 { 255 } else { 20 }, 40]);
+        }
+        img.save(&hdr_path).unwrap();
+        o.hdri_file = Some(hdr_path.to_string_lossy().into_owned());
+        o.hdri_skybox = true;
+        let sharp = render(r, &s, &cam, &o).image;
+        o.blur_background = true;
+        o.blur_coc = 20.0;
+        let blurred = render(r, &s, &cam, &o);
+        assert!(blurred.meta.approximations.iter().any(|a| a.contains("bokeh blur")));
+        assert!(diff_pixels(&sharp, &blurred.image) > 200, "bokeh blur changes skybox background");
+        o.blur_background = false;
+        o.hdri_rotation = 90.0;
+        let rotated = render(r, &s, &cam, &o).image;
+        assert!(diff_pixels(&sharp, &rotated) > 200, "hdri_rotation rotates skybox");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Blending modes on translucent geometry.
+        s.instances[0].material = Some(0);
+        s.touch();
+        o.hdri_skybox = false;
+        o.hdri_file = None;
+        o.blending = igv_scene::BlendingMode::Ddp;
+        let m_ddp = render(r, &s, &cam, &o);
+        o.blending = igv_scene::BlendingMode::Sort;
+        let m_sort = render(r, &s, &cam, &o);
+        o.blending = igv_scene::BlendingMode::Stochastic;
+        let m_stoch = render(r, &s, &cam, &o);
+        assert!(m_ddp.meta.approximations.iter().any(|a| a.contains("OIT")));
+        assert!(m_sort.meta.approximations.iter().any(|a| a.contains("sorted alpha blending")));
+        assert!(m_stoch.meta.approximations.iter().any(|a| a.contains("stochastic")));
+        assert!(diff_pixels(&m_ddp.image, &m_stoch.image) > 50, "stochastic differs from OIT");
+        assert!(diff_pixels(&m_sort.image, &m_stoch.image) > 50, "stochastic differs from sorted alpha");
+    });
+}

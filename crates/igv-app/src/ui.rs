@@ -92,6 +92,25 @@ impl UiStyle {
     }
 }
 
+/// One entry in the `--scene-hierarchy` overlay tree.
+#[derive(Debug, Clone)]
+pub struct HierarchyItem {
+    pub instance: usize,
+    pub name: String,
+    pub detail: String,
+    pub visible: bool,
+}
+
+/// Actions emitted by interactive overlays during [`draw`].
+#[derive(Debug, Default)]
+pub struct UiActions {
+    pub console_line: Option<String>,
+    /// `(instances, visible)` visibility changes triggered from the scene hierarchy checkboxes.
+    pub visibility: Vec<(Vec<usize>, bool)>,
+    /// Close button clicked on the scene hierarchy panel.
+    pub close_hierarchy: bool,
+}
+
 /// Text the overlays show, prepared by the app from the session.
 #[derive(Default)]
 pub struct ViewInfo {
@@ -106,6 +125,8 @@ pub struct ViewInfo {
     pub axes_labels: Vec<igv_render_wgpu::axes_grid::ScreenLabel>,
     /// Scalar bar title and value label anchors, in window pixels (see `igv_render_wgpu::scalar_bar`).
     pub scalar_bar: Option<igv_render_wgpu::scalar_bar::ScalarBarLayout>,
+    /// `--scene-hierarchy`: scene instances shown with visibility checkboxes when `Some`.
+    pub hierarchy: Option<(String, Vec<HierarchyItem>, Vec<String>)>,
 }
 
 /// Draw the scalar bar title and value labels at the anchors the renderer laid out, in the overlay font colour with
@@ -193,6 +214,7 @@ pub fn notification_text(name: &str, params: &serde_json::Value, result: &serde_
         }
         "cycle_verbose_level" => Some(format!("Verbose level changed to: {}", result["verbose"].as_str()?)),
         "cycle_point_sprites" => Some(format!("point sprites: {}", result["point_sprites"].as_str()?)),
+        "cycle_blending" => Some(format!("blending: {}", result["blending"].as_str()?)),
         "cycle_interactor_style" => Some(format!("interaction style: {}", result["interaction_style"].as_str()?)),
         "toggle_volume_rendering" => {
             Some(format!("volume: {}", if result["volume"].as_bool()? { "ON" } else { "OFF" }))
@@ -201,8 +223,9 @@ pub fn notification_text(name: &str, params: &serde_json::Value, result: &serde_
     }
 }
 
-/// Draw everything. Returns a console line when the user pressed Enter.
-pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
+/// Draw everything. Returns any console line and interactive overlay actions.
+pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> UiActions {
+    let mut actions = UiActions::default();
     let now = Instant::now();
     ui.toasts.retain(|t| t.until > now);
     if let Some(next) = ui.toasts.iter().map(|t| t.until).min() {
@@ -283,6 +306,58 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
             },
         );
         ctx.request_repaint();
+    }
+
+    if let Some((root_name, items, volumes)) = &v.hierarchy {
+        let mut open = true;
+        egui::Window::new("Scene hierarchy")
+            .open(&mut open)
+            .default_pos([8.0, 48.0])
+            .default_size([260.0, 320.0])
+            .resizable(true)
+            .collapsible(true)
+            .frame(panel_frame(&v.style))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(root_name).monospace().strong().color(v.style.font));
+                    if !items.is_empty() {
+                        if ui.small_button("All").clicked() {
+                            actions.visibility.push((items.iter().map(|i| i.instance).collect(), true));
+                        }
+                        if ui.small_button("None").clicked() {
+                            actions.visibility.push((items.iter().map(|i| i.instance).collect(), false));
+                        }
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+                    if items.is_empty() && volumes.is_empty() {
+                        ui.label(RichText::new("(empty scene)").monospace().color(v.style.font));
+                    }
+                    for item in items {
+                        let mut vis = item.visible;
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut vis, "").changed() {
+                                actions.visibility.push((vec![item.instance], vis));
+                            }
+                            ui.label(
+                                RichText::new(format!("{} ({})", item.name, item.detail))
+                                    .monospace()
+                                    .color(v.style.font),
+                            );
+                        });
+                    }
+                    if !volumes.is_empty() {
+                        ui.separator();
+                        for vol in volumes {
+                            ui.label(RichText::new(vol).monospace().color(v.style.font));
+                        }
+                    }
+                });
+            });
+        if !open {
+            actions.close_hierarchy = true;
+        }
     }
 
     if ui.cheat {
@@ -394,7 +469,8 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> Option<String> {
             }
         });
     }
-    submitted
+    actions.console_line = submitted;
+    actions
 }
 
 /// Put the text cursor after the last character (after a programmatic change of the line).

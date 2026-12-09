@@ -50,31 +50,79 @@ impl ConverterLoader {
         Self { registry: Registry::with_builtins() }
     }
 
-    fn load_inner(&self, path: &Path) -> Result<Scene, LoadError> {
+    fn resolve_forced_format(hint: &str, head: &[u8]) -> Result<Format, LoadError> {
+        let h = hint.trim().trim_start_matches('.');
+        if let Some(f) = Format::from_name(h) {
+            return Ok(f);
+        }
+        let ext = h.to_ascii_lowercase();
+        let candidates = Format::candidates_for_extension(&ext);
+        if candidates.is_empty() {
+            return Err(LoadError::UnsupportedFormat(format!("--force-reader: unknown reader '{h}'")));
+        }
+        if candidates.len() == 1 {
+            return Ok(candidates[0]);
+        }
+        let synthetic = format!("forced.{ext}");
+        if let Ok(det) = iron_formats::detect(head, Some(Path::new(&synthetic))) {
+            if candidates.contains(&det.format) {
+                return Ok(det.format);
+            }
+        }
+        Ok(candidates[0])
+    }
+
+    fn load_inner(&self, path: &Path, forced: Option<&str>) -> Result<Scene, LoadError> {
+        let forced = forced.map(str::trim).filter(|s| !s.is_empty());
         let meta = std::fs::metadata(path).map_err(|e| map_io(&e, path))?;
         if meta.is_dir() {
             return Err(LoadError::Io(format!("{} is a directory", path.display())));
         }
-        if vtm::is_manifest(path) {
+        if forced.is_some_and(|h| h.trim_start_matches('.').eq_ignore_ascii_case("vtm"))
+            || (forced.is_none() && vtm::is_manifest(path))
+        {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
         }
-        if let Some(scene) = load_binary_stl(path) {
-            return Ok(scene);
+        if forced.is_none() {
+            if let Some(scene) = load_binary_stl(path) {
+                return Ok(scene);
+            }
         }
-        let detection = iron_formats::detect_path(path).map_err(|e| map_error(e, path))?;
-        if let Some(e) = native_cad_unavailable(detection.format) {
-            return Err(e);
-        }
-        let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
-        if let Some(result) = fluidx3d::load(&bytes, path) {
-            return result.map_err(|reason| LoadError::Parse(format!("{}: {reason}", path.display())));
+        let (format, provenance_line, bytes) = if let Some(hint) = forced {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            let head = &bytes[..bytes.len().min(iron_formats::format::SNIFF_BYTES)];
+            let format = Self::resolve_forced_format(hint, head)?;
+            if let Some(e) = native_cad_unavailable(format) {
+                return Err(e);
+            }
+            let line = format!("loaded {} as {} (forced by --force-reader={hint})", path.display(), format.name());
+            (format, line, bytes)
+        } else {
+            let detection = iron_formats::detect_path(path).map_err(|e| map_error(e, path))?;
+            if let Some(e) = native_cad_unavailable(detection.format) {
+                return Err(e);
+            }
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            let line = format!(
+                "loaded {} as {} (confidence {:?}: {})",
+                path.display(),
+                detection.format.name(),
+                detection.confidence,
+                detection.reason
+            );
+            (detection.format, line, bytes)
+        };
+        if forced.is_none() || format == Format::VtkLegacy {
+            if let Some(result) = fluidx3d::load(&bytes, path) {
+                return result.map_err(|reason| LoadError::Parse(format!("{}: {reason}", path.display())));
+            }
         }
         let context = ImportContext::for_path(path);
         // glTF/GLB images stored inside the file come back beside the document, still encoded.
         let mut vtk_data = (None, None);
-        let (doc, images) = match detection.format {
-            Format::Gltf | Format::Glb => GltfImporter { binary: detection.format == Format::Glb }
+        let (doc, images) = match format {
+            Format::Gltf | Format::Glb => GltfImporter { binary: format == Format::Glb }
                 .read_with_images(&bytes, &context)
                 .map_err(|e| map_error(e, path))?,
             // USDZ package members come back as `embedded:<i>` images, as glTF's do.
@@ -84,7 +132,7 @@ impl ConverterLoader {
                 (doc, images.into_iter().map(Some).collect())
             }
             Format::VtkLegacy | Format::VtkUnstructured | Format::VtkPolyData => {
-                let importer = match detection.format {
+                let importer = match format {
                     Format::VtkLegacy => VtkImporter::legacy(),
                     Format::VtkPolyData => VtkImporter::poly_data(),
                     _ => VtkImporter::unstructured(),
@@ -93,7 +141,7 @@ impl ConverterLoader {
                     .read_with_grid(&bytes, &context, |grid| vtk::geometry(grid, context.object_name()))
                     .map_err(|e| map_error(e, path))?;
                 // `read_as` records this line for every other format; keep it for all three VTK flavours.
-                doc.record("import", format!("read {} bytes of {}", bytes.len(), detection.format.name()));
+                doc.record("import", format!("read {} bytes of {}", bytes.len(), format.name()));
                 let (volume, lines, skipped) = geometry;
                 if skipped > 0 {
                     doc.record(
@@ -116,33 +164,24 @@ impl ConverterLoader {
         if let Some(lines) = lines {
             lines.add_to(&mut scene);
         }
-        if detection.format == Format::Dxf {
+        if format == Format::Dxf {
             apply_dxf_default_material(&mut scene);
         }
         // These readers keep texture V as authored (bottom-up, as OBJ does; USD `st` too); textures are sampled top-down, as glTF's are.
         if matches!(
-            detection.format,
+            format,
             Format::Obj | Format::Collada | Format::ThreeDs | Format::Fbx | Format::Usda | Format::UsdBinary
         ) {
             flip_uv_v(&mut scene);
         }
         // F3D draws USD double-sided whatever the stage's `doubleSided` says; a culled one-sided prim would vanish.
-        if matches!(detection.format, Format::Usda | Format::UsdBinary) {
+        if matches!(format, Format::Usda | Format::UsdBinary) {
             for m in &mut scene.materials {
                 m.double_sided = true;
             }
         }
-        scene.provenance.insert(
-            0,
-            format!(
-                "loaded {} as {} (confidence {:?}: {})",
-                path.display(),
-                detection.format.name(),
-                detection.confidence,
-                detection.reason
-            ),
-        );
-        scene.metadata.insert("format".into(), detection.format.name().into());
+        scene.provenance.insert(0, provenance_line);
+        scene.metadata.insert("format".into(), format.name().into());
         scene.touch();
         Ok(scene)
     }
@@ -150,8 +189,12 @@ impl ConverterLoader {
 
 impl Loader for ConverterLoader {
     fn load(&self, path: &Path) -> Result<Scene, LoadError> {
+        self.load_with_format(path, None)
+    }
+
+    fn load_with_format(&self, path: &Path, format: Option<&str>) -> Result<Scene, LoadError> {
         // The converter should return errors, but a viewer must survive a bug on hostile input.
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.load_inner(path))) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.load_inner(path, format))) {
             Ok(r) => r,
             Err(p) => {
                 let msg = p
@@ -710,5 +753,21 @@ mod f3d_parity_tests {
         assert_eq!(scene.materials.len(), 1);
         assert_eq!(scene.instances[0].material, Some(0));
         assert!(scene.materials[0].base_color[0] < 0.5);
+    }
+
+    #[test]
+    fn force_reader_loads_file_ignoring_extension() {
+        let dir = std::env::temp_dir().join(format!("igv-force-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mesh.dat");
+        std::fs::write(&path, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let loader = ConverterLoader::new();
+        assert!(loader.load(&path).is_err(), "unknown extension fails without force-reader");
+        let scene = loader.load_with_format(&path, Some("obj")).unwrap();
+        assert_eq!(scene.meshes.len(), 1);
+        assert_eq!(scene.meshes[0].indices.len(), 3);
+        assert!(scene.provenance[0].contains("--force-reader=obj"));
+        assert!(matches!(loader.load_with_format(&path, Some("nope")), Err(LoadError::UnsupportedFormat(_))));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -509,10 +509,14 @@ const NAMES: &[(&str, &str)] = &[
     ("loading-progress", "ui.loader_progress"),
     ("animation-progress", "ui.animation_progress"),
     ("axis", "ui.axis"),
+    ("x-color", "ui.x_color"),
+    ("y-color", "ui.y_color"),
+    ("z-color", "ui.z_color"),
     ("fps", "ui.fps"),
     ("filename", "ui.filename"),
     ("metadata", "ui.metadata"),
     ("hdri-filename", "ui.hdri_filename"),
+    ("scene-hierarchy", "ui.scene_hierarchy"),
     ("notifications", "ui.notifications.enable"),
     ("font-file", "ui.font_file"),
     ("font-scale", "ui.font_scale"),
@@ -552,10 +556,16 @@ const NAMES: &[(&str, &str)] = &[
     ("texture-matcap", "model.matcap.texture"),
     ("base-ior", "model.material.base_ior"),
     ("checkerboard", "model.checkerboard"),
+    ("unlit", "model.unlit"),
+    ("textures-transform", "model.textures_transform"),
     ("backface-type", "render.backface_type"),
     ("hdri-file", "render.hdri.file"),
     ("hdri-ambient", "render.hdri.ambient"),
     ("hdri-skybox", "render.background.skybox"),
+    ("hdri-rotation", "hdri_rotation"),
+    ("blur-background", "render.background.blur.enable"),
+    ("blur-coc", "render.background.blur.coc"),
+    ("display-depth", "render.effect.display_depth"),
     ("scalar-coloring", "model.scivis.enable"),
     ("coloring-component", "model.scivis.component"),
     ("coloring-by-cells", "model.scivis.cells"),
@@ -612,6 +622,8 @@ pub struct Applied {
     pub post: Vec<SetCall>,
     /// `(bind, commands)` for the interactive window.
     pub bindings: Vec<(String, Vec<String>)>,
+    /// Loaded configuration sources in order (reported by `print_config_info`).
+    pub sources: Vec<String>,
 }
 
 fn put(slot: &mut Option<String>, v: String, force: bool) {
@@ -635,6 +647,7 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
         };
         match name.as_str() {
             "resolution" => put(&mut cli.resolution, s, force),
+            "position" => put(&mut cli.position, s, force),
             "up" => put(&mut cli.up, s, force),
             "background-color" => put(&mut cli.background_color, s, force),
             "camera-position" => put(&mut cli.camera_position, s, force),
@@ -718,6 +731,14 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
                 };
                 push(&mut a, "anti_aliasing", v);
             }
+            "blending" => {
+                let v = match truthy(&s) {
+                    Some(true) => "ddp".to_string(),
+                    Some(false) => "none".to_string(),
+                    None => s.to_ascii_lowercase(),
+                };
+                push(&mut a, "blending", v);
+            }
             "tone-mapping" => {
                 let v = match truthy(&s) {
                     Some(true) => "khronos".to_string(),
@@ -779,9 +800,17 @@ pub fn match_path(p: &Path) -> String {
 pub fn load_and_apply(cli: &mut Cli) -> Result<Applied, String> {
     let source = choose_source(cli.config.as_deref(), cli.no_config);
     let blocks = load_blocks(&source, &igv_dirs(), &f3d_dirs())?;
+    let mut sources = Vec::new();
+    for b in &blocks {
+        if !sources.contains(&b.source) {
+            sources.push(b.source.clone());
+        }
+    }
     let paths: Vec<String> = cli.files.iter().map(|f| match_path(f)).collect();
     let resolved = resolve(&blocks, &paths);
-    Ok(apply_to_cli(cli, &resolved))
+    let mut applied = apply_to_cli(cli, &resolved);
+    applied.sources = sources;
+    Ok(applied)
 }
 
 #[cfg(test)]

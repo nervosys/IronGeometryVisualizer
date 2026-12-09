@@ -7,6 +7,9 @@ struct Grid {
     dims: vec4<f32>,    // half_size, minor spacing, fade_radius, subdivisions per major square
     phase: vec4<f32>,
     color: vec4<f32>,
+    axis_u_color: vec4<f32>,
+    axis_v_color: vec4<f32>,
+    origin_uv: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> grid: Grid;
@@ -45,6 +48,20 @@ fn fs_grid(in: GOut) -> @location(0) vec4<f32> {
     let major = grid_line(g10);
     let r = length(in.local);
     let fade = 1.0 - smoothstep(0.3 * grid.dims.z, grid.dims.z, r);
-    let alpha = max(minor * 0.30, major * 0.65) * fade * grid.color.a;
-    return vec4<f32>(grid.color.rgb * alpha, alpha);
+    var rgb = grid.color.rgb;
+    var alpha = max(minor * 0.30, major * 0.65) * fade * grid.color.a;
+    // Highlight world origin axes with --x-color / --y-color / --z-color when explicitly configured.
+    if (grid.axis_u_color.w > 0.0 || grid.axis_v_color.w > 0.0) {
+        let w_uv = in.local + grid.origin_uv.xy;
+        let fw = max(fwidth(w_uv), vec2<f32>(1e-6));
+        let on_u = clamp(1.0 - abs(w_uv.y) / (fw.y * 1.25), 0.0, 1.0) * grid.axis_u_color.w;
+        let on_v = clamp(1.0 - abs(w_uv.x) / (fw.x * 1.25), 0.0, 1.0) * grid.axis_v_color.w;
+        let axis_w = max(on_u, on_v);
+        if (axis_w > 0.0) {
+            let ax_col = select(grid.axis_u_color.rgb, grid.axis_v_color.rgb, on_v > on_u);
+            rgb = mix(rgb, ax_col, axis_w);
+            alpha = max(alpha, axis_w * 0.85 * fade);
+        }
+    }
+    return vec4<f32>(rgb * alpha, alpha);
 }

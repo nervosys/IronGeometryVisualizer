@@ -335,10 +335,14 @@ fn gpu_material(m: &PbrMaterial, opts: &RenderOptions, ntex: usize) -> GpuMateri
             m.normal_scale,
         ],
         tex: [t_base, t_mr, tex(m.normal_texture), tex(m.emissive_texture)],
-        misc: [mode, u32::from(m.unlit), 0, 0],
+        misc: [mode, u32::from(opts.unlit.unwrap_or(m.unlit)), 0, 0],
         uv_xf: {
             let mut out = [[0.0; 4]; 10];
             for (i, mat) in m.uv_transforms.matrices().iter().enumerate() {
+                let mat = match opts.textures_transform {
+                    Some(g) => igv_scene::mul_affine2(*mat, g),
+                    None => *mat,
+                };
                 out[2 * i] = [mat[0][0], mat[0][1], mat[0][2], 0.0];
                 out[2 * i + 1] = [mat[1][0], mat[1][1], mat[1][2], 0.0];
             }
@@ -359,12 +363,17 @@ fn lum3(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// Orthonormal rows (R, U, F) mapping a world direction into the environment frame where +Y is up.
-fn env_rotation(up: [f64; 3]) -> [[f32; 3]; 3] {
+/// Orthonormal rows (R, U, F) mapping a world direction into the environment frame where +Y is up,
+/// optionally rotated horizontally by `rot_deg` degrees about `up`.
+fn env_rotation(up: [f64; 3], rot_deg: f32) -> [[f32; 3]; 3] {
     let u = DVec3::from(up).try_normalize().unwrap_or(DVec3::Y);
     let h = if u.x.abs() < 0.9 { DVec3::X } else { DVec3::Z };
-    let r = (h - u * h.dot(u)).normalize();
-    let f = r.cross(u);
+    let r0 = (h - u * h.dot(u)).normalize();
+    let f0 = r0.cross(u);
+    let (s, c) =
+        if rot_deg.is_finite() && rot_deg != 0.0 { f64::from(rot_deg).to_radians().sin_cos() } else { (0.0, 1.0) };
+    let r = r0 * c + f0 * s;
+    let f = -r0 * s + f0 * c;
     [to_f32(r), to_f32(u), to_f32(f)]
 }
 
@@ -520,7 +529,7 @@ impl RtxRenderer {
             used_single_sided |= !sm.double_sided;
             used_transmission |= sm.transmission > 0.0 && sm.metallic < 1.0;
             used_blend |= gmats[gm].misc[0] == 2;
-            used_unlit |= sm.unlit;
+            used_unlit |= opts.unlit.unwrap_or(sm.unlit);
             used_textures |=
                 [sm.base_color_texture, sm.metallic_roughness_texture, sm.normal_texture, sm.emissive_texture]
                     .iter()
@@ -701,7 +710,7 @@ impl RtxRenderer {
         if scene.lights.len() > MAX_PUNCTUAL {
             approx.push(format!("only the first {MAX_PUNCTUAL} scene lights are used"));
         }
-        let rot = env_rotation(opts.up.vector());
+        let rot = env_rotation(opts.up.vector(), opts.hdri_rotation);
 
         // ---- lights ----
         // `--light-intensity` scales the punctual lights, the default key light and the environment light.

@@ -30,6 +30,9 @@ struct Frame {
     ov0: vec4<f32>,            // emissive factor rgb, normal scale
     ov1: vec4<f32>,            // base ior, unused
     flow: vec4<f32>,           // flow dash phase, lit fraction, unused, unused
+    axis_colors: array<vec4<f32>, 3>, // X, Y, Z axes triad colours (sRGB-encoded RGB)
+    tex_xf0: vec4<f32>,        // global --textures-transform row 0: a, b, tx, 0
+    tex_xf1: vec4<f32>,        // global --textures-transform row 1: c, d, ty, 0
 };
 
 struct Draw {
@@ -61,6 +64,8 @@ const FLAG_MATCAP: u32 = 32768u;
 const FLAG_OV_EMIS_FACTOR: u32 = 65536u;
 const FLAG_OV_NORMAL_SCALE: u32 = 131072u;
 const FLAG_OV_IOR: u32 = 262144u;
+const FLAG_FORCE_UNLIT: u32 = 524288u;
+const FLAG_FORCE_LIT: u32 = 1048576u;
 
 fn has_flag(f: u32) -> bool { return (frame.misc2.y & f) != 0u; }
 

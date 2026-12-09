@@ -3,11 +3,112 @@
 use crate::gpu_types::{IblParams, f32_to_f16};
 use crate::mipmap::{MipGen, mip_count};
 use igv_scene::RenderError;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 pub const CUBE_SIZE: u32 = 256;
 pub const BRDF_SIZE: u32 = 128;
+
+const CACHE_MAGIC: &[u8; 8] = b"IGVHDRI1";
+
+/// Directory for on-disk prefiltered HDRI caches (mirrors F3D's cache locations: `%LOCALAPPDATA%\igv`,
+/// `$XDG_CACHE_HOME/igv`, `~/Library/Caches/igv`). Disabled when `IGV_NO_HDRI_CACHE` is set.
+pub fn hdri_cache_dir() -> Option<PathBuf> {
+    if std::env::var_os("IGV_NO_HDRI_CACHE").is_some() {
+        return None;
+    }
+    let env_dir = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        env_dir("LOCALAPPDATA").map(|d| d.join("igv").join("hdri_cache"))
+    } else if cfg!(target_os = "macos") {
+        env_dir("HOME").map(|d| d.join("Library").join("Caches").join("igv").join("hdri_cache"))
+    } else {
+        env_dir("XDG_CACHE_HOME")
+            .or_else(|| env_dir("HOME").map(|h| h.join(".cache")))
+            .map(|d| d.join("igv").join("hdri_cache"))
+    }
+}
+
+/// Stable cache key for an HDRI file based on its path, size, modification time and build parameters.
+pub fn hdri_cache_key(path: &str, max_dim: u32) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok()?;
+    let canon = std::path::absolute(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path));
+    let mut buf = Vec::new();
+    buf.extend_from_slice(canon.to_string_lossy().as_bytes());
+    buf.extend_from_slice(&meta.len().to_le_bytes());
+    if let Ok(modified) = meta.modified() {
+        if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
+            buf.extend_from_slice(&d.as_secs().to_le_bytes());
+            buf.extend_from_slice(&d.subsec_nanos().to_le_bytes());
+        }
+    }
+    buf.extend_from_slice(&CUBE_SIZE.to_le_bytes());
+    buf.extend_from_slice(&max_dim.to_le_bytes());
+    Some(igv_scene::fnv1a(&buf))
+}
+
+struct CachedIbl {
+    sh: [[f32; 4]; 9],
+    /// Tight `Rgba16Float` cubemap mip bytes (6 faces per mip).
+    mips: Vec<Vec<u8>>,
+}
+
+fn expected_mip_bytes(cube_size: u32, cube_mips: u32) -> Vec<usize> {
+    (0..cube_mips)
+        .map(|m| {
+            let s = (cube_size >> m).max(1) as usize;
+            s * s * 8 * 6
+        })
+        .collect()
+}
+
+fn load_cached_ibl(dir: &Path, key: u64, cube_size: u32, cube_mips: u32) -> Option<CachedIbl> {
+    let path = dir.join(format!("{key:016x}.igvhdri"));
+    let data = std::fs::read(&path).ok()?;
+    let sizes = expected_mip_bytes(cube_size, cube_mips);
+    let total_mips: usize = sizes.iter().sum();
+    let header_len = 8 + 4 + 4 + 9 * 16;
+    if data.len() != header_len + total_mips || &data[0..8] != CACHE_MAGIC {
+        return None;
+    }
+    let cs = u32::from_le_bytes(data[8..12].try_into().ok()?);
+    let cm = u32::from_le_bytes(data[12..16].try_into().ok()?);
+    if cs != cube_size || cm != cube_mips {
+        return None;
+    }
+    let sh: [[f32; 4]; 9] = bytemuck::pod_read_unaligned(&data[16..header_len]);
+    let mut off = header_len;
+    let mut mips = Vec::with_capacity(sizes.len());
+    for len in sizes {
+        mips.push(data[off..off + len].to_vec());
+        off += len;
+    }
+    Some(CachedIbl { sh, mips })
+}
+
+fn save_cached_ibl(dir: &Path, key: u64, cube_size: u32, sh: &[[f32; 4]; 9], mips: &[Vec<u8>]) {
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let total_mips: usize = mips.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(16 + 9 * 16 + total_mips);
+    out.extend_from_slice(CACHE_MAGIC);
+    out.extend_from_slice(&cube_size.to_le_bytes());
+    out.extend_from_slice(&(mips.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytemuck::bytes_of(sh));
+    for m in mips {
+        out.extend_from_slice(m);
+    }
+    let tmp = dir.join(format!("{key:016x}.{}.tmp", std::process::id()));
+    let dst = dir.join(format!("{key:016x}.igvhdri"));
+    if std::fs::write(&tmp, &out).is_ok() && std::fs::rename(&tmp, &dst).is_err() {
+        let _ = std::fs::remove_file(&dst);
+        if std::fs::rename(&tmp, &dst).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
 
 /// A decoded equirectangular environment (linear RGB, f32, top row first).
 pub struct EnvImage {
@@ -313,6 +414,19 @@ impl IblGpu {
         mipgen: &mut MipGen,
         img: &EnvImage,
     ) -> Arc<Env> {
+        self.build_env_cached(device, queue, mipgen, img, None)
+    }
+
+    /// Like [`IblGpu::build_env`], reusing (or populating) the on-disk prefiltered cubemap + SH9 cache when
+    /// `cache_key` is provided and the cache directory is available.
+    pub fn build_env_cached(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mipgen: &mut MipGen,
+        img: &EnvImage,
+        cache_key: Option<u64>,
+    ) -> Arc<Env> {
         // Equirect as Rgba16Float with a full mip chain.
         let mips = mip_count(img.width, img.height);
         let equi = device.create_texture(&wgpu::TextureDescriptor {
@@ -354,6 +468,58 @@ impl IblGpu {
         let equi_view = equi.create_view(&wgpu::TextureViewDescriptor::default());
 
         let cube_mips = mip_count(CUBE_SIZE, CUBE_SIZE) - 1; // down to 2x2
+        let cache_dir = cache_key.and_then(|_| hdri_cache_dir());
+        if let (Some(dir), Some(key)) = (&cache_dir, cache_key) {
+            if let Some(cached) = load_cached_ibl(dir, key, CUBE_SIZE, cube_mips) {
+                log::debug!("HDRI cache hit ({key:016x})");
+                queue.submit([enc.finish()]);
+                let cube = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("env cube (cached)"),
+                    size: wgpu::Extent3d { width: CUBE_SIZE, height: CUBE_SIZE, depth_or_array_layers: 6 },
+                    mip_level_count: cube_mips,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                for (m, bytes) in cached.mips.iter().enumerate() {
+                    let size = (CUBE_SIZE >> m).max(1);
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &cube,
+                            mip_level: m as u32,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        bytes,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(size * 8),
+                            rows_per_image: Some(size),
+                        },
+                        wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+                    );
+                }
+                let cube_view = cube.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::Cube),
+                    ..Default::default()
+                });
+                return Arc::new(Env {
+                    equi_view,
+                    cube_view,
+                    sh: cached.sh,
+                    max_lod: (cube_mips - 1) as f32,
+                    _textures: vec![equi, cube],
+                });
+            }
+        }
+
+        let want_save = cache_dir.is_some() && cache_key.is_some();
+        let mut cube_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        if want_save {
+            cube_usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         let cube = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("env cube"),
             size: wgpu::Extent3d { width: CUBE_SIZE, height: CUBE_SIZE, depth_or_array_layers: 6 },
@@ -361,7 +527,7 @@ impl IblGpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: cube_usage,
             view_formats: &[],
         });
         for m in 0..cube_mips {
@@ -391,18 +557,73 @@ impl IblGpu {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 6);
         }
-        queue.submit([enc.finish()]);
+        let sh = compute_sh(img);
+        if let (Some(dir), Some(key)) = (&cache_dir, cache_key) {
+            let mut layout: Vec<(u64, u32, u32, u32)> = Vec::with_capacity(cube_mips as usize);
+            let mut total = 0u64;
+            for m in 0..cube_mips {
+                let size = (CUBE_SIZE >> m).max(1);
+                let unpadded = size * 8;
+                let padded = unpadded.div_ceil(256) * 256;
+                layout.push((total, size, unpadded, padded));
+                total += u64::from(padded) * u64::from(size) * 6;
+            }
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("env cache readback"),
+                size: total,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            for (m, &(offset, size, _, padded)) in layout.iter().enumerate() {
+                enc.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &cube,
+                        mip_level: m as u32,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset,
+                            bytes_per_row: Some(padded),
+                            rows_per_image: Some(size),
+                        },
+                    },
+                    wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+                );
+            }
+            queue.submit([enc.finish()]);
+            let slice = staging.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            device.poll(wgpu::Maintain::Wait);
+            if rx.recv().ok().and_then(Result::ok).is_some() {
+                let mapped = slice.get_mapped_range();
+                let mut mips_data = Vec::with_capacity(layout.len());
+                for &(offset, size, unpadded, padded) in &layout {
+                    let mut tight = Vec::with_capacity((unpadded * size * 6) as usize);
+                    for row in 0..(size * 6) {
+                        let start = offset as usize + (row * padded) as usize;
+                        tight.extend_from_slice(&mapped[start..start + unpadded as usize]);
+                    }
+                    mips_data.push(tight);
+                }
+                drop(mapped);
+                staging.unmap();
+                save_cached_ibl(dir, key, CUBE_SIZE, &sh, &mips_data);
+                log::debug!("HDRI cache stored ({key:016x})");
+            }
+        } else {
+            queue.submit([enc.finish()]);
+        }
         let cube_view = cube.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::Cube),
             ..Default::default()
         });
-        Arc::new(Env {
-            equi_view,
-            cube_view,
-            sh: compute_sh(img),
-            max_lod: (cube_mips - 1) as f32,
-            _textures: vec![equi, cube],
-        })
+        Arc::new(Env { equi_view, cube_view, sh, max_lod: (cube_mips - 1) as f32, _textures: vec![equi, cube] })
     }
 }
 
@@ -428,5 +649,32 @@ mod tests {
         let top = e.rgb[1];
         let bottom = e.rgb[(e.width * (e.height - 1) * 3 + 1) as usize];
         assert!(top > bottom);
+    }
+
+    #[test]
+    fn hdri_cache_roundtrip_and_corruption_recovery() {
+        let dir = std::env::temp_dir().join(format!("igv_hdri_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cube_size = 4u32;
+        let cube_mips = mip_count(cube_size, cube_size);
+        let sizes = expected_mip_bytes(cube_size, cube_mips);
+        let sh = [[0.25, 0.5, 0.75, 1.0]; 9];
+        let mips: Vec<Vec<u8>> =
+            sizes.iter().enumerate().map(|(i, &len)| vec![(i as u8).wrapping_mul(17).wrapping_add(3); len]).collect();
+        let key = 0x1234_5678_9abc_def0u64;
+        assert!(load_cached_ibl(&dir, key, cube_size, cube_mips).is_none());
+        save_cached_ibl(&dir, key, cube_size, &sh, &mips);
+        let loaded = load_cached_ibl(&dir, key, cube_size, cube_mips).expect("cache hit");
+        assert_eq!(loaded.sh, sh);
+        assert_eq!(loaded.mips, mips);
+        // Mismatched cube size misses.
+        assert!(load_cached_ibl(&dir, key, cube_size * 2, cube_mips + 1).is_none());
+        // Corrupt file is rejected and overwritten on subsequent save (including on Windows).
+        let dst = dir.join(format!("{key:016x}.igvhdri"));
+        std::fs::write(&dst, b"corrupt").unwrap();
+        assert!(load_cached_ibl(&dir, key, cube_size, cube_mips).is_none());
+        save_cached_ibl(&dir, key, cube_size, &sh, &mips);
+        assert!(load_cached_ibl(&dir, key, cube_size, cube_mips).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

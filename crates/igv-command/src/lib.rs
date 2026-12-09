@@ -129,6 +129,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({}), &[]),
         },
         CommandSpec {
+            name: "add_files",
+            summary: "Add files or directories according to the current file-grouping options (--multi-file-mode, --multi-file-regex, --recursive-dir-add) and load the last added group (F3D add_files).",
+            params: obj(json!({"paths": {"type": "array", "items": {"type": "string"}, "minItems": 1}}), &["paths"]),
+        },
+        CommandSpec {
+            name: "add_files_or_set_hdri",
+            summary: "Route each path to the HDRI (.hdr / .exr) or to file groups (F3D add_files_or_set_hdri).",
+            params: obj(json!({"paths": {"type": "array", "items": {"type": "string"}, "minItems": 1}}), &["paths"]),
+        },
+        CommandSpec {
             name: "add_current_directories",
             summary: "Add every file in the directories of the loaded files to the file groups, then reload the current group and reset the camera.",
             params: obj(json!({}), &[]),
@@ -183,12 +193,22 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "print_config_info",
-            summary: "Which configuration is in effect (igv has no config file: built-in defaults plus changes).",
+            summary: "Which configuration files are loaded and which options differ from built-in defaults.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "print_mesh_info",
+            summary: "Print detailed mesh, point-cloud, splat and volume geometry information (F3D print_mesh_info).",
             params: obj(json!({}), &[]),
         },
         CommandSpec {
             name: "cycle_anti_aliasing",
             summary: "Cycle anti-aliasing none, fxaa, ssaa.",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "cycle_blending",
+            summary: "Cycle translucency blending mode none, ddp, sort, sort_cpu, stochastic (F3D P key). Returns the new mode.",
             params: obj(json!({}), &[]),
         },
         CommandSpec {
@@ -278,6 +298,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "roll",
             summary: "Roll the camera about its view axis (degrees; F3D roll_camera). Disabled in the 2d interaction style.",
+            params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
+        },
+        CommandSpec {
+            name: "rotate_hdri",
+            summary: "Rotate the HDRI environment horizontally about the scene up axis by `angle` degrees (F3D Shift + right drag).",
             params: obj(json!({"angle": {"type": "number"}}), &["angle"]),
         },
         CommandSpec {
@@ -480,6 +505,8 @@ pub struct Session {
     union_range: Option<pipeline::UnionRange>,
     /// Time playback over the file groups.
     pub playback: Playback,
+    /// Config files loaded by the CLI (reported by `print_config_info`).
+    config_sources: Vec<String>,
     /// See [`Session::load_epoch`].
     load_epoch: u64,
 }
@@ -504,8 +531,14 @@ impl Session {
             filters: Vec::new(),
             union_range: None,
             playback: Playback::default(),
+            config_sources: Vec::new(),
             load_epoch: 0,
         }
+    }
+
+    /// Record the configuration sources loaded at start-up so `print_config_info` reports them.
+    pub fn set_config_sources(&mut self, sources: Vec<String>) {
+        self.config_sources = sources;
     }
 
     /// Command aliases defined so far (`alias` command).
@@ -615,6 +648,7 @@ impl Session {
                     | "print"
                     | "print_config_info"
                     | "print_coloring_info"
+                    | "print_mesh_info"
                     | "stats"
                     | "get_options"
                     | "get_camera"
@@ -686,6 +720,52 @@ impl Session {
                 self.groups.remove_current();
                 let target = self.groups.current();
                 self.load_file_group(target, false)
+            }
+            "add_files" => {
+                let paths = string_list_param(p, "paths")?;
+                let mut last = None;
+                for raw in &paths {
+                    last = self.add_path(Path::new(raw))?.or(last);
+                }
+                match last {
+                    Some(index) => self.load_file_group(Some(index), false),
+                    None => Ok(json!({"loaded": false, "groups": self.groups.len()})),
+                }
+            }
+            "add_files_or_set_hdri" => {
+                let paths = string_list_param(p, "paths")?;
+                let mut hdri_set: Option<String> = None;
+                let mut scene_paths = Vec::new();
+                for raw in paths {
+                    let ext = Path::new(&raw)
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if ext == "hdr" || ext == "exr" {
+                        hdri_set = Some(raw);
+                    } else {
+                        scene_paths.push(raw);
+                    }
+                }
+                if let Some(h) = &hdri_set {
+                    self.options.hdri_file = Some(h.clone());
+                }
+                let mut out = if !scene_paths.is_empty() {
+                    let mut last = None;
+                    for raw in &scene_paths {
+                        last = self.add_path(Path::new(raw))?.or(last);
+                    }
+                    match last {
+                        Some(index) => self.load_file_group(Some(index), false)?,
+                        None => json!({"loaded": false, "groups": self.groups.len()}),
+                    }
+                } else {
+                    json!({"loaded": false})
+                };
+                if let Some(h) = hdri_set {
+                    out["hdri_file"] = json!(h);
+                }
+                Ok(out)
             }
             "add_current_directories" => {
                 if self.files.is_empty() {
@@ -778,11 +858,31 @@ impl Session {
                     .map(|m| m.iter().filter(|(k, v)| defaults.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect())
                     .unwrap_or_default();
                 let list = if changed.is_empty() { "none".to_string() } else { changed.join(", ") };
-                let text = format!(
-                    "config file: none (igv has no configuration file; built-in defaults are in effect); options changed from defaults: {list}"
-                );
-                Ok(json!({"config_file": null, "source": "built-in defaults", "changed": changed, "text": text}))
+                let (config_file, source, text) = if self.config_sources.is_empty() {
+                    (
+                        Value::Null,
+                        "built-in defaults".to_string(),
+                        format!(
+                            "config file: none (built-in defaults are in effect); options changed from defaults: {list}"
+                        ),
+                    )
+                } else {
+                    let joined = self.config_sources.join(", ");
+                    (
+                        json!(self.config_sources[0]),
+                        joined.clone(),
+                        format!("config file: {joined}; options changed from defaults: {list}"),
+                    )
+                };
+                Ok(json!({
+                    "config_file": config_file,
+                    "config_files": self.config_sources,
+                    "source": source,
+                    "changed": changed,
+                    "text": text,
+                }))
             }
+            "print_mesh_info" => Ok(self.mesh_info()),
             "cycle_anti_aliasing" => {
                 use igv_scene::AntiAliasing as Aa;
                 self.options.anti_aliasing = match self.options.anti_aliasing {
@@ -805,6 +905,10 @@ impl Session {
             "cycle_point_sprites" => {
                 self.options.point_sprites = self.options.point_sprites.next();
                 Ok(json!({"point_sprites": self.options.point_sprites.name()}))
+            }
+            "cycle_blending" => {
+                self.options.blending = self.options.blending.next();
+                Ok(json!({"blending": self.options.blending.name()}))
             }
             "cycle_coloring" => {
                 let t = str_param(p, "target")?;
@@ -915,6 +1019,16 @@ impl Session {
                 let next = step_light_intensity(f64::from(self.options.light_intensity), name.starts_with("increase"));
                 self.options.light_intensity = next as f32;
                 Ok(json!({"light_intensity": self.options.light_intensity}))
+            }
+            "rotate_hdri" => {
+                let a = p
+                    .get("angle")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| CommandError::params("angle is required"))?;
+                let next = (f64::from(self.options.hdri_rotation) + a).rem_euclid(360.0);
+                self.options.hdri_rotation = next as f32;
+                Ok(json!({"hdri_rotation": self.options.hdri_rotation}))
             }
             "camera_view" => {
                 let name = str_param(p, "view")?;
@@ -1124,6 +1238,120 @@ impl Session {
         })
     }
 
+    fn mesh_info(&self) -> Value {
+        let mut lines = Vec::new();
+        let mut meshes = Vec::new();
+        let mut total_vertices = 0usize;
+        let mut total_triangles = 0usize;
+        let mut total_lines = 0usize;
+        for (i, m) in self.scene.meshes.iter().enumerate() {
+            let verts = m.positions.len();
+            let tris = m.indices.len() / 3;
+            let segs = m.lines.len() / 2;
+            total_vertices += verts;
+            total_triangles += tris;
+            total_lines += segs;
+            let arrays: Vec<Value> = m
+                .scalars
+                .iter()
+                .map(|a| {
+                    json!({
+                        "name": a.name,
+                        "location": match a.location {
+                            igv_scene::ScalarLocation::Point => "point",
+                            igv_scene::ScalarLocation::Cell => "cell",
+                        },
+                        "components": a.components,
+                    })
+                })
+                .collect();
+            let name = if m.name.is_empty() { format!("mesh[{i}]") } else { m.name.clone() };
+            lines.push(format!(
+                "mesh {i}: {name} ({verts} points, {tris} triangles, {segs} lines, {} arrays)",
+                arrays.len()
+            ));
+            meshes.push(json!({
+                "index": i,
+                "name": name,
+                "vertices": verts,
+                "triangles": tris,
+                "lines": segs,
+                "has_normals": m.normals.is_some(),
+                "has_uvs": m.uvs.is_some(),
+                "arrays": arrays,
+            }));
+        }
+        let points: Vec<Value> = self
+            .scene
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name = if p.name.is_empty() { format!("points[{i}]") } else { p.name.clone() };
+                lines.push(format!("points {i}: {name} ({} points)", p.positions.len()));
+                json!({"index": i, "name": name, "points": p.positions.len()})
+            })
+            .collect();
+        let splats: Vec<Value> = self
+            .scene
+            .splats
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let name = if s.name.is_empty() { format!("splats[{i}]") } else { s.name.clone() };
+                lines.push(format!("splats {i}: {name} ({} splats)", s.len()));
+                json!({"index": i, "name": name, "splats": s.len()})
+            })
+            .collect();
+        let volumes: Vec<Value> = self
+            .scene
+            .volumes
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let name = if v.name.is_empty() { format!("volume[{i}]") } else { v.name.clone() };
+                lines.push(format!(
+                    "volume {i}: {name} ({} points, {} tets, {} arrays)",
+                    v.positions.len(),
+                    v.tets.len(),
+                    v.scalars.len()
+                ));
+                json!({
+                    "index": i,
+                    "name": name,
+                    "points": v.positions.len(),
+                    "tets": v.tets.len(),
+                    "arrays": v.scalars.len(),
+                })
+            })
+            .collect();
+        let header = format!(
+            "Number of meshes: {}, points: {}, triangles: {}, lines: {}, point sets: {}, splat sets: {}, volumes: {}",
+            meshes.len(),
+            total_vertices,
+            total_triangles,
+            total_lines,
+            points.len(),
+            splats.len(),
+            volumes.len()
+        );
+        let text = if lines.is_empty() { header } else { format!("{header}\n{}", lines.join("\n")) };
+        json!({
+            "meshes": meshes,
+            "points": points,
+            "splats": splats,
+            "volumes": volumes,
+            "totals": {
+                "meshes": self.scene.meshes.len(),
+                "vertices": total_vertices,
+                "triangles": total_triangles,
+                "lines": total_lines,
+                "instances": self.scene.instances.len(),
+            },
+            "text": text,
+        })
+    }
+
     fn options_json(&self) -> Value {
         serde_json::to_value(&self.options).unwrap_or(Value::Null)
     }
@@ -1144,6 +1372,12 @@ impl Session {
         }
         if next.emissive_factor.is_some_and(|c| c.iter().any(|v| !v.is_finite() || *v < 0.0)) {
             return Err(CommandError::params("emissive_factor must be three numbers >= 0"));
+        }
+        if !next.blur_coc.is_finite() {
+            return Err(CommandError::params("blur_coc must be a finite number"));
+        }
+        if !next.hdri_rotation.is_finite() {
+            return Err(CommandError::params("hdri_rotation must be a finite number"));
         }
         self.options = next;
         self.range_patched(patch);
@@ -1268,7 +1502,10 @@ impl Session {
                 stats
             });
         }
-        let loaded = self.loader.load(path).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+        let loaded = self
+            .loader
+            .load_with_format(path, self.options.force_reader.as_deref())
+            .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
         if append {
             self.scene.merge(loaded);
         } else {
@@ -1297,7 +1534,10 @@ impl Session {
         let files = self.files.clone();
         let mut fresh = Scene::new("empty");
         for (i, f) in files.iter().enumerate() {
-            let loaded = self.loader.load(f).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+            let loaded = self
+                .loader
+                .load_with_format(f, self.options.force_reader.as_deref())
+                .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
             if i == 0 {
                 fresh = loaded;
             } else {
@@ -1350,7 +1590,10 @@ impl Session {
     pub(crate) fn load_paths(&self, paths: &[PathBuf]) -> Result<Option<Scene>, CommandError> {
         let mut scene: Option<Scene> = None;
         for f in paths {
-            let s = self.loader.load(f).map_err(|e| CommandError::new(e.code(), format!("{}: {e}", f.display())))?;
+            let s = self
+                .loader
+                .load_with_format(f, self.options.force_reader.as_deref())
+                .map_err(|e| CommandError::new(e.code(), format!("{}: {e}", f.display())))?;
             match scene.as_mut() {
                 Some(acc) => acc.merge(s),
                 None => scene = Some(s),
@@ -1622,6 +1865,20 @@ fn str_param<'a>(p: &'a Value, k: &str) -> Result<&'a str, CommandError> {
     p.get(k)
         .and_then(Value::as_str)
         .ok_or_else(|| CommandError::params(format!("{k} is required and must be a string")))
+}
+
+fn string_list_param(p: &Value, k: &str) -> Result<Vec<String>, CommandError> {
+    let arr = p
+        .get(k)
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| CommandError::params(format!("{k} is required and must be a non-empty array of strings")))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        let s = v.as_str().ok_or_else(|| CommandError::params(format!("{k} entries must be strings")))?;
+        out.push(s.to_string());
+    }
+    Ok(out)
 }
 
 fn group_error(path: &Path, error: std::io::Error) -> CommandError {
@@ -2619,5 +2876,43 @@ take_minimal_screenshot \"\"
                 assert_ne!(e.code, "unknown_command", "{} not dispatched", spec.name);
             }
         }
+    }
+
+    #[test]
+    fn m5_m7_commands_and_options() {
+        let mut s = session();
+        s.set_config_sources(vec!["/etc/igv/config.json".into(), "/home/u/.config/igv/config.json".into()]);
+        let cfg = s.execute("print_config_info", json!({})).unwrap();
+        assert_eq!(cfg["config_file"], "/etc/igv/config.json");
+        assert_eq!(cfg["config_files"].as_array().unwrap().len(), 2);
+
+        s.execute("open", json!({"path": "a.stl"})).unwrap();
+        let mi = s.execute("print_mesh_info", json!({})).unwrap();
+        assert_eq!(mi["totals"]["meshes"], 1);
+        assert!(mi["text"].as_str().unwrap().contains("Number of meshes: 1"));
+
+        // Axis colors via F3D names and color literals, hierarchy, axes_grid.enable, unlit, textures_transform, depth, blur, blending.
+        s.run_script(
+            "set ui.x_color f3d_red\nset ui.y_color \"#00ff00\"\nset ui.z_color 0,0,1\n\
+             set ui.scene_hierarchy true\nset render.axes_grid.enable true\n\
+             set model.unlit true\nset model.textures_transform scale:2;translation:0.5,0.25\n\
+             set render.effect.display_depth true\nset render.background.blur.enable true\n\
+             set render.background.blur.coc 12.5\nset render.effect.blending.mode stochastic\n\
+             rotate_hdri 45\ncycle_blending\nprint_mesh_info\n",
+        )
+        .unwrap();
+        assert!(s.options.x_color.is_some() && s.options.y_color.is_some() && s.options.z_color.is_some());
+        assert!(s.options.scene_hierarchy && s.options.axes_grid);
+        assert_eq!(s.options.unlit, Some(true));
+        assert_eq!(s.options.textures_transform, Some([[2.0, 0.0, 0.5], [0.0, 2.0, 0.25]]));
+        assert!(s.options.display_depth && s.options.blur_background);
+        assert_eq!(s.options.blur_coc, 12.5);
+        assert_eq!(s.options.hdri_rotation, 45.0);
+        // stochastic -> cycle_blending -> none
+        assert_eq!(s.options.blending, igv_scene::BlendingMode::None);
+
+        let r = s.execute("add_files_or_set_hdri", json!({"paths": ["sky.hdr", "b.stl"]})).unwrap();
+        assert_eq!(r["hdri_file"], "sky.hdr");
+        assert_eq!(s.options.hdri_file.as_deref(), Some("sky.hdr"));
     }
 }

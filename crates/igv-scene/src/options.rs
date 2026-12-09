@@ -12,6 +12,57 @@ pub enum AntiAliasing {
     Ssaa,
 }
 
+/// Translucency blending mode (F3D `-p`, `--blending`, key P and `cycle_blending`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendingMode {
+    /// Standard unsorted alpha blending (F3D `--blending=none`).
+    None,
+    /// Order-independent translucency (weighted blended OIT; F3D `-p` / `--blending=ddp`, igv's default).
+    #[default]
+    Ddp,
+    /// Back-to-front sorted translucency (GPU radix sort for splats, view-depth sort for translucent meshes).
+    Sort,
+    /// Back-to-front sorted translucency using the CPU sort path for splats and translucent meshes.
+    SortCpu,
+    /// Stochastic screen-door transparency (alpha-hashed depth-tested discard).
+    Stochastic,
+}
+
+impl BlendingMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "" | "ddp" => Self::Ddp,
+            "sort" => Self::Sort,
+            "sort_cpu" | "sort-cpu" => Self::SortCpu,
+            "stochastic" => Self::Stochastic,
+            _ => return None,
+        })
+    }
+
+    /// Cycle none -> ddp -> sort -> sort_cpu -> stochastic -> none (F3D P key).
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::Ddp,
+            Self::Ddp => Self::Sort,
+            Self::Sort => Self::SortCpu,
+            Self::SortCpu => Self::Stochastic,
+            Self::Stochastic => Self::None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Ddp => "ddp",
+            Self::Sort => "sort",
+            Self::SortCpu => "sort_cpu",
+            Self::Stochastic => "stochastic",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToneMapping {
@@ -205,6 +256,12 @@ pub struct RenderOptions {
     pub grid: bool,
     /// F3D `--axis`.
     pub axes: bool,
+    /// F3D `--x-color` (`ui.x_color`), linear RGB. `None` uses the default axis red.
+    pub x_color: Option<[f32; 3]>,
+    /// F3D `--y-color` (`ui.y_color`), linear RGB. `None` uses the default axis green.
+    pub y_color: Option<[f32; 3]>,
+    /// F3D `--z-color` (`ui.z_color`), linear RGB. `None` uses the default axis blue.
+    pub z_color: Option<[f32; 3]>,
     /// F3D `--grid-unit` (`render.grid.unit`): size of one major grid square in world units. `None` picks one from
     /// the scene size.
     pub grid_unit: Option<f32>,
@@ -230,6 +287,10 @@ pub struct RenderOptions {
     pub metadata: bool,
     /// F3D `--hdri-filename` (`ui.hdri_filename`): HDRI file name overlay (window only).
     pub hdri_filename: bool,
+    /// F3D `--scene-hierarchy` (`ui.scene_hierarchy`): interactive scene tree overlay with visibility checkboxes (window only).
+    pub scene_hierarchy: bool,
+    /// F3D `--force-reader` (`scene.force_reader`): force a specific format/reader by name or extension, ignoring the file extension.
+    pub force_reader: Option<String>,
     /// F3D `--notifications` (`ui.notifications.enable`): show notifications (toasts) at the bottom left. Errors always
     /// show (window only).
     pub notifications: bool,
@@ -296,12 +357,22 @@ pub struct RenderOptions {
     pub exposure: f32,
     /// F3D `--anti-aliasing`.
     pub anti_aliasing: AntiAliasing,
+    /// F3D `-p`, `--blending` (`render.effect.blending.mode`): translucency blending mode.
+    pub blending: BlendingMode,
     /// F3D `--hdri-file`: equirectangular HDR environment for image-based lighting.
     pub hdri_file: Option<String>,
     /// F3D `--hdri-skybox`: draw the HDRI as background.
     pub hdri_skybox: bool,
     /// F3D `--hdri-ambient`: light with the HDRI (true when an HDRI is given).
     pub hdri_ambient: bool,
+    /// Horizontal rotation of the HDRI environment about the scene up axis, in degrees (F3D Shift + right drag).
+    pub hdri_rotation: f32,
+    /// F3D `-u`, `--blur-background` (`render.background.blur.enable`): hexagonal bokeh blur of the HDRI skybox.
+    pub blur_background: bool,
+    /// F3D `--blur-coc` (`render.background.blur.coc`, default 20): circle-of-confusion radius in pixels for `--blur-background`.
+    pub blur_coc: f32,
+    /// F3D `--display-depth` (`render.effect.display_depth`): render the opaque depth buffer as grayscale (or with the active colormap if `--scalar-coloring` is enabled).
+    pub display_depth: bool,
     /// Ignore material colours and use a single colour (F3D `--color`), linear RGB.
     pub override_color: Option<[f32; 3]>,
     /// Override material metallic / roughness (F3D `--metallic`, `--roughness`).
@@ -334,6 +405,10 @@ pub struct RenderOptions {
     /// F3D `--checkerboard` (`model.checkerboard`): replace the base colour with a checkerboard in UV space (8 x 8
     /// squares per unit square), to inspect UVs.
     pub checkerboard: bool,
+    /// F3D `--unlit` (`model.unlit`): override model lighting (`Some(true)` draws all surfaces unlit, `Some(false)` forces lit, `None` keeps each material's flag).
+    pub unlit: Option<bool>,
+    /// F3D `--textures-transform` (`model.textures_transform`): global 2x3 row-major affine UV transform applied before each material's per-slot transform.
+    pub textures_transform: Option<[[f32; 3]; 2]>,
     /// F3D `--backface-type` (`render.backface_type`): `visible` draws back faces of every material, `hidden` culls
     /// them. `None` leaves each material's own double-sided setting.
     pub backface_type: Option<BackfaceType>,
@@ -417,6 +492,9 @@ impl Default for RenderOptions {
             background: [0.0331, 0.0331, 0.0331, 1.0],
             grid: false,
             axes: false,
+            x_color: None,
+            y_color: None,
+            z_color: None,
             grid_unit: None,
             grid_subdivisions: 10,
             grid_color: None,
@@ -427,6 +505,8 @@ impl Default for RenderOptions {
             filename: false,
             metadata: false,
             hdri_filename: false,
+            scene_hierarchy: false,
+            force_reader: None,
             notifications: false,
             font_file: None,
             font_scale: 1.0,
@@ -458,9 +538,14 @@ impl Default for RenderOptions {
             tone_mapping: ToneMapping::Khronos,
             exposure: 0.0,
             anti_aliasing: AntiAliasing::Fxaa,
+            blending: BlendingMode::Ddp,
             hdri_file: None,
             hdri_skybox: false,
             hdri_ambient: true,
+            hdri_rotation: 0.0,
+            blur_background: false,
+            blur_coc: 20.0,
+            display_depth: false,
             override_color: None,
             override_metallic: None,
             override_roughness: None,
@@ -474,6 +559,8 @@ impl Default for RenderOptions {
             normal_scale: None,
             base_ior: None,
             checkerboard: false,
+            unlit: None,
+            textures_transform: None,
             backface_type: None,
             scalar_coloring: None,
             scalar_component: None,
@@ -503,6 +590,57 @@ impl Default for RenderOptions {
             deterministic: false,
             seed: 0,
         }
+    }
+}
+
+/// Convert an sRGB component in `[0, 1]` to linear light.
+pub fn srgb_to_linear(c: f64) -> f64 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Parse an F3D sRGB colour string: `r,g,b` floats in `[0, 1]`, `#RRGGBB`, or a named F3D/CSS basic colour.
+pub fn parse_srgb_color(s: &str) -> Option<[f64; 3]> {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix('#') {
+        if hex.len() == 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            return Some([f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0]);
+        }
+        return None;
+    }
+    let named = match t.to_ascii_lowercase().as_str() {
+        "f3d_red" => Some([249.0 / 255.0, 67.0 / 255.0, 6.0 / 255.0]),
+        "f3d_green" => Some([122.0 / 255.0, 1.0, 122.0 / 255.0]),
+        "f3d_blue" => Some([120.0 / 255.0, 139.0 / 255.0, 1.0]),
+        "f3d_yellow" => Some([1.0, 224.0 / 255.0, 74.0 / 255.0]),
+        "f3d_white" => Some([244.0 / 255.0, 244.0 / 255.0, 244.0 / 255.0]),
+        "f3d_black" => Some([20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0]),
+        "black" => Some([0.0, 0.0, 0.0]),
+        "white" => Some([1.0, 1.0, 1.0]),
+        "red" => Some([1.0, 0.0, 0.0]),
+        "green" => Some([0.0, 0.50196078, 0.0]),
+        "lime" => Some([0.0, 1.0, 0.0]),
+        "blue" => Some([0.0, 0.0, 1.0]),
+        "yellow" => Some([1.0, 1.0, 0.0]),
+        "cyan" | "aqua" => Some([0.0, 1.0, 1.0]),
+        "magenta" | "fuchsia" => Some([1.0, 0.0, 1.0]),
+        "gray" | "grey" => Some([0.50196078, 0.50196078, 0.50196078]),
+        "orange" => Some([1.0, 165.0 / 255.0, 0.0]),
+        "purple" => Some([0.50196078, 0.0, 0.50196078]),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    let parts: Result<Vec<f64>, _> = t.split([',', ' ']).filter(|p| !p.is_empty()).map(str::parse::<f64>).collect();
+    let v = parts.ok()?;
+    if v.len() == 3 && v.iter().all(|x| x.is_finite()) {
+        Some([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)])
+    } else {
+        None
     }
 }
 
@@ -647,5 +785,28 @@ mod tests {
         assert_eq!(o.width, 64);
         assert!(o.apply_json(&serde_json::json!({"nope": 1})).is_err());
         assert!(o.apply_json(&serde_json::json!({"width": "x"})).is_err());
+    }
+
+    #[test]
+    fn color_and_blending_parsing() {
+        assert_eq!(parse_srgb_color("f3d_red").unwrap()[0].round(), 1.0);
+        assert_eq!(parse_srgb_color("#00ff00"), Some([0.0, 1.0, 0.0]));
+        assert_eq!(parse_srgb_color("0.2, 0.4, 0.6"), Some([0.2, 0.4, 0.6]));
+        assert_eq!(parse_srgb_color("blue"), Some([0.0, 0.0, 1.0]));
+        assert!(parse_srgb_color("notacolor").is_none());
+        assert!(parse_srgb_color("1,2").is_none());
+
+        assert_eq!(BlendingMode::default(), BlendingMode::Ddp);
+        assert_eq!(BlendingMode::parse(""), Some(BlendingMode::Ddp));
+        assert_eq!(BlendingMode::parse("SORT_CPU"), Some(BlendingMode::SortCpu));
+        assert_eq!(BlendingMode::parse("stochastic"), Some(BlendingMode::Stochastic));
+        assert_eq!(BlendingMode::parse("invalid"), None);
+        let cycle: Vec<_> = (0..5)
+            .scan(BlendingMode::None, |b, _| {
+                *b = b.next();
+                Some(b.name())
+            })
+            .collect();
+        assert_eq!(cycle, ["ddp", "sort", "sort_cpu", "stochastic", "none"]);
     }
 }

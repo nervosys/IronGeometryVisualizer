@@ -33,6 +33,9 @@ struct Cli {
     /// Image size WIDTH,HEIGHT or WIDTHxHEIGHT (F3D --resolution; default 1280,720).
     #[arg(long)]
     resolution: Option<String>,
+    /// Initial window position X,Y in physical pixels (F3D --position).
+    #[arg(long, allow_hyphen_values = true)]
+    position: Option<String>,
     /// Configuration file or directory, or a name searched in the config directories; `f3d` reads F3D's own
     /// (F3D --config).
     #[arg(long)]
@@ -40,7 +43,7 @@ struct Cli {
     /// Ignore all configuration files, the built-in per-format defaults included (F3D --no-config).
     #[arg(long = "no-config")]
     no_config: bool,
-    /// Format of a model read from stdin (`-`): a format name or extension (F3D --force-reader).
+    /// Force a specific format/reader by name or extension, ignoring the file extension (F3D --force-reader).
     #[arg(long = "force-reader")]
     force_reader: Option<String>,
     /// Filename template for interactive screenshots (F3D --screenshot-filename; default `{app}/{model}_{n}.png`
@@ -129,6 +132,15 @@ struct Cli {
     /// Show axes (F3D --axis).
     #[arg(long = "axis", short = 'x')]
     axis: bool,
+    /// X axis colour R,G,B or colour name (F3D --x-color).
+    #[arg(long = "x-color")]
+    x_color: Option<String>,
+    /// Y axis colour R,G,B or colour name (F3D --y-color).
+    #[arg(long = "y-color")]
+    y_color: Option<String>,
+    /// Z axis colour R,G,B or colour name (F3D --z-color).
+    #[arg(long = "z-color")]
+    z_color: Option<String>,
     /// Size of one major grid square in world units; default picked from the scene size (F3D --grid-unit).
     #[arg(long = "grid-unit")]
     grid_unit: Option<f32>,
@@ -189,6 +201,9 @@ struct Cli {
     /// Show the HDRI file name (F3D --hdri-filename; Shift + N).
     #[arg(long = "hdri-filename")]
     hdri_filename: bool,
+    /// Show the interactive scene hierarchy tree (F3D --scene-hierarchy; Shift + H).
+    #[arg(long = "scene-hierarchy")]
+    scene_hierarchy: bool,
     /// Show notifications at the bottom left (F3D --notifications; Ctrl + K). Errors always show.
     #[arg(long)]
     notifications: bool,
@@ -254,6 +269,12 @@ struct Cli {
     /// Replace the base colour with a UV checkerboard (F3D --checkerboard).
     #[arg(long)]
     checkerboard: bool,
+    /// Override model lighting: bare flag or `true` draws unlit, `false` forces lit (F3D --unlit).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    unlit: Option<String>,
+    /// Global 2D texture transform: 9 numbers or `scale:sx[,sy];translation:tx,ty;angle:deg` (F3D --textures-transform).
+    #[arg(long = "textures-transform")]
+    textures_transform: Option<String>,
     /// Back faces: visible or hidden, for every material (F3D --backface-type).
     #[arg(long = "backface-type")]
     backface_type: Option<String>,
@@ -265,6 +286,18 @@ struct Cli {
     /// Draw the HDRI as background (F3D --hdri-skybox).
     #[arg(long = "hdri-skybox")]
     hdri_skybox: bool,
+    /// Horizontal rotation of the HDRI environment in degrees (Shift + right drag in window).
+    #[arg(long = "hdri-rotation", allow_negative_numbers = true)]
+    hdri_rotation: Option<f32>,
+    /// Blur the HDRI skybox background with hexagonal bokeh (F3D -u/--blur-background; key U).
+    #[arg(long = "blur-background", short = 'u')]
+    blur_background: bool,
+    /// Circle-of-confusion radius in pixels for --blur-background (F3D --blur-coc, default 20).
+    #[arg(long = "blur-coc")]
+    blur_coc: Option<f32>,
+    /// Display the opaque depth buffer as grayscale, or colormapped with -s (F3D --display-depth).
+    #[arg(long = "display-depth")]
+    display_depth: bool,
     /// Ambient occlusion (F3D --ambient-occlusion).
     #[arg(long = "ambient-occlusion", short = 'q')]
     ambient_occlusion: bool,
@@ -277,6 +310,9 @@ struct Cli {
     /// Anti-aliasing (F3D -a/--anti-aliasing). Bare flag = fxaa; or none, fxaa, ssaa.
     #[arg(long = "anti-aliasing", short = 'a', num_args = 0..=1, default_missing_value = "fxaa")]
     anti_aliasing: Option<String>,
+    /// Translucency blending mode: none, ddp, sort, sort_cpu or stochastic (F3D -p/--blending; bare flag = ddp).
+    #[arg(long = "blending", short = 'p', num_args = 0..=1, default_missing_value = "ddp", require_equals = true)]
+    blending: Option<String>,
 
     // ---- scientific ----
     /// Colour by a data array (F3D -s/--scalar-coloring); the first array unless --coloring-array is given.
@@ -440,10 +476,15 @@ fn parse_list(s: &str, n: usize, what: &str) -> Result<Vec<f64>, CommandError> {
     }
 }
 
+/// Parse an sRGB colour (`r,g,b`, `#RRGGBB` or a colour name).
+fn parse_srgb(s: &str, what: &str) -> Result<[f64; 3], CommandError> {
+    igv_scene::parse_srgb_color(s)
+        .ok_or_else(|| CommandError::new("invalid_params", format!("{what} expects r,g,b or a colour name, got '{s}'")))
+}
+
 /// F3D colour arguments are sRGB; RenderOptions colours are linear.
 fn srgb_to_linear(c: f64) -> f64 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    igv_scene::srgb_to_linear(c)
 }
 
 /// Translate F3D-style flags into one `set_options` patch.
@@ -458,14 +499,19 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         o.insert("up".into(), serde_json::to_value(parsed).expect("serialisable"));
     }
     if let Some(c) = &cli.background_color {
-        let v = parse_list(c, 3, "--background-color")?;
+        let v = parse_srgb(c, "--background-color")?;
         o.insert("background".into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2]), 1.0]));
+    }
+    if let Some(r) = &cli.force_reader {
+        o.insert("force_reader".into(), json!(r));
     }
     for (flag, key) in [
         (cli.grid, "grid"),
         (cli.axis, "axes"),
         (cli.edges, "edges"),
         (cli.hdri_skybox, "hdri_skybox"),
+        (cli.blur_background, "blur_background"),
+        (cli.display_depth, "display_depth"),
         (cli.ambient_occlusion, "ambient_occlusion"),
         (cli.shadows, "shadows"),
         (cli.point_sprites_absolute_size, "point_sprites_absolute_size"),
@@ -480,6 +526,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.filename, "filename"),
         (cli.metadata, "metadata"),
         (cli.hdri_filename, "hdri_filename"),
+        (cli.scene_hierarchy, "scene_hierarchy"),
         (cli.notifications, "notifications"),
         (cli.loading_progress, "loader_progress"),
         (cli.dpi_aware, "dpi_aware"),
@@ -507,15 +554,25 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         o.insert("grid_subdivisions".into(), json!(v.max(2)));
     }
     if let Some(c) = &cli.grid_color {
-        let v = parse_list(c, 3, "--grid-color")?;
+        let v = parse_srgb(c, "--grid-color")?;
         o.insert("grid_color".into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2])]));
+    }
+    for (flag, key, what) in [
+        (&cli.x_color, "x_color", "--x-color"),
+        (&cli.y_color, "y_color", "--y-color"),
+        (&cli.z_color, "z_color", "--z-color"),
+    ] {
+        if let Some(c) = flag {
+            let v = parse_srgb(c, what)?;
+            o.insert(key.into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2])]));
+        }
     }
     // Overlay colours are display (sRGB) values as written.
     for (flag, key, what) in
         [(&cli.font_color, "font_color", "--font-color"), (&cli.backdrop_color, "backdrop_color", "--backdrop-color")]
     {
         if let Some(c) = flag {
-            let v = parse_list(c, 3, what)?;
+            let v = parse_srgb(c, what)?;
             o.insert(key.into(), json!([v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]));
         }
     }
@@ -583,7 +640,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         o.insert("line_width".into(), json!(v));
     }
     if let Some(c) = &cli.color {
-        let v = parse_list(c, 3, "--color")?;
+        let v = parse_srgb(c, "--color")?;
         o.insert("override_color".into(), json!([srgb_to_linear(v[0]), srgb_to_linear(v[1]), srgb_to_linear(v[2])]));
     }
     if let Some(v) = cli.metallic {
@@ -628,6 +685,35 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     if cli.checkerboard {
         o.insert("checkerboard".into(), json!(true));
     }
+    if let Some(u) = &cli.unlit {
+        let b = match u.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => true,
+            "false" | "0" | "no" | "off" => false,
+            _ => return Err(CommandError::new("invalid_params", format!("--unlit: '{u}' is not a boolean"))),
+        };
+        o.insert("unlit".into(), json!(b));
+    }
+    if let Some(xf) = &cli.textures_transform {
+        let m = igv_scene::parse_transform2d(xf).ok_or_else(|| {
+            CommandError::new(
+                "invalid_params",
+                format!("--textures-transform expects 9 numbers or scale/translation/angle, got '{xf}'"),
+            )
+        })?;
+        o.insert("textures_transform".into(), json!(m));
+    }
+    if let Some(r) = cli.hdri_rotation {
+        if !r.is_finite() {
+            return Err(CommandError::new("invalid_params", "--hdri-rotation must be a finite number"));
+        }
+        o.insert("hdri_rotation".into(), json!(r));
+    }
+    if let Some(c) = cli.blur_coc {
+        if !c.is_finite() {
+            return Err(CommandError::new("invalid_params", "--blur-coc must be a finite number"));
+        }
+        o.insert("blur_coc".into(), json!(c));
+    }
     if let Some(t) = &cli.backface_type {
         let parsed = igv_scene::BackfaceType::parse(t).ok_or_else(|| {
             CommandError::new("invalid_params", format!("--backface-type: '{t}' is not visible or hidden"))
@@ -642,6 +728,15 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     }
     if let Some(v) = &cli.anti_aliasing {
         o.insert("anti_aliasing".into(), json!(v.to_ascii_lowercase()));
+    }
+    if let Some(v) = &cli.blending {
+        let parsed = igv_scene::BlendingMode::parse(v).ok_or_else(|| {
+            CommandError::new(
+                "invalid_params",
+                format!("--blending: unknown mode '{v}' (none, ddp, sort, sort_cpu, stochastic)"),
+            )
+        })?;
+        o.insert("blending".into(), json!(parsed.name()));
     }
     if let Some(a) = &cli.coloring_array {
         o.insert("scalar_coloring".into(), json!(a));
@@ -939,6 +1034,7 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         return Ok(());
     }
     let mut session = build_session(cli);
+    session.set_config_sources(cfg.sources.clone());
 
     if cli.describe || cli.list_formats {
         let d = session.execute("describe", json!({}))?;
@@ -1055,11 +1151,19 @@ fn run_window(cli: &Cli, cfg: &config::Applied, session: Session) -> Result<(), 
     } else {
         None
     };
+    let window_position = match &cli.position {
+        Some(pos) => {
+            let v = parse_list(pos, 2, "--position")?;
+            Some([v[0].round() as i32, v[1].round() as i32])
+        }
+        None => None,
+    };
     igv_app::configure(igv_app::AppConfig {
         max_size_mib: cli.max_size,
         screenshot_template: cli.screenshot_filename.clone(),
         bindings: cfg.bindings.clone(),
         animation_time: cli.animation_time,
+        window_position,
     });
     igv_app::run_with_files(session, cli.files.clone(), deferred, |session, open| {
         if let Some(result) = open {
@@ -1460,5 +1564,40 @@ mod tests {
         assert!(p.get("volume").is_none());
         assert!(options_patch(&cli(&["--volume-opacity-map=0,a"])).is_err());
         assert!(options_patch(&cli(&["--volume-resolution=4"])).is_err());
+    }
+
+    #[test]
+    fn m5_m7_flags_parse() {
+        let c = cli(&[
+            "--x-color=f3d_red",
+            "--y-color=#00ff00",
+            "--z-color=0,0,1",
+            "--scene-hierarchy",
+            "--position=100,200",
+            "--unlit",
+            "--textures-transform=scale:2;translation:0.5,0",
+            "--display-depth",
+            "-u",
+            "--blur-coc=15",
+            "--hdri-rotation=90",
+            "-p=stochastic",
+        ]);
+        assert_eq!(c.position.as_deref(), Some("100,200"));
+        let p = options_patch(&c).unwrap();
+        assert!(p["x_color"].is_array() && p["y_color"].is_array() && p["z_color"].is_array());
+        assert_eq!(p["scene_hierarchy"], true);
+        assert_eq!(p["unlit"], true);
+        assert_eq!(p["textures_transform"], json!([[2.0, 0.0, 0.5], [0.0, 2.0, 0.0]]));
+        assert_eq!(p["display_depth"], true);
+        assert_eq!(p["blur_background"], true);
+        assert_eq!(p["blur_coc"], 15.0);
+        assert_eq!(p["hdri_rotation"], 90.0);
+        assert_eq!(p["blending"], "stochastic");
+        // Bare -p means ddp; --unlit=false forces lit.
+        let p2 = options_patch(&cli(&["-p", "--unlit=false"])).unwrap();
+        assert_eq!(p2["blending"], "ddp");
+        assert_eq!(p2["unlit"], false);
+        assert!(options_patch(&cli(&["--blending=nope"])).is_err());
+        assert!(options_patch(&cli(&["--textures-transform=bad"])).is_err());
     }
 }

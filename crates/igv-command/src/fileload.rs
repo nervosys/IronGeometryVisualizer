@@ -9,6 +9,7 @@ pub struct FileLoad {
     files: Vec<PathBuf>,
     filters: Vec<Filter>,
     playback: Playback,
+    force_reader: Option<String>,
 }
 
 pub struct PreparedFileLoad {
@@ -37,6 +38,7 @@ impl Session {
             files: self.files.clone(),
             filters: self.filters.clone(),
             playback: self.playback,
+            force_reader: self.options.force_reader.clone(),
         }
     }
 
@@ -97,6 +99,7 @@ impl FileLoad {
         scratch.group_opts = self.group_opts;
         scratch.filters = self.filters;
         scratch.playback = self.playback;
+        scratch.options.force_reader = self.force_reader;
         scratch
     }
 
@@ -150,7 +153,10 @@ impl Session {
                 .filter(|path| !series::is_manifest(path));
         let output = if let Some(path) = append {
             let started = Instant::now();
-            self.scene = self.loader.load(path).map_err(|e| CommandError::new(e.code(), e.to_string()))?;
+            self.scene = self
+                .loader
+                .load_with_format(path, self.options.force_reader.as_deref())
+                .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
             self.files.push(path.to_path_buf());
             self.register_open(path, true);
             self.history.push(json!({"name": name, "params": params}));

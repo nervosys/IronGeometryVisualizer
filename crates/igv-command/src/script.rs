@@ -83,10 +83,12 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "print",
     "print_config_info",
     "print_coloring_info",
+    "print_mesh_info",
     "cycle_coloring",
     "reset_camera",
     "reload_current_file_group",
     "cycle_anti_aliasing",
+    "cycle_blending",
     "cycle_point_sprites",
     "cycle_verbose_level",
     "toggle_volume_rendering",
@@ -109,8 +111,10 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "roll_camera",
     "elevation_camera",
     "azimuth_camera",
+    "rotate_hdri",
     "set_camera",
     "add_files",
+    "add_files_or_set_hdri",
     "take_screenshot",
     "screenshot",
     "render",
@@ -157,6 +161,7 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
         }
         "print_config_info"
         | "print_coloring_info"
+        | "print_mesh_info"
         | "reset_camera"
         | "reload_current_file_group"
         | "cycle_anti_aliasing"
@@ -223,7 +228,7 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             };
             one(name, json!({"frame": frame, "relative": relative}))
         }
-        "cycle_point_sprites" | "cycle_verbose_level" | "toggle_volume_rendering" => {
+        "cycle_point_sprites" | "cycle_verbose_level" | "toggle_volume_rendering" | "cycle_blending" => {
             argc(name, args, 0, 0).map_err(bad)?;
             one(name, json!({}))
         }
@@ -246,6 +251,10 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             argc(name, args, 1, 1).map_err(bad)?;
             one("azimuth", json!({"angle": angle(name, &args[0]).map_err(bad)?}))
         }
+        "rotate_hdri" => {
+            argc(name, args, 1, 1).map_err(bad)?;
+            one("rotate_hdri", json!({"angle": angle(name, &args[0]).map_err(bad)?}))
+        }
         "set_camera" => {
             argc(name, args, 1, 1).map_err(bad)?;
             one("camera_view", json!({"view": args[0]}))
@@ -254,7 +263,13 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             if args.is_empty() {
                 return Err(bad("add_files takes at least one file".into()));
             }
-            Ok(Step::Run(args.iter().map(|f| ("open".to_string(), json!({"path": f, "append": true}))).collect()))
+            one("add_files", json!({"paths": args}))
+        }
+        "add_files_or_set_hdri" => {
+            if args.is_empty() {
+                return Err(bad("add_files_or_set_hdri takes at least one file".into()));
+            }
+            one("add_files_or_set_hdri", json!({"paths": args}))
         }
         "take_screenshot" | "screenshot" | "render" => {
             argc(name, args, 0, 1).map_err(bad)?;

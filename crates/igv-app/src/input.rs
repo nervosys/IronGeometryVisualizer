@@ -120,6 +120,7 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::Enter => cmd("reset_camera", json!({})),
         Key::E => set(json!({"edges": !o.edges})),
         Key::G => set(json!({"grid": !o.grid})),
+        Key::X if mods.shift => set(json!({"axes_grid": !o.axes_grid})),
         Key::X => set(json!({"axes": !o.axes})),
         Key::S => cmd("cycle_coloring", json!({"target": "array"})),
         Key::B => set(json!({"scalar_bar": !o.scalar_bar})),
@@ -130,15 +131,18 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::T => set(json!({"tone_mapping": toggle_tone(o.tone_mapping)})),
         Key::R => set(json!({"raytracing": !o.raytracing})),
         Key::D => set(json!({"raytracing_denoise": !o.raytracing_denoise})),
-        // F3D P cycles the translucency blending mode; igv has no blending option, so P is unbound (see the parity
-        // note). Shift + P and Ctrl + P step the opacity as in F3D.
+        Key::U => set(json!({"blur_background": !o.blur_background})),
+        // F3D: P cycles the translucency blending mode; Shift + P and Ctrl + P step the opacity.
         Key::P if mods.shift => cmd("decrease_opacity", json!({})),
+        Key::P => cmd("cycle_blending", json!({})),
         Key::F => set(json!({"hdri_ambient": !o.hdri_ambient})),
+        Key::J => set(json!({"hdri_skybox": !o.hdri_skybox})),
         Key::F11 => Some(Action::Fullscreen),
         Key::O => cmd("cycle_point_sprites", json!({})),
         Key::K => cmd("cycle_interactor_style", json!({})),
         Key::L if mods.shift => cmd("decrease_light_intensity", json!({})),
         Key::L => cmd("increase_light_intensity", json!({})),
+        Key::H if mods.shift => set(json!({"scene_hierarchy": !o.scene_hierarchy})),
         Key::H => Some(Action::ToggleCheatSheet),
         Key::N if mods.shift => set(json!({"hdri_filename": !o.hdri_filename})),
         Key::N => set(json!({"filename": !o.filename})),
@@ -252,8 +256,14 @@ pub fn pointer_actions(p: &PointerFrame, mode: &PointerMode) -> Vec<Action> {
                 out.extend(cmd("roll", json!({"angle": angle})));
             }
         } else if p.right {
-            let sign = if mode.invert_zoom { 1.0 } else { -1.0 };
-            out.extend(cmd("zoom", zoom_params(p, (sign * dy / h * ZOOM_PER_HEIGHT).exp())));
+            if p.shift && !two_d {
+                if dx != 0.0 {
+                    out.extend(cmd("rotate_hdri", json!({"angle": dx / w * 360.0})));
+                }
+            } else {
+                let sign = if mode.invert_zoom { 1.0 } else { -1.0 };
+                out.extend(cmd("zoom", zoom_params(p, (sign * dy / h * ZOOM_PER_HEIGHT).exp())));
+            }
         } else if p.left {
             let (yaw, pitch) = (dx / h * ORBIT_DEG_PER_HEIGHT, dy / h * ORBIT_DEG_PER_HEIGHT);
             if mode.style == InteractionStyle::Trackball {
@@ -285,6 +295,7 @@ pub fn pointer_actions(p: &PointerFrame, mode: &PointerMode) -> Vec<Action> {
 pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Left drag", "Orbit"),
     ("Right drag", "Zoom"),
+    ("Shift+Right drag", "Rotate HDRI horizontally"),
     ("Ctrl+Left drag", "Roll the camera"),
     ("Ctrl+Right drag / Ctrl+Wheel", "Zoom to the pointer"),
     ("Middle drag / Shift+Left drag", "Pan"),
@@ -296,7 +307,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Enter", "Reset camera"),
     ("E", "Edges"),
     ("G", "Grid"),
-    ("X", "Axes"),
+    ("X / Shift+X", "Axes / Axes grid"),
     ("S", "Cycle colouring array (ends in off)"),
     ("B", "Scalar bar"),
     ("C", "Cycle point data / cell data colouring"),
@@ -307,15 +318,17 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("R", "Ray tracing"),
     ("D", "Denoise"),
     ("Ctrl+P / Shift+P", "Opacity up / down"),
+    ("P", "Cycle translucency blending mode (none, ddp, sort, sort_cpu, stochastic)"),
     ("O", "Cycle point sprite type"),
     ("5", "Orthographic"),
     ("1 / 3 / 7 / 9", "Front / right / top / isometric view"),
     ("2 / 8", "Elevation -90 / +90 degrees"),
     ("4 / 6", "Roll -90 / +90 degrees"),
     ("L / Shift+L", "Light intensity up / down"),
-    ("F", "HDRI ambient lighting"),
+    ("F / J", "HDRI ambient lighting / HDRI skybox"),
+    ("U", "Blur background (HDRI skybox)"),
     ("F11", "Full screen"),
-    ("H", "Cheat sheet"),
+    ("H / Shift+H", "Cheat sheet / Scene hierarchy"),
     ("V", "Volume rendering (forces colouring)"),
     ("I", "Invert the volume opacity function"),
     ("Shift+I", "Info panel"),
@@ -335,6 +348,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     (": (colon)", "One-line console"),
     ("Ctrl+Q", "Quit"),
     ("Drop file", "Open (an .hdr or .exr sets the HDRI)"),
+    ("Ctrl+Drop file", "Open as a scene file (skip HDRI extension check)"),
     ("Shift+Drop file", "Use the file as the HDRI, whatever its extension"),
 ];
 
@@ -350,19 +364,24 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Scene", "T", "Toggle tone mapping"),
     ("Scene", "E", "Toggle edges display"),
     ("Scene", "X", "Toggle axes display"),
+    ("Scene", "Shift+X", "Toggle axes grid display"),
     ("Scene", "G", "Toggle grid display"),
     ("Scene", "N", "Toggle the file name"),
     ("Scene", "M", "Toggle the metadata"),
     ("Scene", "Shift+N", "Toggle the HDRI file name"),
+    ("Scene", "Shift+H", "Toggle the scene hierarchy"),
     ("Scene", "Z", "Toggle the FPS counter"),
     ("Scene", "V", "Toggle volume rendering"),
     ("Scene", "I", "Toggle inverse volume opacity"),
     ("Scene", "Shift+I", "Toggle the info panel (igv)"),
     ("Scene", "R", "Toggle ray tracing"),
     ("Scene", "D", "Toggle denoising when ray tracing"),
+    ("Scene", "U", "Toggle background blur"),
     ("Scene", "O", "Cycle the point sprites type"),
+    ("Scene", "P", "Cycle the translucency blending mode"),
     ("Scene", "K", "Cycle the interaction style"),
     ("Scene", "F", "Toggle HDRI ambient lighting"),
+    ("Scene", "J", "Toggle HDRI skybox display"),
     ("Scene", "L", "Increase the lights intensity"),
     ("Scene", "Shift+L", "Decrease the lights intensity"),
     ("Scene", "Ctrl+P", "Increase the opacity"),
@@ -396,6 +415,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Others", "F12", "Take a screenshot"),
     ("Others", "Ctrl+F12", "Take a minimal screenshot"),
     ("Others", "Drop", "Add the dropped file to the scene, or set an .hdr / .exr as the HDRI"),
+    ("Others", "Ctrl+Drop", "Add the dropped file to the scene"),
     ("Others", "Shift+Drop", "Set the dropped file as the HDRI"),
     ("Others", "Shift+V", "Cycle the verbose level"),
 ];
@@ -530,7 +550,7 @@ mod tests {
         assert_eq!(cmd_name(act(Key::O, n, &o)), ("cycle_point_sprites", json!({})));
         assert_eq!(cmd_name(act(Key::P, ctrl, &o)), ("increase_opacity", json!({})));
         assert_eq!(cmd_name(act(Key::P, shift, &o)), ("decrease_opacity", json!({})));
-        assert_eq!(act(Key::P, n, &o), None, "blending mode: no igv option, so P is unbound");
+        assert_eq!(cmd_name(act(Key::P, n, &o)), ("cycle_blending", json!({})));
         assert_ne!(act(Key::P, ctrl, &o), Some(Action::Screenshot), "Ctrl+P no longer takes a screenshot");
         // Orthographic stays on 5 only.
         assert_eq!(cmd_name(act(Key::Num5, n, &o)).0, "set_camera");
@@ -539,7 +559,7 @@ mod tests {
     #[test]
     fn every_toggle_is_a_valid_option_patch() {
         let mut o = RenderOptions::default();
-        for k in [Key::E, Key::G, Key::X, Key::B, Key::Q, Key::A, Key::T, Key::R, Key::D, Key::F] {
+        for k in [Key::E, Key::G, Key::X, Key::B, Key::Q, Key::A, Key::T, Key::R, Key::D, Key::F, Key::U, Key::J] {
             let p = opts(act(k, Modifiers::NONE, &o));
             o.apply_json(&p).unwrap_or_else(|e| panic!("{k:?}: {e}"));
         }
@@ -829,5 +849,29 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), CHEAT_SHEET.len());
+    }
+
+    #[test]
+    fn new_f3d_keybinds_and_hdri_drag() {
+        let o = RenderOptions::default();
+        let n = Modifiers::NONE;
+        assert_eq!(opts(act(Key::X, Modifiers::SHIFT, &o)), json!({"axes_grid": true}));
+        assert_eq!(opts(act(Key::J, n, &o)), json!({"hdri_skybox": true}));
+        assert_eq!(opts(act(Key::H, Modifiers::SHIFT, &o)), json!({"scene_hierarchy": true}));
+        assert_eq!(opts(act(Key::U, n, &o)), json!({"blur_background": true}));
+        assert_eq!(act(Key::P, n, &o), Some(Action::Command { name: "cycle_blending", params: json!({}) }));
+
+        let pf = PointerFrame {
+            delta: (100.0, 0.0),
+            right: true,
+            shift: true,
+            screen: (400.0, 200.0),
+            ..Default::default()
+        };
+        let a = pointer_actions(&pf, &PointerMode::default());
+        assert_eq!(a, vec![Action::Command { name: "rotate_hdri", params: json!({"angle": 90.0}) }]);
+        // Disabled in 2D mode: falls back to zoom.
+        let a2d = pointer_actions(&pf, &PointerMode { style: InteractionStyle::TwoD, invert_zoom: false });
+        assert!(matches!(a2d.as_slice(), [Action::Command { name: "zoom", .. }]));
     }
 }

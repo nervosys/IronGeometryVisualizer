@@ -120,6 +120,9 @@ pub const FLAG_MATCAP: u32 = 32768;
 pub const FLAG_OV_EMIS_FACTOR: u32 = 65536;
 pub const FLAG_OV_NORMAL_SCALE: u32 = 131072;
 pub const FLAG_OV_IOR: u32 = 262144;
+/// `--unlit=true` / `--unlit=false` lighting override.
+pub const FLAG_FORCE_UNLIT: u32 = 524288;
+pub const FLAG_FORCE_LIT: u32 = 1048576;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -154,6 +157,11 @@ pub struct FrameUniform {
     pub ov1: [f32; 4],
     /// Animated flow dashes: phase in [0, 1), lit fraction of a period, unused, unused.
     pub flow: [f32; 4],
+    /// Axes triad colours (X, Y, Z) in sRGB-encoded RGB (for the LDR overlay target), w unused.
+    pub axis_colors: [[f32; 4]; 3],
+    /// Global `--textures-transform` 2x3 affine matrix rows: `[a, b, tx, 0]`, `[c, d, ty, 0]`.
+    pub tex_xf0: [f32; 4],
+    pub tex_xf1: [f32; 4],
 }
 
 #[repr(C)]
@@ -190,11 +198,17 @@ pub struct GridUniform {
     pub center_view: [f32; 4],
     pub u_view: [f32; 4],
     pub v_view: [f32; 4],
-    /// half_size, spacing, fade_radius, 0
+    /// half_size, spacing, fade_radius, subdivisions per major square
     pub dims: [f32; 4],
     /// phase of minor lines (xy) and major lines (zw)
     pub phase: [f32; 4],
     pub color: [f32; 4],
+    /// Linear RGB colour of the world origin axis along `u` (w = 1 when coloured, 0 = plain grid colour).
+    pub axis_u_color: [f32; 4],
+    /// Linear RGB colour of the world origin axis along `v` (w = 1 when coloured, 0 = plain grid colour).
+    pub axis_v_color: [f32; 4],
+    /// World coordinates `(cu, cv)` of `center_view` along `u` and `v`, so `local + origin_uv.xy` is world `(u, v)`.
+    pub origin_uv: [f32; 4],
 }
 
 /// Maximum segments in the `--axes-grid` box.
@@ -302,6 +316,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<Vertex>(), 48);
         assert_eq!(std::mem::size_of::<DrawUniform>(), 112);
         assert_eq!(std::mem::size_of::<MaterialUniform>(), 256);
-        assert_eq!(std::mem::size_of::<GridUniform>(), 96);
+        assert_eq!(std::mem::size_of::<GridUniform>(), 144);
     }
 }

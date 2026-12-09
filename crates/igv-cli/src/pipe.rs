@@ -74,10 +74,6 @@ pub fn prepare(cli: &mut crate::Cli) -> Result<(crate::config::Applied, Option<S
         let model = read_stdin_model(cli.force_reader.as_deref())?;
         cli.files[i] = model.path.clone();
         guard = Some(model);
-    } else if cli.force_reader.is_some() {
-        log::warn!(
-            "--force-reader only applies to a model streamed on stdin (`-`); the file extension decides otherwise"
-        );
     }
     let applied = crate::config::load_and_apply(cli)?;
     Ok((applied, guard))

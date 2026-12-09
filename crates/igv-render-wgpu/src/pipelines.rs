@@ -38,6 +38,8 @@ pub enum PipeKey {
         cull_back: bool,
     },
     MeshOit,
+    MeshAlpha,
+    MeshStochastic,
     Depth,
     /// Point sprites. `compact` = point-set vertex layout, otherwise mesh vertices.
     Points {
@@ -47,8 +49,13 @@ pub enum PipeKey {
     Lines,
     Grid,
     AxesGrid,
-    Sky,
+    Sky {
+        depth: bool,
+    },
+    BokehDir,
+    BokehRhomboid,
     Tonemap,
+    DisplayDepth,
     OitComposite,
     Ssao,
     Blur,
@@ -361,6 +368,7 @@ fn source(name: &'static str) -> String {
         ),
         "sky" => [common, include_str!("shaders/skybox.wgsl")].join("\n"),
         "tonemap" => [common, include_str!("shaders/tonemap.wgsl")].join("\n"),
+        "display_depth" => [common, include_str!("shaders/display_depth.wgsl")].join("\n"),
         "ssao" => [common, include_str!("shaders/ssao.wgsl")].join("\n"),
         "overlay" => [common, include_str!("shaders/overlay.wgsl")].join("\n"),
         "post" => include_str!("shaders/post.wgsl").to_string(),
@@ -530,6 +538,60 @@ impl Pipelines {
                     }),
                     primitive: tri_list,
                     depth_stencil: depth_state(false, wgpu::CompareFunction::Greater),
+                    multisample: ms,
+                    multiview: None,
+                    cache: None,
+                })
+            }
+            PipeKey::MeshAlpha => {
+                let m = self.module(device, "mesh");
+                let lay = layout("alpha layout", &[&l.frame, &l.env_res, &l.material, &l.geom]);
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("mesh alpha"),
+                    layout: Some(&lay),
+                    vertex: wgpu::VertexState {
+                        module: &m,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[vertex_layout(), instance_layout()],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &m,
+                        entry_point: Some("fs_alpha"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: Some(premult_over),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: tri_list,
+                    depth_stencil: depth_state(false, wgpu::CompareFunction::Greater),
+                    multisample: ms,
+                    multiview: None,
+                    cache: None,
+                })
+            }
+            PipeKey::MeshStochastic => {
+                let m = self.module(device, "mesh");
+                let lay = layout("stochastic layout", &[&l.frame, &l.env_res, &l.material, &l.geom]);
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("mesh stochastic"),
+                    layout: Some(&lay),
+                    vertex: wgpu::VertexState {
+                        module: &m,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[vertex_layout(), instance_layout()],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &m,
+                        entry_point: Some("fs_stochastic"),
+                        compilation_options: Default::default(),
+                        targets: &[opaque(HDR_FORMAT)],
+                    }),
+                    primitive: tri_list,
+                    depth_stencil: depth_state(true, wgpu::CompareFunction::Greater),
                     multisample: ms,
                     multiview: None,
                     cache: None,
@@ -710,7 +772,7 @@ impl Pipelines {
                     cache: None,
                 })
             }
-            PipeKey::Sky => {
+            PipeKey::Sky { depth } => {
                 let m = self.module(device, "sky");
                 let lay = layout("sky layout", &[&l.frame, &l.skybox]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -729,16 +791,51 @@ impl Pipelines {
                         targets: &[opaque(HDR_FORMAT)],
                     }),
                     primitive: tri_list,
-                    depth_stencil: depth_state(false, wgpu::CompareFunction::Always),
+                    depth_stencil: if depth { depth_state(false, wgpu::CompareFunction::Always) } else { None },
                     multisample: ms,
                     multiview: None,
                     cache: None,
                 })
             }
+            PipeKey::BokehDir => {
+                let m = self.module(device, "post");
+                let lay = layout("bokeh dir layout", &[&l.post]);
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("bokeh dir"),
+                    layout: Some(&lay),
+                    vertex: wgpu::VertexState {
+                        module: &m,
+                        entry_point: Some("vs_fullscreen"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &m,
+                        entry_point: Some("fs_bokeh_dir"),
+                        compilation_options: Default::default(),
+                        targets: &[opaque(HDR_FORMAT), opaque(HDR_FORMAT)],
+                    }),
+                    primitive: tri_list,
+                    depth_stencil: None,
+                    multisample: ms,
+                    multiview: None,
+                    cache: None,
+                })
+            }
+            PipeKey::BokehRhomboid => {
+                let m = self.module(device, "post");
+                let lay = layout("bokeh rhomboid layout", &[&l.post]);
+                fs_pass("bokeh rhomboid", "fs_bokeh_rhomboid", "vs_fullscreen", &m, &lay, opaque(HDR_FORMAT))
+            }
             PipeKey::Tonemap => {
                 let m = self.module(device, "tonemap");
                 let lay = layout("tonemap layout", &[&l.frame, &l.hdr]);
                 fs_pass("tonemap", "fs_tonemap", "vs_fullscreen", &m, &lay, opaque(LDR_FORMAT))
+            }
+            PipeKey::DisplayDepth => {
+                let m = self.module(device, "display_depth");
+                let lay = layout("display depth layout", &[&l.frame, &l.depth_tex, &l.cmap]);
+                fs_pass("display depth", "fs_display_depth", "vs_fullscreen", &m, &lay, opaque(LDR_FORMAT))
             }
             PipeKey::OitComposite => {
                 let m = self.module(device, "post");

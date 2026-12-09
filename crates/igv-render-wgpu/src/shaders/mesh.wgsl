@@ -10,11 +10,20 @@ struct Material {
     uv_xf: array<vec4<f32>, 10>, // KHR_texture_transform rows per slot: base, mr, normal, occ, emissive
 };
 
-// glTF KHR_texture_transform: uv' = T * R * S * uv, prebuilt on the CPU as a 2x3 matrix.
+// Global `--textures-transform` affine transform (identity when unset).
+fn global_uv(uv: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(
+        frame.tex_xf0.x * uv.x + frame.tex_xf0.y * uv.y + frame.tex_xf0.z,
+        frame.tex_xf1.x * uv.x + frame.tex_xf1.y * uv.y + frame.tex_xf1.z,
+    );
+}
+
+// glTF KHR_texture_transform: uv' = T * R * S * global_uv(uv), prebuilt on the CPU as a 2x3 matrix.
 fn xf_uv(slot: u32, uv: vec2<f32>) -> vec2<f32> {
+    let u = global_uv(uv);
     let r0 = mat.uv_xf[2u * slot];
     let r1 = mat.uv_xf[2u * slot + 1u];
-    return vec2<f32>(r0.x * uv.x + r0.y * uv.y + r0.z, r1.x * uv.x + r1.y * uv.y + r1.z);
+    return vec2<f32>(r0.x * u.x + r0.y * u.y + r0.z, r1.x * u.x + r1.y * u.y + r1.z);
 }
 
 @group(1) @binding(0) var env_cube: texture_cube<f32>;
@@ -151,14 +160,15 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     // Derivatives and texture samples first (uniform control flow).
     let dpx = dpdx(in.vpos);
     let dpy = dpdy(in.vpos);
+    let guv = global_uv(in.uv);
     // Normal-map UV derivatives (after the normal slot's texture transform) for the derived tangent frame.
     let nuv = xf_uv(2u, in.uv);
     var uvx = dpdx(nuv);
     var uvy = dpdy(nuv);
     if (has_flag(FLAG_OV_NORMAL_TEX)) {
-        // Override normal map: raw UVs (no texture transform).
-        uvx = dpdx(in.uv);
-        uvy = dpdy(in.uv);
+        // Override normal map: global transform only (no per-material KHR_texture_transform).
+        uvx = dpdx(guv);
+        uvy = dpdy(guv);
     }
 
     let t_base_s = textureSample(t_base, samp, xf_uv(0u, in.uv));
@@ -166,11 +176,11 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     let t_nrm_s = textureSample(t_normal, samp, xf_uv(2u, in.uv));
     let t_occ_s = textureSample(t_occ, samp, xf_uv(3u, in.uv));
     let t_emis_s = textureSample(t_emis, samp, xf_uv(4u, in.uv));
-    // Override textures (`--texture-*`); sampled with raw UVs.
-    let o_base_s = textureSample(ov_base, samp, in.uv);
-    let o_mr_s = textureSample(ov_mr, samp, in.uv);
-    let o_nrm_s = textureSample(ov_normal, samp, in.uv);
-    let o_emis_s = textureSample(ov_emis, samp, in.uv);
+    // Override textures (`--texture-*`); sampled with global `--textures-transform` UVs.
+    let o_base_s = textureSample(ov_base, samp, guv);
+    let o_mr_s = textureSample(ov_mr, samp, guv);
+    let o_nrm_s = textureSample(ov_normal, samp, guv);
+    let o_emis_s = textureSample(ov_emis, samp, guv);
 
     let ortho = has_flag(FLAG_ORTHO);
     var V = normalize(-in.vpos);
@@ -192,8 +202,10 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
         alpha = 1.0;
     }
     if (has_flag(FLAG_OPACITY)) { alpha = alpha * frame.override_color.a; }
+    let mat_unlit = mat.flags2.w != 0u && !has_flag(FLAG_FORCE_LIT);
+    let is_unlit = mat_unlit || has_flag(FLAG_FORCE_UNLIT);
     var albedo = base.rgb;
-    if (mat.flags2.w != 0u) {
+    if (mat_unlit) {
         // F3D/VTK treat the unlit colour (factor x vertex colour) as display-referred: it is written to the
         // framebuffer as-is, so it must be sRGB-decoded here to survive the final sRGB encode.
         var c = srgb_decode(clamp(mat.base_color.rgb * in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
@@ -203,7 +215,7 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
     if (has_flag(FLAG_OVERRIDE_COLOR)) { albedo = frame.override_color.rgb; }
     if (has_flag(FLAG_CHECKER)) {
         // 8 x 8 squares per unit of UV space.
-        let cell = floor(in.uv * 8.0);
+        let cell = floor(guv * 8.0);
         let k = (cell.x + cell.y) - 2.0 * floor((cell.x + cell.y) * 0.5);
         albedo = mix(vec3<f32>(0.8), vec3<f32>(0.1), k);
     }
@@ -243,8 +255,8 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
         if (mat.emissive.w != 0.0 && has_base) { albedo = albedo * (0.3 + 0.9 * srgb_encode(base_s.rgb)); }
         metallic = 0.0;
     }
-    // KHR_materials_unlit: plain colour, no lighting / IBL / shadows / AO.
-    if (mat.flags2.w != 0u) { return vec4<f32>(albedo, alpha); }
+    // KHR_materials_unlit or --unlit: plain colour, no lighting / IBL / shadows / AO.
+    if (is_unlit) { return vec4<f32>(albedo, alpha); }
     metallic = clamp(metallic, 0.0, 1.0);
     roughness = clamp(roughness, 0.045, 1.0);
 
@@ -392,4 +404,26 @@ fn fs_oit(in: VOut, @builtin(front_facing) front: bool) -> OitOut {
     o.accum = vec4<f32>(s.rgb * s.a, s.a) * w;
     o.reveal = s.a;
     return o;
+}
+
+// Standard premultiplied alpha-over blending (`--blending=none`, `--blending=sort`, `--blending=sort_cpu`).
+@fragment
+fn fs_alpha(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let s = shade(in, front, in.clip);
+    return vec4<f32>(s.rgb * s.a, s.a);
+}
+
+// Interleaved gradient noise seeded by frame.misc2.w for stochastic screen-door transparency.
+fn ign(p: vec2<f32>, seed: u32) -> f32 {
+    let s = vec2<f32>(f32(seed & 1023u) * 5.588238, f32((seed >> 10u) & 1023u) * 5.588238);
+    let v = p + s;
+    return fract(52.9829189 * fract(0.06711056 * v.x + 0.00583715 * v.y));
+}
+
+// Stochastic screen-door transparency (`--blending=stochastic`): alpha-hashed discard with opaque depth writes.
+@fragment
+fn fs_stochastic(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let s = shade(in, front, in.clip);
+    if (s.a < 1.0 && ign(in.clip.xy, frame.misc2.w) >= s.a) { discard; }
+    return vec4<f32>(s.rgb, 1.0);
 }

@@ -17,17 +17,22 @@ pub enum Conv {
     ToneBool,
     /// Boolean to anti-aliasing `fxaa` / `none`.
     AaBool,
+    /// Boolean to blending `ddp` / `none`.
+    BlendBool,
     /// Boolean to scalar colouring (`""` = first array / `null`).
     SciVisBool,
     /// Colouring component: -1 is the magnitude (`null`), -2 is direct scalars, `n >= 0` is a component.
     ColorComponent,
     /// Integer, where a negative value means unset (`null`): magnitude for a component, smooth for a discretization.
     Component,
+    /// F3D `transform2d`: 9 comma-separated floats or `scale:...;translation:...;angle:...`.
+    Transform2d,
 }
 
 /// (libf3d name, igv key, conversion).
 const TABLE: &[(&str, &str, Conv)] = &[
     ("scene.up_direction", "up", Conv::Plain),
+    ("scene.force_reader", "force_reader", Conv::Plain),
     ("model.color.opacity", "opacity", Conv::Plain),
     ("model.color.rgb", "override_color", Conv::Srgb3),
     ("model.material.metallic", "override_metallic", Conv::Plain),
@@ -41,6 +46,9 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("model.matcap.texture", "texture_matcap", Conv::Plain),
     ("model.material.base_ior", "base_ior", Conv::Plain),
     ("model.checkerboard", "checkerboard", Conv::Plain),
+    ("model.checkerboard.enable", "checkerboard", Conv::Plain),
+    ("model.unlit", "unlit", Conv::Plain),
+    ("model.textures_transform", "textures_transform", Conv::Transform2d),
     ("render.backface_type", "backface_type", Conv::Plain),
     ("model.scivis.enable", "scalar_coloring", Conv::SciVisBool),
     ("model.scivis.array_name", "scalar_coloring", Conv::Plain),
@@ -68,22 +76,33 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("render.hdri.ambient", "hdri_ambient", Conv::Plain),
     ("render.background.color", "background", Conv::SrgbBackground),
     ("render.background.skybox", "hdri_skybox", Conv::Plain),
+    ("render.background.blur.enable", "blur_background", Conv::Plain),
+    ("render.background.blur.coc", "blur_coc", Conv::Plain),
+    ("render.effect.display_depth", "display_depth", Conv::Plain),
     ("render.effect.ambient_occlusion", "ambient_occlusion", Conv::Plain),
     ("render.effect.final_shader", "final_shader", Conv::Plain),
     ("render.effect.tone_mapping", "tone_mapping", Conv::ToneBool),
     ("render.effect.antialiasing.enable", "anti_aliasing", Conv::AaBool),
     ("render.effect.antialiasing.mode", "anti_aliasing", Conv::Plain),
+    ("render.effect.blending.enable", "blending", Conv::BlendBool),
+    ("render.effect.blending.mode", "blending", Conv::Plain),
+    ("render.effect.translucency_support", "blending", Conv::BlendBool),
     ("render.grid.unit", "grid_unit", Conv::Plain),
     ("render.grid.subdivisions", "grid_subdivisions", Conv::Plain),
     ("render.grid.color", "grid_color", Conv::Srgb3),
     ("render.grid.absolute", "grid_absolute", Conv::Plain),
     ("render.grid.reflection", "grid_reflection", Conv::Plain),
     ("render.axes_grid", "axes_grid", Conv::Plain),
+    ("render.axes_grid.enable", "axes_grid", Conv::Plain),
     ("ui.axis", "axes", Conv::Plain),
+    ("ui.x_color", "x_color", Conv::Srgb3),
+    ("ui.y_color", "y_color", Conv::Srgb3),
+    ("ui.z_color", "z_color", Conv::Srgb3),
     ("ui.fps", "fps", Conv::Plain),
     ("ui.filename", "filename", Conv::Plain),
     ("ui.metadata", "metadata", Conv::Plain),
     ("ui.hdri_filename", "hdri_filename", Conv::Plain),
+    ("ui.scene_hierarchy", "scene_hierarchy", Conv::Plain),
     ("ui.notifications.enable", "notifications", Conv::Plain),
     ("ui.font_file", "font_file", Conv::Plain),
     ("ui.font_scale", "font_scale", Conv::Plain),
@@ -147,10 +166,17 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
     let bad = |m: String| CommandError::new("invalid_params", m);
     match conv {
         Conv::Srgb3 | Conv::SrgbBackground => {
+            if let Some(rgb) = igv_scene::parse_srgb_color(value) {
+                let mut out: Vec<f64> = rgb.iter().map(|c| srgb_to_linear(*c)).collect();
+                if conv == Conv::SrgbBackground {
+                    out.push(1.0);
+                }
+                return Ok(json!(out));
+            }
             let v = parse_numbers(value)?;
             let ok = if conv == Conv::Srgb3 { v.len() == 3 } else { v.len() == 3 || v.len() == 4 };
             if !ok {
-                return Err(bad(format!("{key} expects a colour r,g,b, got '{value}'")));
+                return Err(bad(format!("{key} expects a colour r,g,b or colour name, got '{value}'")));
             }
             let mut out: Vec<f64> = v.iter().take(3).map(|c| srgb_to_linear(*c)).collect();
             if conv == Conv::SrgbBackground {
@@ -160,6 +186,7 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
         }
         Conv::ToneBool => Ok(json!(if parse_bool(value)? { "khronos" } else { "none" })),
         Conv::AaBool => Ok(json!(if parse_bool(value)? { "fxaa" } else { "none" })),
+        Conv::BlendBool => Ok(json!(if parse_bool(value)? { "ddp" } else { "none" })),
         Conv::SciVisBool => Ok(if parse_bool(value)? { json!("") } else { Value::Null }),
         Conv::ColorComponent => {
             let n = parse_num(value)? as i64;
@@ -172,6 +199,12 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
         Conv::Component => {
             let n = parse_num(value)? as i64;
             Ok(if n < 0 { Value::Null } else { json!(n) })
+        }
+        Conv::Transform2d => {
+            let m = igv_scene::parse_transform2d(value).ok_or_else(|| {
+                bad(format!("{key} expects a 2D transform (9 numbers or scale/translation/angle), got '{value}'"))
+            })?;
+            Ok(json!(m))
         }
         Conv::Plain if key == "scalar_component" => {
             let n = parse_num(value)? as i64;
@@ -188,7 +221,9 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
                 Ok(json!(f as u64))
             }
             Value::Array(_) => Ok(json!(parse_numbers(value)?)),
-            Value::String(_) if matches!(key, "up" | "tone_mapping" | "anti_aliasing" | "interaction_style") => {
+            Value::String(_)
+                if matches!(key, "up" | "tone_mapping" | "anti_aliasing" | "interaction_style" | "blending") =>
+            {
                 Ok(json!(value.to_ascii_lowercase()))
             }
             Value::String(_) => Ok(json!(value)),
@@ -206,6 +241,7 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
                     | "texture_matcap"
                     | "backface_type"
                     | "volume_opacity_file"
+                    | "force_reader"
             ) =>
             {
                 Ok(json!(value))

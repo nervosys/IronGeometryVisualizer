@@ -15,6 +15,8 @@ pub struct AppConfig {
     pub bindings: Vec<(String, Vec<String>)>,
     /// `--animation-time`: show the snapshot at this time once the startup files are loaded.
     pub animation_time: Option<f64>,
+    /// `--position`: initial window position `(x, y)` in physical pixels.
+    pub window_position: Option<[i32; 2]>,
 }
 
 /// A parsed bind.
@@ -51,6 +53,7 @@ struct Parsed {
     screenshot_template: Option<String>,
     bindings: Vec<(Bind, Vec<String>)>,
     animation_time: Option<f64>,
+    window_position: Option<[i32; 2]>,
 }
 
 static CONFIG: OnceLock<Parsed> = OnceLock::new();
@@ -73,6 +76,7 @@ pub fn configure(c: AppConfig) {
         screenshot_template: c.screenshot_template,
         bindings,
         animation_time: c.animation_time,
+        window_position: c.window_position,
     });
 }
 
@@ -99,6 +103,11 @@ pub fn within_max_size(path: &std::path::Path) -> bool {
 /// `--animation-time`, if given.
 pub fn animation_time() -> Option<f64> {
     CONFIG.get().and_then(|c| c.animation_time)
+}
+
+/// `--position`, if given.
+pub fn window_position() -> Option<[i32; 2]> {
+    CONFIG.get().and_then(|c| c.window_position)
 }
 
 /// The screenshot filename template in effect.
