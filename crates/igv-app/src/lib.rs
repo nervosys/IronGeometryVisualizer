@@ -12,6 +12,7 @@
 
 mod app;
 mod console;
+mod dialog;
 mod gfx;
 mod input;
 mod playback;

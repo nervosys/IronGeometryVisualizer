@@ -54,7 +54,8 @@ pub fn next_aa(a: AntiAliasing) -> AntiAliasing {
     match a {
         AntiAliasing::None => AntiAliasing::Fxaa,
         AntiAliasing::Fxaa => AntiAliasing::Ssaa,
-        AntiAliasing::Ssaa => AntiAliasing::None,
+        AntiAliasing::Ssaa => AntiAliasing::Taa,
+        AntiAliasing::Taa => AntiAliasing::None,
     }
 }
 
@@ -484,6 +485,10 @@ mod tests {
         let mut o = RenderOptions::default();
         let n = Modifiers::NONE;
         assert_eq!(opts(act(Key::A, n, &o)), json!({"anti_aliasing": "ssaa"}));
+        o.anti_aliasing = AntiAliasing::Ssaa;
+        assert_eq!(opts(act(Key::A, n, &o)), json!({"anti_aliasing": "taa"}));
+        o.anti_aliasing = AntiAliasing::Taa;
+        assert_eq!(opts(act(Key::A, n, &o)), json!({"anti_aliasing": "none"}));
         o.tone_mapping = ToneMapping::Aces;
         assert_eq!(opts(act(Key::T, n, &o)), json!({"tone_mapping": "none"}), "T toggles; ACES counts as on");
         o.tone_mapping = ToneMapping::None;

@@ -54,6 +54,7 @@ pub enum PipeKey {
     },
     BokehDir,
     BokehRhomboid,
+    Taa,
     Tonemap,
     DisplayDepth,
     OitComposite,
@@ -826,6 +827,11 @@ impl Pipelines {
                 let m = self.module(device, "post");
                 let lay = layout("bokeh rhomboid layout", &[&l.post]);
                 fs_pass("bokeh rhomboid", "fs_bokeh_rhomboid", "vs_fullscreen", &m, &lay, opaque(HDR_FORMAT))
+            }
+            PipeKey::Taa => {
+                let m = self.module(device, "post");
+                let lay = layout("taa layout", &[&l.post]);
+                fs_pass("taa", "fs_taa", "vs_fullscreen", &m, &lay, opaque(LDR_FORMAT))
             }
             PipeKey::Tonemap => {
                 let m = self.module(device, "tonemap");

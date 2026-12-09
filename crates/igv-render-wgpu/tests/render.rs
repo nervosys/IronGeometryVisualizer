@@ -407,7 +407,7 @@ fn anti_aliasing_modes_keep_dimensions_and_smooth_edges() {
         let scene = sphere_scene(1.0, [0.0; 3]);
         let cam = camera_at([0.0; 3], 5.0);
         let mut imgs = Vec::new();
-        for aa in [AntiAliasing::None, AntiAliasing::Fxaa, AntiAliasing::Ssaa] {
+        for aa in [AntiAliasing::None, AntiAliasing::Fxaa, AntiAliasing::Ssaa, AntiAliasing::Taa] {
             let mut o = opts(201, 133);
             o.anti_aliasing = aa;
             let out = render(r, &scene, &cam, &o);
@@ -416,11 +416,16 @@ fn anti_aliasing_modes_keep_dimensions_and_smooth_edges() {
             if aa == AntiAliasing::Ssaa {
                 assert_eq!(out.meta.samples, 4);
             }
+            if aa == AntiAliasing::Taa {
+                assert_eq!(out.meta.samples, 8);
+                assert!(out.meta.approximations.iter().any(|a| a.contains("TAA")));
+            }
             save_png(&format!("aa_{aa:?}"), &out.image);
             imgs.push(out.image);
         }
         assert!(diff_pixels(&imgs[0], &imgs[1]) > 50, "FXAA changed nothing");
         assert!(diff_pixels(&imgs[0], &imgs[2]) > 50, "SSAA changed nothing");
+        assert!(diff_pixels(&imgs[0], &imgs[3]) > 50, "TAA changed nothing");
         // Anti-aliased edges contain more distinct grey levels than the aliased one.
         let levels = |img: &igv_scene::Image| {
             let mut s = std::collections::BTreeSet::new();
@@ -430,6 +435,16 @@ fn anti_aliasing_modes_keep_dimensions_and_smooth_edges() {
             s.len()
         };
         assert!(levels(&imgs[2]) >= levels(&imgs[0]));
+        assert!(levels(&imgs[3]) >= levels(&imgs[0]));
+        // TAA + stochastic blending produces smoother translucency than stochastic alone.
+        let mut o_stoch = opts(128, 128);
+        o_stoch.opacity = Some(0.5);
+        o_stoch.blending = igv_scene::BlendingMode::Stochastic;
+        o_stoch.anti_aliasing = AntiAliasing::None;
+        let raw = render(r, &scene, &cam, &o_stoch).image;
+        o_stoch.anti_aliasing = AntiAliasing::Taa;
+        let taa = render(r, &scene, &cam, &o_stoch).image;
+        assert!(diff_pixels(&raw, &taa) > 200, "TAA smooths stochastic transparency");
     });
 }
 

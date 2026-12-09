@@ -8,6 +8,7 @@ mod cfd;
 mod cfd_job;
 pub mod filegroups;
 mod fileload;
+pub mod interact_log;
 mod optmap;
 pub mod overlay;
 mod pathlines;
@@ -35,6 +36,7 @@ use std::time::Instant;
 pub use cfd_job::{CfdJob, PreparedCfd};
 pub use filegroups::{FileGroups, GroupOptions, MultiFileMode};
 pub use fileload::{FileLoad, PreparedFileLoad};
+pub use interact_log::{InteractionEntry, InteractionRecorder, PlayReport};
 pub use optmap::option_names;
 pub use pick::{PickHit, pick};
 pub use pipeline::{Filter, PIPELINE_COMMANDS};
@@ -43,6 +45,9 @@ pub use script::{SCRIPT_COMMANDS, expand_alias_line, tokenize, valid_alias_name}
 
 /// Creates a backend on first use.
 pub type BackendFactory = Box<dyn FnOnce() -> Result<Box<dyn RenderBackend>, igv_scene::RenderError> + Send>;
+
+/// Interactive file-open dialog callback returning chosen file paths (empty when cancelled).
+pub type FileDialogFn = Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>;
 
 /// A structured error for agents: a stable `code` plus a human message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
@@ -98,6 +103,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "reload",
             summary: "Reload every open file (F3D --watch behaviour).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
+            name: "open_file_dialog",
+            summary: "Open the native OS file dialog and add any chosen files according to the current file-grouping mode (F3D open_file_dialog).",
             params: obj(json!({}), &[]),
         },
         CommandSpec {
@@ -507,6 +517,8 @@ pub struct Session {
     pub playback: Playback,
     /// Config files loaded by the CLI (reported by `print_config_info`).
     config_sources: Vec<String>,
+    /// Native file picker installed by the window front-end (or test double) for `open_file_dialog`.
+    file_dialog: Option<FileDialogFn>,
     /// See [`Session::load_epoch`].
     load_epoch: u64,
 }
@@ -532,6 +544,7 @@ impl Session {
             union_range: None,
             playback: Playback::default(),
             config_sources: Vec::new(),
+            file_dialog: None,
             load_epoch: 0,
         }
     }
@@ -539,6 +552,11 @@ impl Session {
     /// Record the configuration sources loaded at start-up so `print_config_info` reports them.
     pub fn set_config_sources(&mut self, sources: Vec<String>) {
         self.config_sources = sources;
+    }
+
+    /// Register the file dialog callback used by `open_file_dialog`.
+    pub fn set_file_dialog(&mut self, dialog: FileDialogFn) {
+        self.file_dialog = Some(dialog);
     }
 
     /// Command aliases defined so far (`alias` command).
@@ -721,6 +739,24 @@ impl Session {
                 let target = self.groups.current();
                 self.load_file_group(target, false)
             }
+            "open_file_dialog" => {
+                let Some(dialog) = self.file_dialog.clone() else {
+                    return Err(CommandError::new("unsupported", "open_file_dialog requires an interactive window"));
+                };
+                let paths = dialog().map_err(|e| CommandError::new("io_error", e))?;
+                if paths.is_empty() {
+                    return Ok(json!({"cancelled": true, "paths": []}));
+                }
+                let mut last = None;
+                for raw in &paths {
+                    last = self.add_path(Path::new(raw))?.or(last);
+                }
+                let loaded = match last {
+                    Some(index) => self.load_file_group(Some(index), false)?,
+                    None => json!({"loaded": false, "groups": self.groups.len()}),
+                };
+                Ok(json!({"cancelled": false, "paths": paths, "loaded": loaded}))
+            }
             "add_files" => {
                 let paths = string_list_param(p, "paths")?;
                 let mut last = None;
@@ -888,7 +924,8 @@ impl Session {
                 self.options.anti_aliasing = match self.options.anti_aliasing {
                     Aa::None => Aa::Fxaa,
                     Aa::Fxaa => Aa::Ssaa,
-                    Aa::Ssaa => Aa::None,
+                    Aa::Ssaa => Aa::Taa,
+                    Aa::Taa => Aa::None,
                 };
                 Ok(json!({"anti_aliasing": self.options_json()["anti_aliasing"]}))
             }
@@ -2660,6 +2697,10 @@ take_minimal_screenshot \"\"
         assert!(s.camera.up().dot(up0).abs() < 1e-9);
         s.execute("cycle_anti_aliasing", json!({})).unwrap();
         assert_eq!(s.options.anti_aliasing, igv_scene::AntiAliasing::Ssaa);
+        s.execute("cycle_anti_aliasing", json!({})).unwrap();
+        assert_eq!(s.options.anti_aliasing, igv_scene::AntiAliasing::Taa);
+        s.execute("cycle_anti_aliasing", json!({})).unwrap();
+        assert_eq!(s.options.anti_aliasing, igv_scene::AntiAliasing::None);
         s.execute("decrease_opacity", json!({})).unwrap();
         assert!((s.options.opacity.unwrap() - 0.95).abs() < 1e-6);
     }
@@ -2914,5 +2955,41 @@ take_minimal_screenshot \"\"
         let r = s.execute("add_files_or_set_hdri", json!({"paths": ["sky.hdr", "b.stl"]})).unwrap();
         assert_eq!(r["hdri_file"], "sky.hdr");
         assert_eq!(s.options.hdri_file.as_deref(), Some("sky.hdr"));
+    }
+
+    #[test]
+    fn file_dialog_and_interaction_log_playback() {
+        let mut s = session();
+        // Without a window callback, open_file_dialog reports unsupported.
+        assert_eq!(s.execute("open_file_dialog", json!({})).unwrap_err().code, "unsupported");
+        // Cancelled dialog leaves scene untouched.
+        s.set_file_dialog(Arc::new(|| Ok(Vec::new())));
+        let cancelled = s.execute("open_file_dialog", json!({})).unwrap();
+        assert_eq!(cancelled["cancelled"], true);
+        // Selecting a file loads it through file groups.
+        s.set_file_dialog(Arc::new(|| Ok(vec!["chosen.stl".into()])));
+        let opened = s.execute("open_file_dialog", json!({})).unwrap();
+        assert_eq!(opened["cancelled"], false);
+        assert!(s.files.len() == 1 && s.files[0].ends_with("chosen.stl"));
+
+        // Record & replay an interaction log (both JSONL commands and F3D script lines).
+        let dir = std::env::temp_dir().join(format!("igv_cmd_log_{}", std::process::id()));
+        let log_path = dir.join("interactions.log");
+        let mut rec = InteractionRecorder::create(&log_path).unwrap();
+        rec.record("set_options", &json!({"options": {"anti_aliasing": "taa", "edges": true}})).unwrap();
+        rec.record("rotate_hdri", &json!({"angle": 30.0})).unwrap();
+        drop(rec);
+        let mut txt = std::fs::read_to_string(&log_path).unwrap();
+        txt.push_str("set render.grid.enable true\n");
+        std::fs::write(&log_path, txt).unwrap();
+
+        let mut s2 = session();
+        let report = s2.play_interaction_log(&log_path).unwrap();
+        assert_eq!(report.executed, 3);
+        assert!(!report.exit);
+        assert_eq!(s2.options.anti_aliasing, igv_scene::AntiAliasing::Taa);
+        assert!(s2.options.edges && s2.options.grid);
+        assert_eq!(s2.options.hdri_rotation, 30.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

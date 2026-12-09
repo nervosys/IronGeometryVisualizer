@@ -146,6 +146,8 @@ struct App<'a> {
     applied_font: Option<String>,
     applied_zoom: f32,
     pending_script: Option<DeferredScript>,
+    pending_interaction_play: Option<PathBuf>,
+    recorder: Option<igv_command::InteractionRecorder>,
     session: Session,
     ctx: egui::Context,
     ui: Ui,
@@ -193,11 +195,25 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 
 impl<'a> App<'a> {
     fn new(
-        session: Session,
+        mut session: Session,
         pending_script: Option<DeferredScript>,
         proxy: EventLoopProxy<AppEvent>,
         startup: Option<(Vec<PathBuf>, AfterStartup<'a>)>,
     ) -> Self {
+        session.set_file_dialog(Arc::new(crate::dialog::pick_files));
+        let mut ui = Ui::default();
+        let recorder =
+            crate::userconf::interaction_test_record().and_then(|path| match igv_command::InteractionRecorder::create(
+                &path,
+            ) {
+                Ok(rec) => Some(rec),
+                Err(e) => {
+                    log::warn!("--interaction-test-record: {e}");
+                    ui.toast(format!("interaction record: {e}"), true);
+                    None
+                }
+            });
+        let pending_interaction_play = crate::userconf::interaction_test_play();
         let watched = session.files.clone();
         let title_time = session.groups.current_frame().map(|frame| frame.time);
         let mtimes = watched.iter().map(|p| mtime(p)).collect();
@@ -216,9 +232,11 @@ impl<'a> App<'a> {
             applied_font: None,
             applied_zoom: 1.0,
             pending_script,
+            pending_interaction_play,
+            recorder,
             session,
             ctx: egui::Context::default(),
-            ui: Ui::default(),
+            ui,
             window: None,
             graphics_backends: igv_render_wgpu::backend_preference().into_iter(),
             graphics_error: None,
@@ -255,7 +273,15 @@ impl<'a> App<'a> {
 
     /// Run a command through the session (history, agents and the window share this path).
     fn exec(&mut self, name: &str, params: Value, toast_errors: bool) -> Result<Value, CommandError> {
+        let recorded = if self.recorder.is_some() { Some(params.clone()) } else { None };
         let r = self.session.execute(name, params);
+        if r.is_ok() {
+            if let (Some(rec), Some(p)) = (&mut self.recorder, recorded.as_ref()) {
+                if let Err(e) = rec.record(name, p) {
+                    log::warn!("interaction record: {e}");
+                }
+            }
+        }
         if let (Err(e), true) = (&r, toast_errors) {
             self.ui.toast(format!("{}: {}", e.code, e.message), true);
         }
@@ -1017,7 +1043,8 @@ impl<'a> App<'a> {
         self.session.options.height = g.config.height;
         let flowing = self.update_flow_time();
         let animating = self.update_final_shader_time() || flowing;
-        let changed = self.dirty || recreated || animating;
+        let taa_more = !self.session.options.raytracing && g.renderer.taa_converging();
+        let changed = self.dirty || recreated || animating || taa_more;
 
         if !self.session.options.raytracing {
             self.rt.failed = None;
@@ -1188,7 +1215,9 @@ impl<'a> App<'a> {
                 eprintln!("igv: first frame {ms:.0} ms after event loop start ({})", g.adapter_name);
             }
         }
-        let animating = self.final_animating || self.flow_since.is_some();
+        let animating = self.final_animating
+            || self.flow_since.is_some()
+            || (!self.session.options.raytracing && g.renderer.taa_converging());
         if repaint.is_zero() || animating || (rendered && (self.ui.info || self.session.options.fps)) {
             g.window.request_redraw();
         } else if repaint < Duration::from_secs(3600) {
@@ -1212,6 +1241,27 @@ impl<'a> App<'a> {
             self.sync_files();
             if out.exit {
                 el.exit();
+                return;
+            }
+        }
+        if let Some(log_path) = self.pending_interaction_play.take() {
+            match self.session.play_interaction_log(&log_path) {
+                Ok(report) => {
+                    for line in &report.output {
+                        println!("{line}");
+                    }
+                    self.dirty = true;
+                    self.title_dirty = true;
+                    self.sync_files();
+                    if report.exit {
+                        el.exit();
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("{}: {}", e.code, e.message);
+                    eprintln!("igv: error: {msg}");
+                    self.ui.toast(msg, true);
+                }
             }
         }
     }

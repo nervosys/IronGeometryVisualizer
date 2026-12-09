@@ -179,3 +179,22 @@ fn fs_bokeh_rhomboid(in: FsOut) -> @location(0) vec4<f32> {
     let c2 = bokeh_line(tex_b, in.uv, vec2<f32>(-0.8660254, -0.5));
     return vec4<f32>((c1 + c2) / 3.0, 1.0);
 }
+
+// Temporal anti-aliasing resolve: blends current sRGB frame (tex_a) with accumulated history (tex_b) in linear light.
+// post.texel.x = weight of the current frame (1.0 on frame 0 / camera move, 1/(n+1) while converging, 0.0 once settled).
+@fragment
+fn fs_taa(in: FsOut) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(i32(in.pos.x), i32(in.pos.y));
+    let curr = textureLoad(tex_a, p, 0);
+    let w = clamp(post.texel.x, 0.0, 1.0);
+    if (w >= 0.9999) {
+        return curr;
+    }
+    let prev = textureLoad(tex_b, p, 0);
+    if (w <= 0.0001) {
+        return prev;
+    }
+    let rgb = mix(srgb_decode3(prev.rgb), srgb_decode3(curr.rgb), w);
+    let a = mix(prev.a, curr.a, w);
+    return vec4<f32>(srgb_encode3(rgb), a);
+}

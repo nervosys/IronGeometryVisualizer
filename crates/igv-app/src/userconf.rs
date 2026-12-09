@@ -1,6 +1,7 @@
 //! User configuration handed to the window by the CLI: key bindings from config files and the screenshot template.
 
 use egui::{Key, Modifiers};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// Settings the CLI passes before `run`.
@@ -17,6 +18,10 @@ pub struct AppConfig {
     pub animation_time: Option<f64>,
     /// `--position`: initial window position `(x, y)` in physical pixels.
     pub window_position: Option<[i32; 2]>,
+    /// `--interaction-test-record`: record window interactions as a replayable command log.
+    pub interaction_test_record: Option<PathBuf>,
+    /// `--interaction-test-play`: replay an interaction log after startup files load.
+    pub interaction_test_play: Option<PathBuf>,
 }
 
 /// A parsed bind.
@@ -54,6 +59,8 @@ struct Parsed {
     bindings: Vec<(Bind, Vec<String>)>,
     animation_time: Option<f64>,
     window_position: Option<[i32; 2]>,
+    interaction_test_record: Option<PathBuf>,
+    interaction_test_play: Option<PathBuf>,
 }
 
 static CONFIG: OnceLock<Parsed> = OnceLock::new();
@@ -77,6 +84,8 @@ pub fn configure(c: AppConfig) {
         bindings,
         animation_time: c.animation_time,
         window_position: c.window_position,
+        interaction_test_record: c.interaction_test_record,
+        interaction_test_play: c.interaction_test_play,
     });
 }
 
@@ -108,6 +117,16 @@ pub fn animation_time() -> Option<f64> {
 /// `--position`, if given.
 pub fn window_position() -> Option<[i32; 2]> {
     CONFIG.get().and_then(|c| c.window_position)
+}
+
+/// `--interaction-test-record`, if given.
+pub fn interaction_test_record() -> Option<PathBuf> {
+    CONFIG.get().and_then(|c| c.interaction_test_record.clone())
+}
+
+/// `--interaction-test-play`, if given.
+pub fn interaction_test_play() -> Option<PathBuf> {
+    CONFIG.get().and_then(|c| c.interaction_test_play.clone())
 }
 
 /// The screenshot filename template in effect.

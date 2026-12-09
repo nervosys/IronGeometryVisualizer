@@ -10,6 +10,8 @@ pub enum AntiAliasing {
     Fxaa,
     /// Supersampling (render at 2x and downsample).
     Ssaa,
+    /// Temporal anti-aliasing (Halton(2,3) subpixel jitter + progressive accumulation).
+    Taa,
 }
 
 /// Translucency blending mode (F3D `-p`, `--blending`, key P and `cycle_blending`).

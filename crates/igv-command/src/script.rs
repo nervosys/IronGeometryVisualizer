@@ -115,6 +115,7 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "set_camera",
     "add_files",
     "add_files_or_set_hdri",
+    "open_file_dialog",
     "take_screenshot",
     "screenshot",
     "render",
@@ -183,7 +184,7 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             };
             one(target, json!({}))
         }
-        "remove_current_file_group" | "add_current_directories" => {
+        "remove_current_file_group" | "add_current_directories" | "open_file_dialog" => {
             argc(name, args, 0, 0).map_err(bad)?;
             one(name, json!({}))
         }

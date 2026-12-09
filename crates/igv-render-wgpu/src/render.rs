@@ -92,6 +92,52 @@ struct EnvKey {
     mtime: Option<std::time::SystemTime>,
 }
 
+const TAA_WINDOW_SAMPLES: u32 = 16;
+const TAA_OFFSCREEN_SAMPLES: u32 = 8;
+
+struct TaaState {
+    prev: Tex,
+    curr: Tex,
+    w: u32,
+    h: u32,
+    frame: u32,
+    key: u64,
+}
+
+fn halton(mut index: u32, base: u32) -> f64 {
+    let mut f = 1.0;
+    let mut r = 0.0;
+    let b = f64::from(base);
+    while index > 0 {
+        f /= b;
+        r += f * f64::from(index % base);
+        index /= base;
+    }
+    r
+}
+
+fn taa_key(scene: &Scene, camera: &Camera, options: &RenderOptions, w: u32, h: u32) -> u64 {
+    let mut buf = Vec::with_capacity(256);
+    buf.extend_from_slice(&scene.revision.to_le_bytes());
+    buf.extend_from_slice(&w.to_le_bytes());
+    buf.extend_from_slice(&h.to_le_bytes());
+    for v in camera.eye().to_array().into_iter().chain(camera.target().to_array()).chain(camera.up().to_array()) {
+        buf.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    match camera.projection {
+        igv_scene::Projection::Perspective { fov_y_deg } => {
+            buf.push(0);
+            buf.extend_from_slice(&fov_y_deg.to_bits().to_le_bytes());
+        }
+        igv_scene::Projection::Orthographic { height } => {
+            buf.push(1);
+            buf.extend_from_slice(&height.to_bits().to_le_bytes());
+        }
+    }
+    buf.extend_from_slice(format!("{options:?}").as_bytes());
+    igv_scene::fnv1a(&buf)
+}
+
 struct MeshEntry {
     geom: usize,
     mat: usize,
@@ -164,6 +210,9 @@ pub struct WgpuRenderer {
     shadow: Option<Tex>,
     frame_buf: wgpu::Buffer,
     shadow_frame_buf: wgpu::Buffer,
+    /// Render targets for temporal anti-aliasing (`--anti-aliasing=taa`): ping-pong history + convergence state.
+    taa: Option<TaaState>,
+    taa_buf: wgpu::Buffer,
     post_buf: wgpu::Buffer,
     bokeh_buf: wgpu::Buffer,
     grid_buf: wgpu::Buffer,
@@ -315,6 +364,7 @@ impl WgpuRenderer {
         let frame_buf = mk("frame", std::mem::size_of::<FrameUniform>() as u64, uni);
         let shadow_frame_buf = mk("shadow frame", std::mem::size_of::<FrameUniform>() as u64, uni);
         let post_buf = mk("post params", std::mem::size_of::<PostParams>() as u64, uni);
+        let taa_buf = mk("taa params", std::mem::size_of::<PostParams>() as u64, uni);
         let bokeh_buf = mk("bokeh params", std::mem::size_of::<PostParams>() as u64, uni);
         let grid_buf = mk("grid", std::mem::size_of::<GridUniform>() as u64, uni);
         let axes_grid_buf = mk("axes grid", std::mem::size_of::<AxesGridUniform>() as u64, uni);
@@ -347,6 +397,8 @@ impl WgpuRenderer {
             shadow: None,
             frame_buf,
             shadow_frame_buf,
+            taa: None,
+            taa_buf,
             post_buf,
             bokeh_buf,
             grid_buf,
@@ -584,6 +636,11 @@ impl WgpuRenderer {
         }
     }
 
+    /// Whether TAA is actively accumulating additional Halton jitter samples for the current static view.
+    pub fn taa_converging(&self) -> bool {
+        self.taa.as_ref().is_some_and(|t| t.frame > 0 && t.frame < TAA_WINDOW_SAMPLES)
+    }
+
     /// Build every pipeline for `format` now instead of on first use (avoids a first-frame hitch), and surface
     /// shader or pipeline validation errors early.
     pub fn prepare_pipelines(&mut self, format: wgpu::TextureFormat) -> Result<(), RenderError> {
@@ -603,6 +660,7 @@ impl WgpuRenderer {
             PipeKey::Sky { depth: false },
             PipeKey::BokehDir,
             PipeKey::BokehRhomboid,
+            PipeKey::Taa,
             PipeKey::Tonemap,
             PipeKey::DisplayDepth,
             PipeKey::OitComposite,
@@ -1128,10 +1186,40 @@ impl WgpuRenderer {
         }
         let (iw, ih) = (w * ss, h * ss);
         let ps = ss as f32;
+        let use_taa = options.anti_aliasing == AntiAliasing::Taa && self.mirror.is_none();
         let use_fxaa = options.anti_aliasing == AntiAliasing::Fxaa || (want_ssaa && ss == 1);
-        match (ss, use_fxaa) {
-            (2, _) => approx.push("SSAA 2x2 box downsample".into()),
-            (_, true) => approx.push("FXAA post-process".into()),
+        let taa_frame = if use_taa {
+            let key = taa_key(scene, camera, options, w, h);
+            let rt = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            if self.taa.as_ref().is_none_or(|t| t.w != w || t.h != h) {
+                self.taa = Some(TaaState {
+                    prev: make_tex(&self.device, "taa prev", w, h, LDR_FORMAT, rt),
+                    curr: make_tex(&self.device, "taa curr", w, h, LDR_FORMAT, rt),
+                    w,
+                    h,
+                    frame: 0,
+                    key,
+                });
+            }
+            let t = self.taa.as_mut().expect("taa");
+            if t.key != key {
+                t.key = key;
+                t.frame = 0;
+            }
+            t.frame
+        } else {
+            if self.mirror.is_none() {
+                self.taa = None;
+            }
+            0
+        };
+        match (ss, use_fxaa, use_taa) {
+            (2, _, _) => approx.push("SSAA 2x2 box downsample".into()),
+            (_, true, _) => approx.push("FXAA post-process".into()),
+            (_, _, true) => approx.push(format!(
+                "TAA temporal anti-aliasing (Halton(2,3) jitter, sample {}/{TAA_WINDOW_SAMPLES})",
+                (taa_frame + 1).min(TAA_WINDOW_SAMPLES)
+            )),
             _ => {}
         }
 
@@ -1222,7 +1310,14 @@ impl WgpuRenderer {
             far = far.max((bounds.center() - eye).length() + diag * 8.0);
         }
         let aspect = f64::from(w) / f64::from(h);
-        let proj = camera.proj(aspect, near, far);
+        let mut proj = camera.proj(aspect, near, far);
+        if use_taa && taa_frame > 0 && taa_frame < TAA_WINDOW_SAMPLES {
+            let ox = halton(taa_frame, 2) - 0.5;
+            let oy = halton(taa_frame, 3) - 0.5;
+            let jx = ox * 2.0 / f64::from(w);
+            let jy = -oy * 2.0 / f64::from(h);
+            proj = DMat4::from_translation(DVec3::new(jx, jy, 0.0)) * proj;
+        }
         let ortho = matches!(camera.projection, igv_scene::Projection::Orthographic { .. });
         let view_rot3 = DMat3::from_mat4(view_m);
         let view_rot = DMat4::from_mat3(view_rot3);
@@ -1764,6 +1859,9 @@ impl WgpuRenderer {
                     p.ensure(d, l, PipeKey::BokehRhomboid);
                 }
             }
+            if use_taa {
+                p.ensure(d, l, PipeKey::Taa);
+            }
             if options.axes {
                 p.ensure(d, l, PipeKey::Axes);
             }
@@ -1873,7 +1971,7 @@ impl WgpuRenderer {
                     ToneMapping::Aces => 1,
                     ToneMapping::Khronos => 2,
                 },
-                (options.seed & 0x3ff) as u32,
+                (if use_taa { options.seed.wrapping_add(u64::from(taa_frame)) } else { options.seed } & 0x3ff) as u32,
             ],
             override_color: [oc[0], oc[1], oc[2], opacity_override.unwrap_or(1.0)],
             override_mr: [
@@ -1929,6 +2027,17 @@ impl WgpuRenderer {
             texel: [1.0 / iw as f32, 1.0 / ih as f32, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post));
+        if use_taa {
+            let weight = if taa_frame == 0 {
+                1.0
+            } else if taa_frame < TAA_WINDOW_SAMPLES {
+                1.0 / (taa_frame + 1) as f32
+            } else {
+                0.0
+            };
+            let tp = PostParams { target_srgb: 0, mode: 0, a: 0, b: 0, texel: [weight, 0.0, 0.0, 0.0] };
+            self.queue.write_buffer(&self.taa_buf, 0, bytemuck::bytes_of(&tp));
+        }
         if blur_sky {
             let scaled_coc = blur_coc * ps;
             let step = 2.0 / scaled_coc.max(8.0);
@@ -2152,7 +2261,26 @@ impl WgpuRenderer {
                 ],
             })
         };
-        let final_bg = post_bg(&targets.ldr.view, &targets.ldr.view);
+        let (taa_bg, final_src_view) = if use_taa {
+            let t = self.taa.as_ref().expect("taa");
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa bg"),
+                layout: &self.layouts.post,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.taa_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&targets.ldr.view),
+                    },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&t.prev.view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&d.clamp_sampler) },
+                ],
+            });
+            (Some(bg), &t.curr.view)
+        } else {
+            (None, &targets.ldr.view)
+        };
+        let final_bg = post_bg(final_src_view, final_src_view);
         let vol_bg = volume_frame.as_ref().and_then(|_| {
             let lut = self.cmaps.get(&self.cmap_key).map_or(&d.dummy_lut, |c| &c.1);
             self.volumes.bind_group(device, &targets.depth.view, lut)
@@ -2620,6 +2748,26 @@ impl WgpuRenderer {
                 pass.draw(0..12, 0..1);
             }
         }
+        if let Some(bg) = &taa_bg {
+            let t = self.taa.as_ref().expect("taa");
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.curr.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipes.get(PipeKey::Taa));
+            pass.set_bind_group(0, bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
         {
             let mode = if ss == 2 {
                 FinalMode::Downsample
@@ -2698,11 +2846,21 @@ impl WgpuRenderer {
             );
         }
         self.queue.submit([enc.finish()]);
+        let samples_out = if use_taa {
+            let t = self.taa.as_mut().expect("taa");
+            std::mem::swap(&mut t.prev, &mut t.curr);
+            if t.frame < TAA_WINDOW_SAMPLES {
+                t.frame += 1;
+            }
+            t.frame
+        } else {
+            ss * ss
+        };
         tm("submitted", t0);
 
         Ok(FrameMeta {
             backend: self.backend_name(),
-            samples: ss * ss,
+            samples: samples_out,
             denoised: false,
             frame_ms: t0.elapsed().as_secs_f64() * 1000.0,
             approximations: approx,
@@ -3038,17 +3196,39 @@ impl WgpuRenderer {
             (t.tex.clone(), t.view.clone())
         };
         let buf = self.readback.as_ref().expect("readback").buf.clone();
-        let mut meta = self.render_checked(
-            scene,
-            camera,
-            options,
-            &view,
-            wgpu::TextureFormat::Rgba8Unorm,
-            w,
-            h,
-            false,
-            Some((&tex, &buf, bpr)),
-        )?;
+        let mut meta = if options.anti_aliasing == AntiAliasing::Taa && self.mirror.is_none() {
+            if let Some(t) = &mut self.taa {
+                t.frame = 0;
+            }
+            let mut last = None;
+            for i in 0..TAA_OFFSCREEN_SAMPLES {
+                let rb = if i + 1 == TAA_OFFSCREEN_SAMPLES { Some((&tex, &buf, bpr)) } else { None };
+                last = Some(self.render_checked(
+                    scene,
+                    camera,
+                    options,
+                    &view,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    w,
+                    h,
+                    false,
+                    rb,
+                )?);
+            }
+            last.expect("taa samples > 0")
+        } else {
+            self.render_checked(
+                scene,
+                camera,
+                options,
+                &view,
+                wgpu::TextureFormat::Rgba8Unorm,
+                w,
+                h,
+                false,
+                Some((&tex, &buf, bpr)),
+            )?
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         let size = u64::from(bpr) * u64::from(h);
         buf.slice(..size).map_async(wgpu::MapMode::Read, move |r| {

@@ -88,6 +88,12 @@ struct Cli {
     /// Largest image error that still passes --reference (F3D --reference-threshold; default 0.04).
     #[arg(long = "reference-threshold")]
     reference_threshold: Option<f64>,
+    /// Record interactive commands to this log file for later replay (F3D --interaction-test-record).
+    #[arg(long = "interaction-test-record")]
+    interaction_test_record: Option<PathBuf>,
+    /// Play back an interaction log recorded by --interaction-test-record (or F3D script lines) (F3D --interaction-test-play).
+    #[arg(long = "interaction-test-play")]
+    interaction_test_play: Option<PathBuf>,
     /// Run an MCP / JSON-RPC server on stdin/stdout for agents.
     #[arg(long)]
     mcp: bool,
@@ -307,7 +313,7 @@ struct Cli {
     /// Tone mapping (F3D -t/--tone-mapping). Bare flag = aces; or give none, aces, khronos.
     #[arg(long = "tone-mapping", short = 't', num_args = 0..=1, default_missing_value = "aces")]
     tone_mapping: Option<String>,
-    /// Anti-aliasing (F3D -a/--anti-aliasing). Bare flag = fxaa; or none, fxaa, ssaa.
+    /// Anti-aliasing (F3D -a/--anti-aliasing). Bare flag = fxaa; or none, fxaa, ssaa, taa.
     #[arg(long = "anti-aliasing", short = 'a', num_args = 0..=1, default_missing_value = "fxaa")]
     anti_aliasing: Option<String>,
     /// Translucency blending mode: none, ddp, sort, sort_cpu or stochastic (F3D -p/--blending; bare flag = ddp).
@@ -1127,6 +1133,22 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
             return Ok(());
         }
     }
+    if let Some(log_path) = &cli.interaction_test_play {
+        let report = session.play_interaction_log(log_path)?;
+        emit(cli, "interaction_test_play", &json!(report));
+        if !cli.json {
+            for line in &report.output {
+                if cli.mcp {
+                    eprintln!("{line}");
+                } else {
+                    println!("{line}");
+                }
+            }
+        }
+        if report.exit {
+            return Ok(());
+        }
+    }
 
     if cli.mcp {
         return igv_agent::serve_stdio(&mut session).map_err(|e| CommandError::new("io_error", e.to_string()));
@@ -1164,6 +1186,8 @@ fn run_window(cli: &Cli, cfg: &config::Applied, session: Session) -> Result<(), 
         bindings: cfg.bindings.clone(),
         animation_time: cli.animation_time,
         window_position,
+        interaction_test_record: cli.interaction_test_record.clone(),
+        interaction_test_play: cli.interaction_test_play.clone(),
     });
     igv_app::run_with_files(session, cli.files.clone(), deferred, |session, open| {
         if let Some(result) = open {
@@ -1599,5 +1623,10 @@ mod tests {
         assert_eq!(p2["unlit"], false);
         assert!(options_patch(&cli(&["--blending=nope"])).is_err());
         assert!(options_patch(&cli(&["--textures-transform=bad"])).is_err());
+        // TAA and interaction test flags.
+        let c3 = cli(&["-a=taa", "--interaction-test-record=rec.log", "--interaction-test-play=play.log"]);
+        assert_eq!(options_patch(&c3).unwrap()["anti_aliasing"], "taa");
+        assert_eq!(c3.interaction_test_record.as_deref(), Some(std::path::Path::new("rec.log")));
+        assert_eq!(c3.interaction_test_play.as_deref(), Some(std::path::Path::new("play.log")));
     }
 }
