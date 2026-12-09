@@ -35,7 +35,8 @@ struct Material {
     vec4 mrIorTr;     // metallic, roughness, ior, transmission
     vec4 ccAlphaNs;   // clearcoat, clearcoat roughness, alpha cutoff, normal scale
     ivec4 tex;        // base colour, metallic-roughness, normal, emissive (-1 = none, else index into textures[])
-    uvec4 misc;       // x = alpha mode (0 opaque, 1 mask, 2 blend)
+    uvec4 misc;       // x = alpha mode (0 opaque, 1 mask, 2 blend), y = bit0 unlit
+    vec4 volAtten;    // xyz = Beer-Lambert absorption coefficient sigma_a (-ln(color)/distance), w = thickness
     vec4 uvXf[10];    // KHR_texture_transform rows per slot: base, mr, normal, occlusion, emissive
 };
 
@@ -103,6 +104,7 @@ struct HitPayload {
     vec3 albedo; float metallic;
     vec3 emission; float roughness;
     vec4 matB;                   // transmission, ior, clearcoat, clearcoat roughness
+    vec4 volAtten;               // xyz = Beer-Lambert sigma_a, w = thickness
     uint seed;
 };
 

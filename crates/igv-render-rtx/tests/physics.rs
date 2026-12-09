@@ -368,3 +368,120 @@ fn light_intensity_scales_default_lighting() {
     drop(r);
     assert_no_validation_errors();
 }
+
+#[test]
+fn rough_transmission_and_volume_absorption() {
+    let Some((_g, mut r)) = renderer() else { return };
+    let cam = Camera {
+        eye: [0.0, 0.0, 4.0],
+        target: [0.0; 3],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection::Perspective { fov_y_deg: 40.0 },
+    };
+
+    // 1. White furnace for rough dielectric glass (roughness 0.35): energy-conserving (~0.5).
+    let mut o_furn = opts(96, 96, 256);
+    o_furn.tone_mapping = ToneMapping::None;
+    o_furn.hdri_file = Some(write_const_hdr("furnace_rough_0.5.hdr", 0.5));
+    o_furn.hdri_skybox = true;
+    o_furn.max_bounces = 8;
+    let mut s_rough = Scene::new("rough_furnace");
+    s_rough.materials.push(PbrMaterial {
+        base_color: [1.0; 4],
+        transmission: 1.0,
+        roughness: 0.35,
+        ior: 1.5,
+        ..Default::default()
+    });
+    s_rough.add_mesh(uv_sphere(1.0, 64, 32), Some(0));
+    let out_furn = r.render(&s_rough, &cam, &o_furn).expect("rough glass furnace");
+    let (mean_f, _, _) = mean_linear_disc(&out_furn.image, 26.0);
+    println!("rough glass (r=0.35) furnace: mean {mean_f:.4}");
+    assert!((mean_f - 0.5).abs() < 0.03, "rough glass furnace energy conservation: {mean_f}");
+    assert!(out_furn.meta.approximations.iter().any(|a| a.contains("Beer-Lambert")));
+
+    // 2. Rough glass blurs a high-contrast background differently from smooth glass.
+    let mut o_bg = opts(96, 96, 64);
+    o_bg.tone_mapping = ToneMapping::None;
+    o_bg.background = [0.0, 0.0, 0.0, 1.0];
+    let mk_backdrop = |roughness: f32, atten_color: [f32; 3], atten_dist: f32| {
+        let mut s = Scene::new("backdrop");
+        s.materials.push(PbrMaterial {
+            base_color: [1.0; 4],
+            transmission: 1.0,
+            roughness,
+            ior: 1.5,
+            attenuation_color: atten_color,
+            attenuation_distance: atten_dist,
+            thickness: 2.0,
+            ..Default::default()
+        });
+        // Bright white emissive half-wall behind the glass sphere.
+        s.materials.push(PbrMaterial {
+            emissive: [2.0, 2.0, 2.0],
+            base_color: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        s.add_mesh(uv_sphere(0.9, 64, 32), Some(0));
+        s.add_mesh(quad([0.0, -3.0, -2.5], [4.0, 0.0, 0.0], [0.0, 6.0, 0.0]), Some(1));
+        s
+    };
+    let smooth = r.render(&mk_backdrop(0.0, [1.0; 3], f32::INFINITY), &cam, &o_bg).expect("smooth");
+    let frosted = r.render(&mk_backdrop(0.45, [1.0; 3], f32::INFINITY), &cam, &o_bg).expect("frosted");
+    let diffs = smooth
+        .image
+        .rgba8
+        .chunks_exact(4)
+        .zip(frosted.image.rgba8.chunks_exact(4))
+        .filter(|(a, b)| (i32::from(a[0]) - i32::from(b[0])).abs() > 12)
+        .count();
+    assert!(diffs > 200, "rough transmission should visually blur compared to smooth glass ({diffs} px)");
+
+    // 3. Beer-Lambert volume absorption tints transmitted light by attenuation_color and deepens with shorter distance.
+    let mut o_abs = opts(96, 96, 64);
+    o_abs.tone_mapping = ToneMapping::None;
+    o_abs.hdri_file = Some(write_const_hdr("furnace_abs_1.0.hdr", 0.8));
+    o_abs.hdri_skybox = true;
+    let avg_rgb = |img: &igv_scene::Image| -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        let mut n = 0.0;
+        let (cx, cy) = (img.width as f64 * 0.5, img.height as f64 * 0.5);
+        for y in 0..img.height {
+            for x in 0..img.width {
+                let dx = x as f64 + 0.5 - cx;
+                let dy = y as f64 + 0.5 - cy;
+                if dx * dx + dy * dy <= 20.0 * 20.0 {
+                    let i = ((y * img.width + x) * 4) as usize;
+                    for c in 0..3 {
+                        sum[c] += f64::from(img.rgba8[i + c]) / 255.0;
+                    }
+                    n += 1.0;
+                }
+            }
+        }
+        [sum[0] / n, sum[1] / n, sum[2] / n]
+    };
+    let mk_sphere = |atten_dist: f32| {
+        let mut s = Scene::new("abs");
+        s.materials.push(PbrMaterial {
+            base_color: [1.0; 4],
+            transmission: 1.0,
+            roughness: 0.0,
+            ior: 1.5,
+            attenuation_color: [0.05, 0.9, 0.05],
+            attenuation_distance: atten_dist,
+            thickness: 2.0,
+            ..Default::default()
+        });
+        s.add_mesh(uv_sphere(1.0, 64, 32), Some(0));
+        s
+    };
+    let mild = avg_rgb(&r.render(&mk_sphere(2.5), &cam, &o_abs).expect("mild").image);
+    let deep = avg_rgb(&r.render(&mk_sphere(0.6), &cam, &o_abs).expect("deep").image);
+    println!("Beer-Lambert mild RGB {mild:?}, deep RGB {deep:?}");
+    assert!(deep[1] > deep[0] * 1.6 && deep[1] > deep[2] * 1.6, "green dominates absorbed glass: {deep:?}");
+    assert!(deep[0] < mild[0] * 0.7, "shorter attenuation_distance absorbs more red: mild={mild:?} deep={deep:?}");
+
+    drop(r);
+    assert_no_validation_errors();
+}

@@ -263,6 +263,26 @@ pub enum AlphaMode {
     Blend,
 }
 
+fn default_attenuation_color() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_attenuation_distance() -> f32 {
+    f32::INFINITY
+}
+
+mod serde_attenuation_distance {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+        if v.is_finite() { s.serialize_f32(*v) } else { s.serialize_none() }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+        Ok(Option::<f32>::deserialize(d)?.unwrap_or(f32::INFINITY))
+    }
+}
+
 /// glTF 2.0 metal-roughness material with common `KHR_materials_*` extensions. Texture fields index
 /// `Scene::textures`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -276,6 +296,15 @@ pub struct PbrMaterial {
     pub emissive: [f32; 3],
     pub ior: f32,
     pub transmission: f32,
+    /// `KHR_materials_volume`: linear RGB colour reached at `attenuation_distance` (Beer-Lambert absorption).
+    #[serde(default = "default_attenuation_color")]
+    pub attenuation_color: [f32; 3],
+    /// `KHR_materials_volume`: world distance at which white light attenuates to `attenuation_color` (`inf` = none).
+    #[serde(default = "default_attenuation_distance", with = "serde_attenuation_distance")]
+    pub attenuation_distance: f32,
+    /// `KHR_materials_volume`: volume thickness factor (world units; 0 = thin-walled unless attenuation is set).
+    #[serde(default)]
+    pub thickness: f32,
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
     pub alpha_mode: AlphaMode,
@@ -461,6 +490,9 @@ impl Default for PbrMaterial {
             emissive: [0.0; 3],
             ior: 1.5,
             transmission: 0.0,
+            attenuation_color: [1.0, 1.0, 1.0],
+            attenuation_distance: f32::INFINITY,
+            thickness: 0.0,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
             alpha_mode: AlphaMode::Opaque,

@@ -26,4 +26,5 @@ void main() {
     pl.emission = m.emissive.rgb;
     pl.roughness = m.mrIorTr.y;
     pl.matB = vec4(0.0, m.mrIorTr.z, 0.0, 0.0);
+    pl.volAtten = vec4(0.0);
 }

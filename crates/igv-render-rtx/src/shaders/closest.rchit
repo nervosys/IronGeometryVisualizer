@@ -91,4 +91,5 @@ void main() {
     pl.emission = (m.misc.y & 1u) != 0u ? base.rgb : em;
     pl.roughness = clamp(rough, 0.0, 1.0);
     pl.matB = vec4(m.mrIorTr.w, m.mrIorTr.z, m.ccAlphaNs.x, m.ccAlphaNs.y);
+    pl.volAtten = m.volAtten;
 }

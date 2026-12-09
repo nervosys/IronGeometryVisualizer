@@ -111,6 +111,19 @@ pub(crate) fn convert_material(m: &Material, reqs: &mut TexRequests) -> PbrMater
     if let Some(v) = parse_f32(m, "transmission") {
         p.transmission = v;
     }
+    if let Some(v) = parse_f32(m, "attenuation_distance") {
+        p.attenuation_distance = v;
+    }
+    if let Some(v) = parse_f32(m, "thickness") {
+        p.thickness = v;
+    }
+    if let Some(s) = m.extras.get("attenuation_color") {
+        let trimmed = s.trim().trim_start_matches('[').trim_end_matches(']');
+        let parts: Vec<f32> = trimmed.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect();
+        if parts.len() == 3 && parts.iter().all(|x| x.is_finite()) {
+            p.attenuation_color = [parts[0].clamp(0.0, 1.0), parts[1].clamp(0.0, 1.0), parts[2].clamp(0.0, 1.0)];
+        }
+    }
     if let Some(v) = parse_f32(m, "clearcoat") {
         p.clearcoat = v;
     }

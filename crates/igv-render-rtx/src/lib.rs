@@ -67,6 +67,8 @@ struct GpuMaterial {
     cc_alpha_ns: [f32; 4],
     tex: [i32; 4],
     misc: [u32; 4],
+    /// Beer-Lambert volume absorption coefficient `sigma_a` (`-ln(attenuation_color) / attenuation_distance`) + thickness.
+    vol_atten: [f32; 4],
     /// `KHR_texture_transform` rows per slot (base, mr, normal, occlusion, emissive): `[a, b, tx, 0]`, `[c, d, ty, 0]`.
     uv_xf: [[f32; 4]; 10],
 }
@@ -142,8 +144,9 @@ struct Targets {
 
 /// The RTX path-tracing renderer.
 ///
-/// Approximations (all reported in `FrameMeta::approximations` when they apply): smooth-dielectric transmission without
-/// volumetric absorption, single-sided materials rendered double-sided, texture level 0 only, indirect radiance clamp,
+/// Approximations (all reported in `FrameMeta::approximations` when they apply): energy-conserving single-lobe rough
+/// dielectric transmission with single-medium Beer-Lambert absorption, single-sided materials rendered double-sided,
+/// texture level 0 only, indirect radiance clamp,
 /// table-based multiple-scattering compensation, point sets as sphere primitives, gaussian splats composited after the
 /// trace instead of path traced (`splats.rs`), and the spatial denoiser.
 pub struct RtxRenderer {
@@ -336,6 +339,15 @@ fn gpu_material(m: &PbrMaterial, opts: &RenderOptions, ntex: usize) -> GpuMateri
         ],
         tex: [t_base, t_mr, tex(m.normal_texture), tex(m.emissive_texture)],
         misc: [mode, u32::from(opts.unlit.unwrap_or(m.unlit)), 0, 0],
+        vol_atten: {
+            let d = m.attenuation_distance;
+            let sa = if d.is_finite() && d > 0.0 {
+                m.attenuation_color.map(|c| -(c.clamp(1e-6, 1.0)).ln() / d)
+            } else {
+                [0.0; 3]
+            };
+            [sa[0], sa[1], sa[2], if m.thickness.is_finite() { m.thickness.max(0.0) } else { 0.0 }]
+        },
         uv_xf: {
             let mut out = [[0.0; 4]; 10];
             for (i, mat) in m.uv_transforms.matrices().iter().enumerate() {
@@ -631,7 +643,7 @@ impl RtxRenderer {
             approx.push("single-sided materials are rendered double-sided (no back-face culling)".into());
         }
         if used_transmission {
-            approx.push("transmission is a smooth dielectric (roughness ignored), tinted by the base colour at each interface, no volume absorption".into());
+            approx.push("transmission uses GGX VNDF microfacet refraction/reflection with single-medium Beer-Lambert volume absorption (no nested medium stack)".into());
         }
         if used_unlit {
             approx.push("unlit (KHR_materials_unlit) surfaces act as emitters of their plain colour that absorb incoming light; exposure and tone mapping still apply".into());
