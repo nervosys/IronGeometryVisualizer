@@ -111,6 +111,7 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("ui.backdrop.opacity", "backdrop_opacity", Conv::Plain),
     ("ui.dpi_aware", "dpi_aware", Conv::Plain),
     ("ui.loader_progress", "loader_progress", Conv::Plain),
+    ("ui.animation_progress", "animation_progress", Conv::Plain),
     ("ui.scalar_bar", "scalar_bar", Conv::Plain),
 ];
 

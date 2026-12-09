@@ -314,6 +314,9 @@ pub struct RenderOptions {
     pub dpi_aware: bool,
     /// F3D `--loading-progress` (`ui.loader_progress`): show a progress bar while loading (window only).
     pub loader_progress: bool,
+    /// F3D `--animation-progress` (`ui.animation_progress`): show an animation progress bar (window only).
+    #[serde(default)]
+    pub animation_progress: bool,
     /// F3D `--edges`.
     pub edges: bool,
     /// Edge colour, linear RGB.
@@ -518,6 +521,7 @@ impl Default for RenderOptions {
             backdrop_opacity: 0.9,
             dpi_aware: false,
             loader_progress: false,
+            animation_progress: false,
             edges: false,
             edge_color: [0.0, 0.0, 0.0],
             // F3D's generic importer draws points 10 px wide unless `--point-size` says otherwise.

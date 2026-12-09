@@ -951,6 +951,27 @@ impl<'a> App<'a> {
         } else if let Some(p) = &self.pick_text {
             v.status_lines.push(p.clone());
         }
+        if o.animation_progress {
+            let tl = igv_command::Timeline::from_groups(&self.session.groups, self.session.playback.frame_rate);
+            if !tl.is_empty() {
+                let cur_pos = self.session.groups.current().and_then(|g| tl.position(g)).unwrap_or(0);
+                let frac = if tl.len() <= 1 {
+                    1.0
+                } else if let Some(t) = self.session.playback.time {
+                    let span = (tl.end() - tl.start()).max(1e-12);
+                    ((t - tl.start()) / span).clamp(0.0, 1.0) as f32
+                } else {
+                    cur_pos as f32 / (tl.len() - 1) as f32
+                };
+                let label = if tl.solver_time() {
+                    let t = self.session.playback.time.unwrap_or_else(|| tl.time(cur_pos));
+                    format!("{}/{}  t={t:.3}", cur_pos + 1, tl.len())
+                } else {
+                    format!("{}/{}", cur_pos + 1, tl.len())
+                };
+                v.animation_progress = Some((frac, label));
+            }
+        }
         if o.scene_hierarchy {
             let s = &self.session.scene;
             let items: Vec<ui::HierarchyItem> = s

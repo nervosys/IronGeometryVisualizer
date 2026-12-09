@@ -7,17 +7,54 @@ use serde_json::json;
 
 /// Resolve `--output`: `-` stays `-`; anything else goes through the filename template.
 pub fn resolve_output(cli: &Cli, out: &str) -> Result<String, CommandError> {
+    resolve_output_frame(cli, out, None)
+}
+
+/// Resolve `--output` with an optional animation frame number for `{frame}` / `{frame:W}`.
+pub fn resolve_output_frame(cli: &Cli, out: &str, frame: Option<u64>) -> Result<String, CommandError> {
     if out == "-" {
         return Ok("-".into());
     }
-    let ctx = TemplateCtx::new(&cli.files);
+    let mut ctx = TemplateCtx::new(&cli.files);
+    ctx.frame = frame;
     template::expand_fs(out, &ctx).map_err(|e| CommandError::new("invalid_params", format!("--output: {e}")))
 }
 
-/// Render and write the image to the `--output` target, then report.
+/// Render and write the image(s) to the `--output` target, then report.
+///
+/// When `--output` contains `{frame}` (or `{frame:W}`), exports every frame of the active snapshot / file-group
+/// timeline (starting from `--animation-time` if given) while keeping the camera fixed across frames.
 pub fn write_output(session: &mut Session, cli: &Cli) -> Result<(), CommandError> {
     let raw = cli.output.as_ref().map(|o| o.to_string_lossy().to_string()).unwrap_or_default();
+    if raw != "-" && template::has_frame_placeholder(&raw) {
+        return write_animation_frames(session, cli, &raw);
+    }
     let target = resolve_output(cli, &raw)?;
+    render_single_output(session, cli, &target)
+}
+
+fn write_animation_frames(session: &mut Session, cli: &Cli, raw: &str) -> Result<(), CommandError> {
+    let tl = igv_command::Timeline::from_groups(&session.groups, session.playback.frame_rate);
+    if tl.len() <= 1 {
+        let target = resolve_output_frame(cli, raw, Some(0))?;
+        return render_single_output(session, cli, &target);
+    }
+    let start = match cli.animation_time {
+        Some(t) => tl.frame_at(t),
+        None => 0,
+    };
+    for (exported, pos) in (start..tl.len()).enumerate() {
+        let group_idx = tl.group(pos);
+        if session.groups.current() != Some(group_idx) {
+            session.execute("load_file_group", json!({"index": group_idx, "keep_camera": true}))?;
+        }
+        let target = resolve_output_frame(cli, raw, Some(exported as u64))?;
+        render_single_output(session, cli, &target)?;
+    }
+    Ok(())
+}
+
+fn render_single_output(session: &mut Session, cli: &Cli, target: &str) -> Result<(), CommandError> {
     let to_stdout = target == "-";
     let mut p = json!({});
     if !to_stdout {
@@ -48,7 +85,7 @@ pub fn write_output(session: &mut Session, cli: &Cli) -> Result<(), CommandError
         let m = &r["meta"];
         eprintln!(
             "igv: wrote {} ({}x{}, {} backend, {} spp{}, {:.1} ms)",
-            if to_stdout { "PNG to stdout" } else { &target },
+            if to_stdout { "PNG to stdout" } else { target },
             r["width"],
             r["height"],
             m["backend"].as_str().unwrap_or("?"),
@@ -216,5 +253,29 @@ mod tests {
         let second = resolve_output(&cli, &unique.to_string_lossy()).unwrap();
         assert!(second.ends_with("-02.png"), "{second}");
         let _ = std::fs::remove_file(first);
+    }
+
+    #[test]
+    fn frame_template_exports_animation_sequence() {
+        let dir = std::env::temp_dir().join(format!("igv-cli-frames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let colour = Arc::new(Mutex::new([40u8, 120, 220]));
+        let mut session = Session::new(Arc::new(AnyFile));
+        session.add_backend("wgpu", Box::new(Colour(colour)));
+        session.options.width = 16;
+        session.options.height = 16;
+        for f in ["f0.stl", "f1.stl", "f2.stl"] {
+            session.add_path(std::path::Path::new(f)).unwrap();
+        }
+        session.execute("load_file_group", json!({"index": 0})).unwrap();
+        let pattern = dir.join("anim_{frame:3}.png");
+        let cli = Cli::try_parse_from(["igv", "f0.stl", "f1.stl", "f2.stl", "-o", pattern.to_str().unwrap()]).unwrap();
+        write_output(&mut session, &cli).unwrap();
+        assert!(dir.join("anim_000.png").is_file());
+        assert!(dir.join("anim_001.png").is_file());
+        assert!(dir.join("anim_002.png").is_file());
+        assert!(!dir.join("anim_003.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -279,6 +279,11 @@ fn padded(value: u64, width: Option<&str>) -> String {
     }
 }
 
+/// True when `template` contains a `{frame}` or `{frame:W}` placeholder (triggers multi-frame animation export).
+pub fn has_frame_placeholder(template: &str) -> bool {
+    tokenize(template).iter().any(|t| matches!(t, Token::Var(name, _, _) if name == "frame"))
+}
+
 /// Expand every variable except `{n}`; `n_value` fills `{n}` (left as written when `None`).
 fn expand_tokens(tokens: &[Token], ctx: &TemplateCtx, n_value: Option<u64>) -> String {
     let mut out = String::new();

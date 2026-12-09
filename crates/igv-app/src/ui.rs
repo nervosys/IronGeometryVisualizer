@@ -121,6 +121,8 @@ pub struct ViewInfo {
     pub style: UiStyle,
     /// A file is being loaded (`--loading-progress`): its name, shown with a moving bar.
     pub loading: Option<String>,
+    /// Animation progress bar (`fraction in [0, 1]`, status text) when `--animation-progress` is enabled.
+    pub animation_progress: Option<(f32, String)>,
     /// `--axes-grid` tick and axis-name labels, in window pixels (see `igv_render_wgpu::axes_grid`).
     pub axes_labels: Vec<igv_render_wgpu::axes_grid::ScreenLabel>,
     /// Scalar bar title and value label anchors, in window pixels (see `igv_render_wgpu::scalar_bar`).
@@ -292,6 +294,21 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> UiActions {
                         ui_.label(RichText::new(&t.text).monospace().color(v.style.font));
                     });
                 }
+            });
+    }
+
+    if let Some((frac, label)) = &v.animation_progress {
+        let y_off = if v.scalar_bar.is_some() { -72.0 } else { -12.0 };
+        egui::Area::new(egui::Id::new("animation_progress"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, y_off])
+            .interactable(false)
+            .show(ctx, |ui| {
+                panel_frame(&v.style).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).desired_width(220.0));
+                        ui.label(RichText::new(label).monospace().small().color(v.style.font));
+                    });
+                });
             });
     }
 

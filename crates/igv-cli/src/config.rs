@@ -508,6 +508,7 @@ pub fn load_blocks(source: &Source, igv: &[PathBuf], f3d: &[PathBuf]) -> Result<
 const NAMES: &[(&str, &str)] = &[
     ("loading-progress", "ui.loader_progress"),
     ("animation-progress", "ui.animation_progress"),
+    ("animation-progress", "ui.animation_progress"),
     ("axis", "ui.axis"),
     ("x-color", "ui.x_color"),
     ("y-color", "ui.y_color"),

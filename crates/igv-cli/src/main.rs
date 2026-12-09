@@ -216,6 +216,9 @@ struct Cli {
     /// Show a progress bar while loading (F3D --loading-progress).
     #[arg(long = "loading-progress")]
     loading_progress: bool,
+    /// Show an animation progress bar in the window (F3D --animation-progress).
+    #[arg(long = "animation-progress")]
+    animation_progress: bool,
     /// TrueType or OpenType font for the overlay text, e.g. for non-ASCII file names (F3D --font-file).
     #[arg(long = "font-file")]
     font_file: Option<String>,
@@ -535,6 +538,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.scene_hierarchy, "scene_hierarchy"),
         (cli.notifications, "notifications"),
         (cli.loading_progress, "loader_progress"),
+        (cli.animation_progress, "animation_progress"),
         (cli.dpi_aware, "dpi_aware"),
         (cli.flow_animation, "flow_animation"),
         (cli.volume, "volume"),
@@ -1623,9 +1627,16 @@ mod tests {
         assert_eq!(p2["unlit"], false);
         assert!(options_patch(&cli(&["--blending=nope"])).is_err());
         assert!(options_patch(&cli(&["--textures-transform=bad"])).is_err());
-        // TAA and interaction test flags.
-        let c3 = cli(&["-a=taa", "--interaction-test-record=rec.log", "--interaction-test-play=play.log"]);
-        assert_eq!(options_patch(&c3).unwrap()["anti_aliasing"], "taa");
+        // TAA, animation progress, and interaction test flags.
+        let c3 = cli(&[
+            "-a=taa",
+            "--animation-progress",
+            "--interaction-test-record=rec.log",
+            "--interaction-test-play=play.log",
+        ]);
+        let p3 = options_patch(&c3).unwrap();
+        assert_eq!(p3["anti_aliasing"], "taa");
+        assert_eq!(p3["animation_progress"], true);
         assert_eq!(c3.interaction_test_record.as_deref(), Some(std::path::Path::new("rec.log")));
         assert_eq!(c3.interaction_test_play.as_deref(), Some(std::path::Path::new("play.log")));
     }
