@@ -1,0 +1,13 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "common.glsl"
+
+layout(location = 0) rayPayloadInEXT HitPayload pl;
+hitAttributeEXT vec2 splatAttr;
+
+void main() {
+    float alpha = clamp(splatAttr.x, 0.0, 1.0);
+    if (alpha >= 0.999) return;
+    uint h = pl.seed ^ (gl_InstanceCustomIndexEXT * 747796405u) ^ (uint(gl_PrimitiveID) * 2891336453u);
+    if (hashToFloat(h) > alpha) ignoreIntersectionEXT;
+}

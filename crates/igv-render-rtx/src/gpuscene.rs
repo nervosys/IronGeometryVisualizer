@@ -30,16 +30,24 @@ pub struct PointsGpu {
     pub blas: Option<Accel>,
 }
 
+pub struct SplatsGpu {
+    pub base: u32,
+    pub count: u32,
+    pub blas: Option<Accel>,
+}
+
 /// What the cached geometry was built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeomKey {
     pub revision: u64,
     pub meshes: usize,
     pub points: usize,
+    pub splats: usize,
     pub textures: usize,
     pub vertices: usize,
     pub indices: usize,
     pub point_count: usize,
+    pub splat_count: usize,
     pub checksum: u64,
     pub point_size_bits: u32,
 }
@@ -85,6 +93,27 @@ impl GeomKey {
             }
             h = fnv_step(h, u64::from(p.colors.is_some()));
         }
+        let mut splat_count = 0;
+        for sp in &scene.splats {
+            let n = sp
+                .positions
+                .len()
+                .min(sp.scales.len())
+                .min(sp.rotations.len())
+                .min(sp.opacities.len())
+                .min(sp.colors.len());
+            splat_count += n;
+            let stride = (n / 128).max(1);
+            for i in (0..n).step_by(stride) {
+                for c in sp.positions[i].into_iter().chain(sp.scales[i]).chain(sp.rotations[i]).chain(sp.colors[i]) {
+                    h = fnv_step(h, u64::from(c.to_bits()));
+                }
+                h = fnv_step(h, u64::from(sp.opacities[i].to_bits()));
+            }
+            for c in sp.origin {
+                h = fnv_step(h, c.to_bits());
+            }
+        }
         for t in &scene.textures {
             h = fnv_step(h, u64::from(t.width) << 32 | u64::from(t.height));
             h = fnv_step(h, t.rgba8.len() as u64);
@@ -98,10 +127,12 @@ impl GeomKey {
             revision: scene.revision,
             meshes: scene.meshes.len(),
             points: scene.points.len(),
+            splats: scene.splats.len(),
             textures: scene.textures.len(),
             vertices,
             indices,
             point_count,
+            splat_count,
             checksum: h,
             point_size_bits: point_size.to_bits(),
         }
@@ -114,8 +145,10 @@ pub struct GpuGeometry {
     pub indices: Buffer,
     pub aabbs: Buffer,
     pub pcolors: Buffer,
+    pub splat_data: Buffer,
     pub meshes: Vec<MeshGpu>,
     pub points: Vec<PointsGpu>,
+    pub splats: Vec<SplatsGpu>,
     /// Index 0 is a 1x1 white dummy; scene texture `i` is at `i + 1`.
     pub textures: Vec<Image>,
     /// Human-readable notes about data that had to be repaired or skipped.
@@ -320,6 +353,89 @@ impl GpuGeometry {
             }
         })?;
 
+        // ---- splats (ellipsoid AABB BLAS for secondary rays & shadows) ----
+        let mut splats: Vec<SplatsGpu> = Vec::with_capacity(scene.splats.len());
+        let mut total_sp: u64 = 0;
+        for sp in &scene.splats {
+            let n = sp
+                .positions
+                .len()
+                .min(sp.scales.len())
+                .min(sp.rotations.len())
+                .min(sp.opacities.len())
+                .min(sp.colors.len());
+            splats.push(SplatsGpu { base: total_sp as u32, count: n as u32, blas: None });
+            total_sp += n as u64;
+        }
+        let splat_data = upload_buffer(
+            dev,
+            (total_sp * 64).max(64),
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            "splat data",
+            16,
+            |dst| {
+                if total_sp == 0 {
+                    dst.fill(0);
+                    return;
+                }
+                for (sp, g) in scene.splats.iter().zip(&splats) {
+                    let base = g.base as usize * 64;
+                    for i in 0..g.count as usize {
+                        let p = sp.positions[i];
+                        let op = if sp.opacities[i].is_finite() { sp.opacities[i].clamp(0.0, 1.0) } else { 0.0 };
+                        let sc = sp.scales[i].map(|v| if v.is_finite() { v.abs().max(1e-6) } else { 1e-6 });
+                        let k = if op > 0.004 { (2.0 * (op / 0.004).ln()).sqrt().clamp(0.5, 3.0) } else { 0.0 };
+                        let q = sp.rotations[i];
+                        let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+                        let q = if qn.is_finite() && qn > 1e-8 { q.map(|c| c / qn) } else { [1.0, 0.0, 0.0, 0.0] };
+                        let col = sp.colors[i].map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+                        let rec: [f32; 16] = [
+                            p[0], p[1], p[2], op, sc[0], sc[1], sc[2], k, q[0], q[1], q[2], q[3], col[0], col[1],
+                            col[2], 0.0,
+                        ];
+                        dst[base + i * 64..base + i * 64 + 64].copy_from_slice(bytemuck::cast_slice(&rec));
+                    }
+                }
+            },
+        )?;
+        let splat_aabbs = upload_buffer(
+            dev,
+            (total_sp * 24).max(24),
+            vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+            "splat aabbs",
+            16,
+            |dst| {
+                if total_sp == 0 {
+                    dst.fill(0);
+                    return;
+                }
+                for (sp, g) in scene.splats.iter().zip(&splats) {
+                    let base = g.base as usize * 24;
+                    for i in 0..g.count as usize {
+                        let p = sp.positions[i];
+                        let op = if sp.opacities[i].is_finite() { sp.opacities[i].clamp(0.0, 1.0) } else { 0.0 };
+                        let sc = sp.scales[i].map(|v| if v.is_finite() { v.abs().max(1e-6) } else { 1e-6 });
+                        let k = if op > 0.004 { (2.0 * (op / 0.004).ln()).sqrt().clamp(0.5, 3.0) } else { 0.0 };
+                        let q = sp.rotations[i];
+                        let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+                        let [r, x, y, z] =
+                            if qn.is_finite() && qn > 1e-8 { q.map(|c| c / qn) } else { [1.0, 0.0, 0.0, 0.0] };
+                        // Tight AABB of rotated ellipsoid: half-extent along each axis is Euclidean norm of row of R * diag(k * sc).
+                        let row0 = [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - r * z), 2.0 * (x * z + r * y)];
+                        let row1 = [2.0 * (x * y + r * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - r * x)];
+                        let row2 = [2.0 * (x * z - r * y), 2.0 * (y * z + r * x), 1.0 - 2.0 * (x * x + y * y)];
+                        let ext = |row: [f32; 3]| {
+                            k * ((row[0] * sc[0]).powi(2) + (row[1] * sc[1]).powi(2) + (row[2] * sc[2]).powi(2)).sqrt()
+                        };
+                        let (hx, hy, hz) = (ext(row0), ext(row1), ext(row2));
+                        let a = [p[0] - hx, p[1] - hy, p[2] - hz, p[0] + hx, p[1] + hy, p[2] + hz];
+                        dst[base + i * 24..base + i * 24 + 24].copy_from_slice(bytemuck::cast_slice(&a));
+                    }
+                }
+            },
+        )?;
+
         // ---- textures ----
         let mut textures: Vec<Image> = Vec::with_capacity(scene.textures.len() + 1);
         let mk = |w: u32, h: u32, srgb: bool, data: &[u8], name: &str| -> Result<Image, RenderError> {
@@ -354,6 +470,7 @@ impl GpuGeometry {
         enum Slot {
             Mesh(usize),
             Points(usize),
+            Splats(usize),
         }
         let mut slots: Vec<Slot> = Vec::new();
         for (i, g) in meshes.iter().enumerate() {
@@ -370,8 +487,22 @@ impl GpuGeometry {
         }
         for (i, g) in points.iter().enumerate() {
             if g.count > 0 {
-                inputs.push(BlasGeom::Aabbs { addr: aabbs.addr + u64::from(g.aabb_base) * 24, count: g.count });
+                inputs.push(BlasGeom::Aabbs {
+                    addr: aabbs.addr + u64::from(g.aabb_base) * 24,
+                    count: g.count,
+                    opaque: true,
+                });
                 slots.push(Slot::Points(i));
+            }
+        }
+        for (i, g) in splats.iter().enumerate() {
+            if g.count > 0 {
+                inputs.push(BlasGeom::Aabbs {
+                    addr: splat_aabbs.addr + u64::from(g.base) * 24,
+                    count: g.count,
+                    opaque: false,
+                });
+                slots.push(Slot::Splats(i));
             }
         }
         let built = build_blas_batch(dev, &inputs)?;
@@ -379,8 +510,9 @@ impl GpuGeometry {
             match slot {
                 Slot::Mesh(i) => meshes[i].blas = Some(a),
                 Slot::Points(i) => points[i].blas = Some(a),
+                Slot::Splats(i) => splats[i].blas = Some(a),
             }
         }
-        Ok(GpuGeometry { key, verts, indices, aabbs, pcolors, meshes, points, textures, notes })
+        Ok(GpuGeometry { key, verts, indices, aabbs, pcolors, splat_data, meshes, points, splats, textures, notes })
     }
 }

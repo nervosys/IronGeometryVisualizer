@@ -14,7 +14,7 @@ layout(location = 1) rayPayloadEXT ShadowPayload shp;
 bool occluded(vec3 o, vec3 d, float tmax) {
     shp.occluded = 1u;
     shp.seed = rngU();
-    traceRayEXT(tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, 0xFF, 2, 0, 1, o, 0.0, d, tmax, 1);
+    traceRayEXT(tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, 0xFF, 3, 0, 1, o, 0.0, d, tmax, 1);
     return shp.occluded != 0u;
 }
 
@@ -57,7 +57,10 @@ void main() {
     for (int it = 0; it < maxB + 32; it++) {
         hit.t = -1.0;
         hit.seed = rngU();
-        traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, ro, 0.0, rd, INF, 0);
+        // Primary rays (it == 0) trace meshes + points (mask 0x01) so direct-view splats keep exact analytic EWA
+        // compositing; secondary rays (reflections, refractions, GI) trace all geometry including splat ellipsoids.
+        uint rayMask = (it == 0) ? 0x01u : 0xFFu;
+        traceRayEXT(tlas, gl_RayFlagsNoneEXT, rayMask, 0, 0, 0, ro, 0.0, rd, INF, 0);
 
         if (hit.t < 0.0) {
             if (it == 0 || transOnly) {

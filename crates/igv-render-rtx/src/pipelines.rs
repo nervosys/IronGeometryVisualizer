@@ -17,7 +17,8 @@ macro_rules! spv {
 pub const MAX_TEXTURES: u32 = 16384;
 
 pub const RT_BINDING_LUT: u32 = 14;
-pub const RT_BINDING_TEXTURES: u32 = 15;
+pub const RT_BINDING_SPLATS: u32 = 15;
+pub const RT_BINDING_TEXTURES: u32 = 16;
 
 pub struct Pipelines {
     dev: Arc<DevShared>,
@@ -171,6 +172,7 @@ impl Pipelines {
             b(12, DT::STORAGE_BUFFER, 1),
             b(13, DT::UNIFORM_BUFFER, 1),
             b(RT_BINDING_LUT, DT::COMBINED_IMAGE_SAMPLER, 1),
+            b(RT_BINDING_SPLATS, DT::STORAGE_BUFFER, 1),
             b(RT_BINDING_TEXTURES, DT::COMBINED_IMAGE_SAMPLER, max_tex),
         ];
         let mut flags = vec![vk::DescriptorBindingFlags::empty(); bindings.len()];
@@ -196,7 +198,7 @@ impl Pipelines {
         let pool_sizes = [
             vk::DescriptorPoolSize { ty: DT::ACCELERATION_STRUCTURE_KHR, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: DT::STORAGE_IMAGE, descriptor_count: 3 },
-            vk::DescriptorPoolSize { ty: DT::STORAGE_BUFFER, descriptor_count: 8 },
+            vk::DescriptorPoolSize { ty: DT::STORAGE_BUFFER, descriptor_count: 9 },
             vk::DescriptorPoolSize { ty: DT::UNIFORM_BUFFER, descriptor_count: 1 },
             vk::DescriptorPoolSize { ty: DT::COMBINED_IMAGE_SAMPLER, descriptor_count: max_tex + 2 },
         ];
@@ -215,6 +217,10 @@ impl Pipelines {
             let sahit = Module::new(dev, spv!("shadow_any.spv"), "shadow any hit")?;
             let pint = Module::new(dev, spv!("points_int.spv"), "points intersection")?;
             let pchit = Module::new(dev, spv!("points_chit.spv"), "points closest hit")?;
+            let sint = Module::new(dev, spv!("splats_int.spv"), "splats intersection")?;
+            let sahit_s = Module::new(dev, spv!("splats_any.spv"), "splats any hit")?;
+            let ssahit = Module::new(dev, spv!("splats_shadow.spv"), "splats shadow any hit")?;
+            let schit = Module::new(dev, spv!("splats_chit.spv"), "splats closest hit")?;
             let stage = |s: vk::ShaderStageFlags, m: &Module<'_>| {
                 vk::PipelineShaderStageCreateInfo::default().stage(s).module(m.m).name(c"main")
             };
@@ -227,6 +233,10 @@ impl Pipelines {
                 stage(vk::ShaderStageFlags::ANY_HIT_KHR, &sahit),     // 5
                 stage(vk::ShaderStageFlags::INTERSECTION_KHR, &pint), // 6
                 stage(vk::ShaderStageFlags::CLOSEST_HIT_KHR, &pchit), // 7
+                stage(vk::ShaderStageFlags::INTERSECTION_KHR, &sint), // 8
+                stage(vk::ShaderStageFlags::ANY_HIT_KHR, &sahit_s),   // 9
+                stage(vk::ShaderStageFlags::ANY_HIT_KHR, &ssahit),    // 10
+                stage(vk::ShaderStageFlags::CLOSEST_HIT_KHR, &schit), // 11
             ];
             let u = vk::SHADER_UNUSED_KHR;
             use vk::RayTracingShaderGroupTypeKHR as GT;
@@ -234,10 +244,14 @@ impl Pipelines {
                 group(GT::GENERAL, 0, u, u, u),
                 group(GT::GENERAL, 1, u, u, u),
                 group(GT::GENERAL, 2, u, u, u),
+                // Main ray hit groups (sbtRecordOffset = 0): 0 triangles, 1 points, 2 splats.
                 group(GT::TRIANGLES_HIT_GROUP, u, 3, 4, u),
                 group(GT::PROCEDURAL_HIT_GROUP, u, 7, u, 6),
+                group(GT::PROCEDURAL_HIT_GROUP, u, 11, 9, 8),
+                // Shadow ray hit groups (sbtRecordOffset = 3): 3 triangles, 4 points, 5 splats.
                 group(GT::TRIANGLES_HIT_GROUP, u, u, 5, u),
                 group(GT::PROCEDURAL_HIT_GROUP, u, u, u, 6),
+                group(GT::PROCEDURAL_HIT_GROUP, u, u, 10, 8),
             ];
             let ci = [vk::RayTracingPipelineCreateInfoKHR::default()
                 .stages(&stages)
@@ -255,14 +269,14 @@ impl Pipelines {
             .map_err(|(_, e)| vk_err("vkCreateRayTracingPipelinesKHR", e))?;
             p.rt_pipeline = pipes[0];
 
-            // Shader binding table: raygen | 2 miss | 4 hit.
+            // Shader binding table: raygen | 2 miss | 6 hit.
             let hs = u64::from(dev.info.handle_size);
             let ha = u64::from(dev.info.handle_alignment);
             let ba = u64::from(dev.info.base_alignment);
             let stride = align_up(hs, ha);
             let rg_size = align_up(stride, ba);
             let miss_size = align_up(stride * 2, ba);
-            let hit_size = align_up(stride * 4, ba);
+            let hit_size = align_up(stride * 6, ba);
             let handles = unsafe {
                 dev.rt_fn.get_ray_tracing_shader_group_handles(
                     p.rt_pipeline,
@@ -289,7 +303,7 @@ impl Pipelines {
                 m[mo..mo + hs as usize].copy_from_slice(h(1));
                 m[mo + stride as usize..mo + stride as usize + hs as usize].copy_from_slice(h(2));
                 let ho = (rg_size + miss_size) as usize;
-                for k in 0..4 {
+                for k in 0..6 {
                     let o = ho + k * stride as usize;
                     m[o..o + hs as usize].copy_from_slice(h(3 + k));
                 }

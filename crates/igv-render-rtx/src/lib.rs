@@ -497,26 +497,52 @@ impl RtxRenderer {
                 approx.push("more than 16M visible instances: the rest were skipped".into());
                 break;
             }
-            let (blas_addr, vertex_base, index_base, flags, point_base, origin, sbt_off, tris, is_mesh) = match inst
-                .geometry
-            {
-                Geometry::Mesh(mi) => {
-                    let (Some(g), Some(m)) = (geom.meshes.get(mi), scene.meshes.get(mi)) else { continue };
-                    let Some(b) = &g.blas else { continue };
-                    (b.addr, g.vertex_base, g.index_base, g.flags, 0u32, m.origin, 0u32, g.tris, true)
-                }
-                // Splats are not part of the ray-traced scene: composited on top after the trace (see `splats`).
-                Geometry::Splats(si) => {
-                    has_splats |= scene.splats.get(si).is_some_and(|s| !s.is_empty());
-                    continue;
-                }
-                Geometry::Points(pi) => {
-                    let (Some(g), Some(p)) = (geom.points.get(pi), scene.points.get(pi)) else { continue };
-                    let Some(b) = &g.blas else { continue };
-                    used_points = true;
-                    (b.addr, 0, 0, if g.has_colors { MF_HAS_COLORS } else { 0 }, g.aabb_base, p.origin, 1u32, 0, false)
-                }
-            };
+            let (blas_addr, vertex_base, index_base, flags, point_base, origin, sbt_off, tris, is_mesh, mask, is_splat) =
+                match inst.geometry {
+                    Geometry::Mesh(mi) => {
+                        let (Some(g), Some(m)) = (geom.meshes.get(mi), scene.meshes.get(mi)) else { continue };
+                        let Some(b) = &g.blas else { continue };
+                        (
+                            b.addr,
+                            g.vertex_base,
+                            g.index_base,
+                            g.flags,
+                            0u32,
+                            m.origin,
+                            0u32,
+                            g.tris,
+                            true,
+                            0xFFu8,
+                            false,
+                        )
+                    }
+                    // Splats are composited analytically for primary rays (mask 0x01 skips them) and ray-traced via
+                    // ellipsoid BLAS (mask 0x02) for secondary rays (reflections, refractions, GI) and shadow rays.
+                    Geometry::Splats(si) => {
+                        let (Some(g), Some(sp)) = (geom.splats.get(si), scene.splats.get(si)) else { continue };
+                        has_splats |= !sp.is_empty();
+                        let Some(b) = &g.blas else { continue };
+                        (b.addr, 0, 0, 0, g.base, sp.origin, 2u32, 0, false, 0x02u8, true)
+                    }
+                    Geometry::Points(pi) => {
+                        let (Some(g), Some(p)) = (geom.points.get(pi), scene.points.get(pi)) else { continue };
+                        let Some(b) = &g.blas else { continue };
+                        used_points = true;
+                        (
+                            b.addr,
+                            0,
+                            0,
+                            if g.has_colors { MF_HAS_COLORS } else { 0 },
+                            g.aabb_base,
+                            p.origin,
+                            1u32,
+                            0,
+                            false,
+                            0xFFu8,
+                            false,
+                        )
+                    }
+                };
             let m = inst.matrix() * DMat4::from_translation(DVec3::from(origin));
             let mut cols = m.to_cols_array();
             if cols.iter().any(|c| !c.is_finite()) {
@@ -538,15 +564,17 @@ impl RtxRenderer {
             if opts.override_color.is_some() {
                 iflags &= !MF_HAS_COLORS;
             }
-            used_single_sided |= !sm.double_sided;
-            used_transmission |= sm.transmission > 0.0 && sm.metallic < 1.0;
-            used_blend |= gmats[gm].misc[0] == 2;
-            used_unlit |= opts.unlit.unwrap_or(sm.unlit);
-            used_textures |=
-                [sm.base_color_texture, sm.metallic_roughness_texture, sm.normal_texture, sm.emissive_texture]
-                    .iter()
-                    .any(|t| t.is_some());
-            used_occlusion |= sm.occlusion_texture.is_some();
+            if !is_splat {
+                used_single_sided |= !sm.double_sided;
+                used_transmission |= sm.transmission > 0.0 && sm.metallic < 1.0;
+                used_blend |= gmats[gm].misc[0] == 2;
+                used_unlit |= opts.unlit.unwrap_or(sm.unlit);
+                used_textures |=
+                    [sm.base_color_texture, sm.metallic_roughness_texture, sm.normal_texture, sm.emissive_texture]
+                        .iter()
+                        .any(|t| t.is_some());
+                used_occlusion |= sm.occlusion_texture.is_some();
+            }
 
             let mut light_base = u32::MAX;
             let emv = gmats[gm].emissive;
@@ -595,11 +623,11 @@ impl RtxRenderer {
                 point_base,
                 pad: [0; 2],
             });
-            let opaque_mat = gmats[gm].misc[0] == 0;
+            let opaque_mat = !is_splat && gmats[gm].misc[0] == 0;
             let iflag_bits = if opaque_mat { vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE.as_raw() as u8 } else { 0 };
             tl_insts.push(vk::AccelerationStructureInstanceKHR {
                 transform: vk::TransformMatrixKHR { matrix: tm },
-                instance_custom_index_and_mask: vk::Packed24_8::new(custom, 0xFF),
+                instance_custom_index_and_mask: vk::Packed24_8::new(custom, mask),
                 instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(sbt_off, iflag_bits),
                 acceleration_structure_reference: vk::AccelerationStructureReferenceKHR { device_handle: blas_addr },
             });
@@ -855,8 +883,14 @@ impl RtxRenderer {
             };
             let (i_acc, i_alb, i_nrm) = (img(&tg.accum), img(&tg.albedo), img(&tg.normal));
             let sb = |b: &Buffer| [b.descriptor()];
-            let (b_v, b_i, b_p, b_a, b_env) =
-                (sb(&geom.verts), sb(&geom.indices), sb(&geom.pcolors), sb(&geom.aabbs), sb(&env_ref.data));
+            let (b_v, b_i, b_p, b_a, b_env, b_sp) = (
+                sb(&geom.verts),
+                sb(&geom.indices),
+                sb(&geom.pcolors),
+                sb(&geom.aabbs),
+                sb(&env_ref.data),
+                sb(&geom.splat_data),
+            );
             let (b_inst, b_mat, b_em, b_ubo) = ([insts_b], [mats_b], [em_b], [ubo_b]);
             let env_img = [vk::DescriptorImageInfo {
                 sampler: self.pipes.sampler_env,
@@ -898,6 +932,7 @@ impl RtxRenderer {
                 wr(12, DT::STORAGE_BUFFER).buffer_info(&b_env),
                 wr(13, DT::UNIFORM_BUFFER).buffer_info(&b_ubo),
                 wr(pipelines::RT_BINDING_LUT, DT::COMBINED_IMAGE_SAMPLER).image_info(&lut_img),
+                wr(pipelines::RT_BINDING_SPLATS, DT::STORAGE_BUFFER).buffer_info(&b_sp),
                 wr(pipelines::RT_BINDING_TEXTURES, DT::COMBINED_IMAGE_SAMPLER).image_info(&tex_infos),
             ];
             unsafe { d.update_descriptor_sets(&writes, &[]) };
@@ -1145,7 +1180,7 @@ impl RtxRenderer {
                 let rep = splats::composite(scene, &cam, opts, &depth, &mut image.rgba8);
                 stats.splats = rep.drawn;
                 approx.push(
-                    "gaussian splats are composited after path tracing (EWA projection, SH colour, sorted alpha blending, depth-tested against the primary hit); they are not lit by, and do not occlude, shadow, reflect or refract secondary rays, and blend in display space after tone mapping".into(),
+                    "gaussian splats are composited analytically for primary rays (EWA projection, SH colour, depth-tested against the primary hit) and ray-traced via ellipsoid BLAS (DC colour, stochastic Gaussian alpha) for secondary rays (reflections, refractions, GI) and shadow rays".into(),
                 );
                 if rep.sh_reduced {
                     approx.push("gaussian splats with missing SH coefficients use degree 0".into());

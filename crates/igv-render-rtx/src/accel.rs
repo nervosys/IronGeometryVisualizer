@@ -51,7 +51,7 @@ impl Accel {
 #[derive(Clone, Copy)]
 pub enum BlasGeom {
     Triangles { vertex_addr: u64, vertex_count: u32, vertex_stride: u64, index_addr: u64, tri_count: u32 },
-    Aabbs { addr: u64, count: u32 },
+    Aabbs { addr: u64, count: u32, opaque: bool },
 }
 
 impl BlasGeom {
@@ -76,14 +76,19 @@ impl BlasGeom {
                     .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
                     .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: tri })
             }
-            BlasGeom::Aabbs { addr, .. } => {
+            BlasGeom::Aabbs { addr, opaque, .. } => {
                 let aabbs = vk::AccelerationStructureGeometryAabbsDataKHR::default()
                     .data(vk::DeviceOrHostAddressConstKHR { device_address: addr })
                     .stride(24);
+                let flags = if opaque {
+                    vk::GeometryFlagsKHR::OPAQUE
+                } else {
+                    vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION
+                };
                 vk::AccelerationStructureGeometryKHR::default()
                     .geometry_type(vk::GeometryTypeKHR::AABBS)
                     .geometry(vk::AccelerationStructureGeometryDataKHR { aabbs })
-                    .flags(vk::GeometryFlagsKHR::OPAQUE)
+                    .flags(flags)
             }
         }
     }

@@ -60,6 +60,14 @@ struct PLight {
     vec4 dirCone;    // xyz = direction the light shines, w = cos(inner cone)
 };
 
+// 64-byte Gaussian splat for secondary-ray and shadow-ray ellipsoid BLAS tracing.
+struct GpuSplat {
+    vec4 posOp;      // xyz local centre, w = opacity in [0, 1]
+    vec4 scaleK;     // xyz sigma scales, w = bounding radius k = sqrt(2 * ln(opacity / 0.004))
+    vec4 quat;       // (w, x, y, z) normalised rotation quaternion
+    vec4 colorPad;   // rgb DC linear radiance, w = unused
+};
+
 layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
 layout(set = 0, binding = 1, rgba32f) uniform image2D imgAccum;
 layout(set = 0, binding = 2, rgba32f) uniform image2D imgAlbedo;
@@ -74,7 +82,8 @@ layout(set = 0, binding = 10, std430) readonly buffer AabbBuf { float aabbs[]; }
 layout(set = 0, binding = 11) uniform sampler2D envTex;
 layout(set = 0, binding = 12, std430) readonly buffer EnvBuf { float envData[]; };
 layout(set = 0, binding = 14) uniform sampler2D dfgLut;   // GGX directional albedo table (A, B)
-layout(set = 0, binding = 15) uniform sampler2D textures[];
+layout(set = 0, binding = 15, std430) readonly buffer SplatsBuf { GpuSplat splats[]; };
+layout(set = 0, binding = 16) uniform sampler2D textures[];
 layout(set = 0, binding = 13, std140) uniform ParamsBlock {
     vec4 camFwd;       // xyz forward; w = tan(fov/2) (perspective) or half height (orthographic)
     vec4 camRight;     // xyz right; w = aspect
