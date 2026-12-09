@@ -78,14 +78,14 @@ the fallback.
 | 1 Viewer | Done | File groups and some window options (M5) |
 | 2 Agent interface | Done | Scene diffs in tool results and F3D command-script syntax done |
 | 3 PBR raster | Mostly done | Skinning and morph, meshlets and LOD |
-| 4 RTX | Mostly done | OIDN, OptiX and DLSS-RR, splats in secondary rays |
+| 4 RTX | Mostly done | OIDN, OptiX and DLSS-RR |
 | 5 Animation and interaction | Interaction coded but never tested by hand; animation not started | M3, M5, M6 |
 | 6 Scientific | Colour maps, scalar colouring and 3DGS done | Volumes, glyphs, streamlines, cell colouring |
 | 7 Physicality | Renderer, adapter and provenance metadata done | Shared device, `viz.*` forwarding, interchange checks |
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 117/130 (+4 partial), interactions 72/76 (+2 partial), commands 41/47 (+3 partial), formats 21/53, other features 22/35 (+2 partial).
+Parity (`docs/F3D_PARITY.md`): options 117/130 (+5 partial), interactions 72/76 (+2 partial), commands 41/47 (+3 partial), formats 21/53, other features 22/35 (+3 partial).
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
 
@@ -250,11 +250,12 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
       is in the converter's queue.
 - [~] Playback: play, pause, backward, seek and speed (`--animation-autoplay`, `-indices`, `-speed-factor`, `-time`,
       `--frame-rate`, `--animation-progress`), plus Space, Ctrl + Shift + Space and W. Done for snapshot groups (M8
-      4D): `--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--frame-rate`, Space, Ctrl +
-      Shift + Space, and the `toggle_animation`, `toggle_animation_backward` and `jump_to_frame` commands. Missing:
-      animation tracks inside a document, `--animation-indices`, W, `--animation-progress`.
+      4D): `--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--frame-rate`, `--animation-progress`,
+      Space, Ctrl + Shift + Space, and the `toggle_animation`, `toggle_animation_backward` and `jump_to_frame` commands.
+      Missing: animation tracks inside a document, `--animation-indices`, W.
 - [~] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames. `jump_to_frame` steps by snapshot
-      over snapshot groups; `jump_to_keyframe` and frame export are todo.
+      over snapshot groups and `{frame}` / `{frame:W}` in `--output` exports snapshot/file-group sequences starting at
+      `--animation-time`; `jump_to_keyframe` and document animation tracks are todo.
 - [ ] RTX: refit the BLAS and rebuild the TLAS per frame; reset accumulation on time change.
 - [ ] `--armature` and Shift + A.
 - [ ] COLLADA lights (animatedLights.dae, dE 8.6): converter document model first, then igv.
@@ -273,10 +274,10 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] Translucency modes (`-p`, `--blending`, P): `none`, `ddp` (weighted blended OIT), `sort`, `sort_cpu` (including CPU splat sorting), and `stochastic`.
 - [x] Post effects: TAA (`-a taa`, key A, Halton(2,3) jittered linear-light accumulation), `--blur-background` with `--blur-coc` (hexagonal bokeh blur, key U), `--display-depth` (grayscale and colormapped), and grid reflection (offscreen and window).
 - [x] HDRI: rotate with Shift + right drag (`rotate_hdri`, `--hdri-rotation`), toggle with F and J, and an on-disk cache (`IGVHDRI1` SH9 + cubemap mips under `%LOCALAPPDATA%\igv\hdri_cache` / `$XDG_CACHE_HOME/igv/hdri_cache`).
-- [ ] Large models: meshlets, GPU frustum and occlusion culling, LOD, and indirect draws.
+- [~] Large models: per-instance reverse-Z view-frustum culling done in `igv-render-wgpu` (cached local AABBs, perspective + orthographic, off-screen shadow casters retained); meshlets, GPU occlusion culling, LOD, and indirect draws remain todo.
 - [ ] RTX:
   - [x] rough transmission (GGX VNDF microfacet refraction/reflection) and Beer-Lambert volume absorption (`attenuation_color`, `attenuation_distance`, `thickness`, verified by white furnace and `rtx_rough_glass` golden);
-  - [ ] splats lit by and visible to secondary rays;
+  - [x] splats visible to secondary rays and shadows: ellipsoid AABB BLAS with `splats.rint` + stochastic Gaussian any-hit shaders (`splats_any.rahit`, `splats_shadow.rahit`) + `splats.rchit` on TLAS mask `0x02` alongside analytic EWA primary composite (`0x01`); verified by `igv-render-rtx/tests/splats.rs` and `rtx_splat_mirror` golden;
   - [x] the final shader applied to RTX output. Design: `igv-render-rtx` is ash-only and has no wgpu, so do not
         port the pass into it. Instead expose from `igv-render-wgpu` a `apply_final_shader(&Image, src, time) -> Image`
         (upload the RTX RGBA8 image as a texture, run `FinalShaderGpu` with `srgb_out` and `opaque` set as for an

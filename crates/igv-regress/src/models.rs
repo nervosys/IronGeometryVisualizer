@@ -1,6 +1,6 @@
 //! Procedural models so the golden suite needs nothing from the (gitignored) `reference/` directory.
 
-use igv_scene::{Camera, Light, LightKind, MeshData, PbrMaterial, Projection, Scene};
+use igv_scene::{Camera, Light, LightKind, MeshData, PbrMaterial, Projection, Scene, SplatData};
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 
@@ -506,6 +506,48 @@ pub fn sphere_camera() -> Camera {
     Camera {
         eye: [0.0, 0.6, 4.0],
         target: [0.0, -0.2, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection::Perspective { fov_y_deg: 40.0 },
+    }
+}
+
+/// Three coloured Gaussian splats hovering over a split mirror/matte floor, exercising primary EWA compositing
+/// alongside ray-traced secondary reflections (left) and soft Gaussian shadows (right).
+pub fn splats_on_mirror() -> Scene {
+    let mut s = Scene::new("splats_mirror");
+    s.materials = vec![
+        mat([0.85, 0.88, 0.92], 0.03, 1.0), // mirror left
+        mat([0.45, 0.45, 0.45], 0.95, 0.0), // matte right
+    ];
+    // Split floor at y = -0.7, facing +Y, extending deep into -Z so its edge sits near the horizon.
+    s.add_mesh(quad([-5.0, -0.7, 4.0], [5.25, 0.0, 0.0], [0.0, 0.0, -16.0]), Some(0));
+    s.add_mesh(quad([0.25, -0.7, 4.0], [4.75, 0.0, 0.0], [0.0, 0.0, -16.0]), Some(1));
+    let ang = 25.0f32.to_radians() * 0.5;
+    s.add_splats(SplatData {
+        name: "splats".into(),
+        positions: vec![[-0.85, 0.08, 0.0], [-0.15, 0.22, -0.35], [0.95, 0.05, 0.0]],
+        scales: vec![[0.28, 0.17, 0.24], [0.20, 0.28, 0.20], [0.34, 0.20, 0.34]],
+        rotations: vec![[ang.cos(), 0.0, 0.0, ang.sin()], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+        opacities: vec![0.96, 0.94, 0.99],
+        colors: vec![[0.98, 0.22, 0.08], [0.10, 0.55, 0.98], [0.28, 0.90, 0.22]],
+        ..Default::default()
+    });
+    let d = normalize([-0.15, -1.0, -0.15]);
+    s.lights.push(Light {
+        kind: LightKind::Directional,
+        color: [1.0, 0.97, 0.92],
+        intensity: 2.4,
+        position: [0.0; 3],
+        direction: [f64::from(d[0]), f64::from(d[1]), f64::from(d[2])],
+        cone: 0.0,
+    });
+    s
+}
+
+pub fn splats_mirror_camera() -> Camera {
+    Camera {
+        eye: [0.0, 0.55, 3.8],
+        target: [0.0, -0.35, 0.0],
         up: [0.0, 1.0, 0.0],
         projection: Projection::Perspective { fov_y_deg: 40.0 },
     }

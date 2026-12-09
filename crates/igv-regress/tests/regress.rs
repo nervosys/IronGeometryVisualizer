@@ -543,6 +543,10 @@ fn rtx_cases() -> Vec<Case> {
             ex(s, "set_options", json!({"options": rtx_opts()}))
         }),
     );
+    add(
+        "rtx_splat_mirror",
+        Box::new(move |s, m| load(s, m, models::splats_on_mirror(), models::splats_mirror_camera())),
+    );
     v
 }
 

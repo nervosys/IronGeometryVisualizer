@@ -94,7 +94,7 @@ Slices, clips, iso-surfaces, contours, glyphs, streamlines, LIC and calculated f
 joins a filter pipeline that runs again on every snapshot you load (`list_filters`, `remove_filter`,
 `clear_filters`; give a command `"persist": false` to apply it once). Space plays the snapshots over solver time
 and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
-`--animation-autoplay`, `--animation-speed-factor`, `--animation-time` and `--frame-rate` work as in F3D.
+`--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
 `--coloring-range-mode=union` keeps one colour range over the snapshots (`coloring_range` with `scan` computes it
 at once).
 
