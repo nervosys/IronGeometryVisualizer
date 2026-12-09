@@ -77,15 +77,15 @@ the fallback.
 | 0 Foundations | Mostly done | No commits, CI never run, no `deny.toml`, workspace not formatted |
 | 1 Viewer | Done | File groups and some window options (M5) |
 | 2 Agent interface | Done | Scene diffs in tool results and F3D command-script syntax done |
-| 3 PBR raster | Mostly done | Skinning and morph, TAA, meshlets and LOD |
-| 4 RTX | Mostly done | OIDN, OptiX and DLSS-RR, rough transmission, volume absorption, splats in secondary rays |
+| 3 PBR raster | Mostly done | Skinning and morph, meshlets and LOD |
+| 4 RTX | Mostly done | OIDN, OptiX and DLSS-RR, splats in secondary rays |
 | 5 Animation and interaction | Interaction coded but never tested by hand; animation not started | M3, M5, M6 |
 | 6 Scientific | Colour maps, scalar colouring and 3DGS done | Volumes, glyphs, streamlines, cell colouring |
 | 7 Physicality | Renderer, adapter and provenance metadata done | Shared device, `viz.*` forwarding, interchange checks |
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 114/130 (+4 partial), interactions 71/76 (+2 partial), commands 40/47 (+3 partial), formats 21/53, other features 22/35 (+2 partial).
+Parity (`docs/F3D_PARITY.md`): options 117/130 (+4 partial), interactions 72/76 (+2 partial), commands 41/47 (+3 partial), formats 21/53, other features 22/35 (+2 partial).
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
 
@@ -192,8 +192,8 @@ when it was built.
 - [ ] Get the CAD sample files the converter session offered (Rhino `.3dm`, Creo View `.pvz`, FreeCAD `.FCStd`,
       ACIS). They were promised for `C:/igv-tmp/cad-samples` but never arrived. Add load tests with exact counts and
       colours.
-- [ ] Add a scripted window test: replay a command log and screenshot it. This also supports F3D's
-      `--interaction-test-record` and `--interaction-test-play`.
+- [x] Add a scripted window test: replay a command log and screenshot it. This also supports F3D's
+      `--interaction-test-record` and `--interaction-test-play` (`igv-command/src/interact_log.rs`, wired into CLI and window).
 
 ### M4: performance budgets
 
@@ -238,7 +238,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] `-h`, `--list-bindings`, `--verbose` with Shift + V, and `--loading-progress`;
   - [x] `--no-background`, `--no-render` and `--max-size`;
   - [x] the axis and grid colours (`--x-color`, `--y-color`, `--z-color`, `--grid-color`), units and subdivisions, `--grid-absolute`, `--position`, `--force-reader` on file arguments, and `--axes-grid` (bounding-box lines, tick values and axis names in the window and offscreen; offscreen frames stamp them with the bitmap font, as they do the scalar bar and the `-n` file name); `--grid-reflection` now also drawn in the window;
-  - [~] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, Ctrl + drop, `print_mesh_info`, `print_config_info` sources, `add_files` grouping, and `add_files_or_set_hdri` are done; `open_file_dialog` remains todo.
+  - [x] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, Ctrl + drop, `print_mesh_info`, `print_config_info` sources, `add_files` grouping, `add_files_or_set_hdri`, and `open_file_dialog` (native OS picker via `Session::set_file_dialog`).
 - [x] Testing options: `--reference` and `--reference-threshold`.
 - [x] Agent interface leftovers: scene diffs (`scene_diff`) in mutating MCP/JSON-RPC tool results, and F3D command-script syntax in addition to JSON replay.
 
@@ -271,11 +271,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [x] `--checkerboard`;
   - [x] `--backface-type` and `--light-intensity`.
 - [x] Translucency modes (`-p`, `--blending`, P): `none`, `ddp` (weighted blended OIT), `sort`, `sort_cpu` (including CPU splat sorting), and `stochastic`.
-- [~] Post effects: `--blur-background` with `--blur-coc` (hexagonal bokeh blur, key U), `--display-depth` (grayscale and colormapped), and grid reflection (offscreen and window) are done; TAA remains todo.
+- [x] Post effects: TAA (`-a taa`, key A, Halton(2,3) jittered linear-light accumulation), `--blur-background` with `--blur-coc` (hexagonal bokeh blur, key U), `--display-depth` (grayscale and colormapped), and grid reflection (offscreen and window).
 - [x] HDRI: rotate with Shift + right drag (`rotate_hdri`, `--hdri-rotation`), toggle with F and J, and an on-disk cache (`IGVHDRI1` SH9 + cubemap mips under `%LOCALAPPDATA%\igv\hdri_cache` / `$XDG_CACHE_HOME/igv/hdri_cache`).
 - [ ] Large models: meshlets, GPU frustum and occlusion culling, LOD, and indirect draws.
 - [ ] RTX:
-  - [ ] rough transmission and volume absorption;
+  - [x] rough transmission (GGX VNDF microfacet refraction/reflection) and Beer-Lambert volume absorption (`attenuation_color`, `attenuation_distance`, `thickness`, verified by white furnace and `rtx_rough_glass` golden);
   - [ ] splats lit by and visible to secondary rays;
   - [x] the final shader applied to RTX output. Design: `igv-render-rtx` is ash-only and has no wgpu, so do not
         port the pass into it. Instead expose from `igv-render-wgpu` a `apply_final_shader(&Image, src, time) -> Image`

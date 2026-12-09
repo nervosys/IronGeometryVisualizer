@@ -162,14 +162,14 @@ See the end of PLAN.md ("Status") for the current list. The main gaps:
   docs/F3D_PARITY.md, section 4). IGES and binary USD need the `native-cad` build.
 - STEP colours: MAPPED_ITEM and product colours, non-RGB colour specs and per-face colours on faceted solids are not
   read yet. Per-face materials are in progress. IGES colours are per body only.
-- Rendering gaps include glTF skinning and morph targets, meshlet and LOD culling, rough transmission, image volumes
+- Rendering gaps include glTF skinning and morph targets, meshlet and LOD culling, image volumes
   (direct volume rendering covers unstructured volume cells only; the RTX backend does not draw volumes), and
   animation.
 - RTX: Intel OIDN, OptiX and DLSS-RR are not wired in. The built-in a-trous denoiser ships.
 
 ## Regression
 
-`crates/igv-regress` holds 34 wgpu (9 of them CFD and time-series views, 4 VTK volume filters, plus depth display, bokeh background blur, stochastic blending and axes-grid labels) and 3 RTX golden images, compared with a CIE76 dE metric. Mean dE against F3D per
+`crates/igv-regress` holds 35 wgpu (9 of them CFD and time-series views, 4 VTK volume filters, plus depth display, bokeh background blur, stochastic blending, TAA + stochastic, and axes-grid labels) and 4 RTX golden images (including rough glass with Beer-Lambert volume absorption), compared with a CIE76 dE metric. Mean dE against F3D per
 model is in docs/F3D_PARITY.md, section 6.
 
 ## Licence

@@ -22,16 +22,16 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Partial | Todo |
 |---|---:|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 130 | 114 | 4 | 12 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 71 | 2 | 3 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 40 | 3 | 4 |
+| 1. Options (`03-OPTIONS.md`) | 130 | 117 | 4 | 9 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 72 | 2 | 2 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 41 | 3 | 3 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | — | 32 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 15 | 2 | 7 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 7 | 0 | 4 |
 
 Counts are the number of table rows in this file, verified by script after writing (`Mapped + Partial + Todo = Total rows`).
 
-Of the 12 todo options, 3 are plugin options marked `n/a`.
+Of the 9 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -196,7 +196,7 @@ Of the 12 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | `-p`, `--blending=<none/ddp/sort/sort_cpu/stochastic>` | string, `none` (implicit `ddp`) | `-p` / `--blending` (`RenderOptions.blending`, `render.effect.blending.mode`, key P cycles): `none`, `ddp` (weighted blended OIT, igv default), `sort`, `sort_cpu`, `stochastic` (see note 25) | 3 | mapped |
 | `-q`, `--ambient-occlusion` | bool, false | `RenderOptions.ambient_occlusion` | 3 | mapped |
-| `-a`, `--anti-aliasing=<none/fxaa/ssaa/taa>` | string, `none` (implicit `fxaa`) | `RenderOptions.anti_aliasing` (no `taa`) | 3 | todo |
+| `-a`, `--anti-aliasing=<none/fxaa/ssaa/taa>` | string, `none` (implicit `fxaa`) | `RenderOptions.anti_aliasing` (`none`, `fxaa`, `ssaa`, `taa`; Halton(2,3) jittered accumulation in wgpu; see note 26) | 3 | mapped |
 | `-t`, `--tone-mapping` | bool, false | `RenderOptions.tone_mapping` (default Khronos neutral, as in F3D's shipped config; F3D's built-in default is off) | 3 | mapped |
 | `--final-shader=<shader>` | string | `RenderOptions.final_shader` (GLSL via naga glsl-in; wgpu, and RTX output via the wgpu pass; `--final-shader=@file.glsl` reads a file; command option `render.effect.final_shader`) | 3 | mapped |
 | `--display-depth` | bool, false | `--display-depth` (`RenderOptions.display_depth`, `render.effect.display_depth`): visualises the opaque depth buffer (0 near, 1 far) in grayscale or through the active colormap with `--scalar-coloring` (wgpu only; see note 25) | 3 | mapped |
@@ -207,8 +207,8 @@ Of the 12 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | `--reference=<png file>` | string | `--reference` (`output.rs` `check_reference`, `reference.rs`). Renders offscreen even without `--output`. Missing reference: writes the rendering to `--output` and fails, as F3D. Failing comparison writes `--output` and exits non-zero. F3D's diff image is not written (note 21) | 1 | mapped |
 | `--reference-threshold=<threshold>` | double, 0.04 | `--reference-threshold`. The error is 1 - mean SSIM (11 x 11 Gaussian, sigma 1.5, RGB), like F3D's `vtkImageSSIM`, but not bit-identical to it (note 21) | 1 | mapped |
-| `--interaction-test-record=<log file>` | string | — | 2 | todo |
-| `--interaction-test-play=<log file>` | string | — | 2 | todo |
+| `--interaction-test-record=<log file>` | string | `--interaction-test-record` (`InteractionRecorder`, `AppConfig.interaction_test_record`): records interactive commands to a replayable JSONL log (see note 26) | 2 | mapped |
+| `--interaction-test-play=<log file>` | string | `--interaction-test-play` (`Session::play_interaction_log`, `AppConfig.interaction_test_play`): replays JSONL interaction logs or F3D script lines headlessly or in the window | 2 | mapped |
 
 ## 2. Interactions (`04-INTERACTIONS.md`)
 
@@ -239,7 +239,7 @@ Of the 12 todo options, 3 are plugin options marked `n/a`.
 
 | Binding | Action | igv command | Phase | Status |
 |---|---|---|---|---|
-| A | Cycle anti-aliasing mode | key cycles none, FXAA, SSAA (no TAA; `set_options` `anti_aliasing` for other values) | 3 | todo |
+| A | Cycle anti-aliasing mode | key cycles `none`, `fxaa`, `ssaa`, `taa` | 3 | mapped |
 | C | Cycle point data / cell data colouring | `cycle_coloring field` (key C) | 6 | mapped |
 | S | Cycle the array to colour by | `cycle_coloring array` (key S; alphabetical, ends in off) | 6 | mapped |
 | Y | Cycle the colouring component | `cycle_coloring component` (key Y; includes direct values) | 6 | mapped |
@@ -326,7 +326,7 @@ layer); both are listed.
 | `clear` | Clear the console | `clear` typed in the app console clears its scrollback; in a command script it does nothing. igv's own `clear` command (empties the scene) is `remove_file_groups` there and stays `clear` in the JSON interface (note 18) | 5 | mapped |
 | `print option.name` | Print one option's value | `print` | 2 | mapped |
 | `set_reader_option Reader.option value` | Set a reader option | — | 8 | todo |
-| `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa; no taa) | 3 | mapped |
+| `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa, taa) | 3 | mapped |
 | `cycle_animation` | Cycle the animation index | — | 5 | todo |
 | `cycle_coloring field/array/component` | Cycle colouring | `cycle_coloring` `{target}` (see note 20) | 6 | mapped |
 | `roll_camera value` | Roll the camera by degrees | `roll` | 5 | mapped |
@@ -366,7 +366,7 @@ layer); both are listed.
 | `add_files_or_set_hdri [file...]` | Route each file to HDRI or scene | `add_files_or_set_hdri` (routes `.hdr`/`.exr` to `hdri_file` and other files to file groups) | 3 | mapped |
 | `remove_current_file_group` | Remove the current group and load the next | `remove_current_file_group` | 1 | mapped |
 | `remove_file_groups` | Remove all files | `clear` (now also drops the file groups) | 1 | mapped |
-| `open_file_dialog` | Open a file dialog | — | 5 | todo |
+| `open_file_dialog` | Open a file dialog | `open_file_dialog` (native OS multi-file picker in window mode via `Session::set_file_dialog`, routed through current file grouping; see note 26) | 5 | mapped |
 
 ## 4. Formats (`02-SUPPORTED_FORMATS.md`)
 
@@ -514,7 +514,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 
 Notes: Z-up `.usd*` stages (suzanne, small) are rendered Z-up with the same camera direction as `.3ds` in igv, because F3D's USD reader rotates them upright itself. RiggedSimple differs because F3D poses the skeleton while igv reads the bind pose. `.3ds` is rendered Z-up with `--camera-direction=-1,1,-0.5` in both viewers, as F3D's `10_native.json` does (the test mirrors it; igv's default up axis is unchanged). `.vtp`/`.vtu` use `--coloring-mode=scivis`; igv's default colormap is now `f3d` (black, red, yellow, white; F3D's default `--colormap`), and an empty scalar array name picks the first point-data array, falling back to cell data, as F3D does. `dragon.vtu` still differs: its only point array is `Normals` (constant magnitude 1), which F3D colours uniformly red but the converter (`iron-formats` VTK XML reader) turns into the normal attribute, so igv never sees it as an array. That is a converter item. F3D draws `pointsCloud.vtp` point squares larger than igv.
 
-The regression goldens are 34 wgpu (`axes_grid_labels`, `display_depth`, `blur_background`, `blending_stochastic`; 9 CFD: two volume renderings, pathlines, field lines, two playback frames, glyphs, flow dashes, LIC; 4 VTK volume filters on a gyroid cube: slice, clip, iso-surface, contours; 4 on F3D test models, skipped without `reference/`) and 3 RTX cases with CIE76 dE thresholds. `IGV_BLESS=1` re-blesses them. The light-kit intensity (key 0.1, head = key, ambient/HDRI 0.9) and the DXF default grey (linear 0.35) are fitted to F3D renders, not derived.
+The regression goldens are 35 wgpu (`axes_grid_labels`, `display_depth`, `blur_background`, `blending_stochastic`, `taa_stochastic`; 9 CFD: two volume renderings, pathlines, field lines, two playback frames, glyphs, flow dashes, LIC; 4 VTK volume filters on a gyroid cube: slice, clip, iso-surface, contours; 4 on F3D test models, skipped without `reference/`) and 4 RTX cases (`rtx_sphere`, `rtx_glass`, `rtx_rough_glass`, `rtx_cornell`) with CIE76 dE thresholds. `IGV_BLESS=1` re-blesses them. The light-kit intensity (key 0.1, head = key, ambient/HDRI 0.9) and the DXF default grey (linear 0.35) are fitted to F3D renders, not derived.
 
 Notes on configuration, templating and piping (`crates/igv-cli/src/{config,output,pipe}.rs`, `crates/igv-command/src/template.rs`, `crates/igv-app/src/userconf.rs`): igv reads its own config only (embedded per-format defaults from `crates/igv-cli/configs/config.d`, then next to the binary, `/etc/igv`, `%APPDATA%\igv` or `$XDG_CONFIG_HOME/igv`); F3D's directories are read only with `--config=f3d`, because its `05_all.json` turns on grid/axes/overlays and plugin options. Config option names map through F3D's CLI-to-libf3d table and then `optmap`; options igv lacks (`load-plugins`, ...) are ignored at debug level. `coloring-mode=scivis` turns on scalar colouring, `direct` is igv's default. Command-line options beat config; `!` options beat the command line (`--grid=false` style negation is not accepted by igv's flag parser; use `-R`). Bindings are stored and wired into the window (`Drop` binds and interactively changed options are not). `{date}` uses local time on Windows and UTC elsewhere. `--force-reader` applies to both file arguments and stdin. `--output` templates support `{n}` uniqueness; `{frame}` stays literal until animation export exists. Interactive screenshots go to `%USERPROFILE%\Pictures\igv\{model}_{n}.png` (F3D uses `F3D`; `{app}` is `igv`). Not done: `thumbnail.d`.
 
@@ -540,7 +540,7 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 7. **Final shader language.** Resolved: F3D GLSL runs unchanged (wrapped in a GLSL 450 fragment shader, translated by naga `glsl-in` to WGSL; `texture(source, uv)` is v-flipped to emulate OpenGL's bottom-left origin; `textureLod`/`texelFetch` are not remapped). It runs after the normal final pass on display-referred values, in the wgpu backend and its headless `--output` path. RTX output is read back, run through the same pass on a wgpu device (`WgpuRenderer::apply_final_shader`, called from `Session::render_frame`) and skipped with a warning where there is none. `time` is `RenderOptions.final_shader_time` (0 headless). Compile errors are returned as `RenderError::Unsupported`. Fixtures: `crates/igv-render-wgpu/tests/final_shaders/*.glsl`. Colour map notes: the nine bundled maps are F3D's own 256x1 PNGs embedded in the binary; colour names cover CSS basics and `f3d_*` only, not the full VTK list; only formats the `image` crate decodes are read (no slc/MR/CT/mhd/pic), so the row "Colour map image formats" stays todo.
 8. **igv-only fields** (not in F3D 03): `edge_color`, `shadows`, `exposure`, `max_bounces`, `deterministic`, `seed`.
 9. **igv-only commands** (not in F3D 07): `list_scene`, `set_visibility`, `get_camera`, `fit`, `pick`, `measure`, `history`, `replay`, `describe` (partly). Two names clash with F3D with different meanings: `set_camera` (vectors, not named views) and `clear` (scene, not console).
-10. **Partial mappings marked todo.** `points_mode` (on/off only), `anti_aliasing` (no `taa`), `scalar_component` (no `-2` direct values), `--camera-index` (stored, no scene cameras to select; note 17).
+10. **Partial mappings marked todo.** `points_mode` (on/off only), `scalar_component` (no `-2` direct values originally; now mapped), `--camera-index` (stored, no scene cameras to select; note 17).
 11. **Replace vs multiply.** `override_color`, `override_roughness` and `override_metallic` replace material values. F3D multiplies them with texture values. Revisit once textures exist in Phase 3.
 12. **Repeated rows.** Ctrl+Y and Ctrl+Z appear under Bindings and Scene Hotkeys, counted once. C/S/Y appear under Bindings and Cycling Coloring, counted once. K appears under 2D Mode and Bindings, counted once. The F3D `add_files` command appears in both layers and is listed twice.
 13. **USD.** `Usda` is the ASCII layer. Binary USD (`.usdc`, `.usdz`) is `UsdBinary`, read by the converter's own port in every build (no `native-cad` needed). igv binds `.usdz` texture paths to the package's members itself (`bind_usdz_textures`), flips V (USD `st` is bottom-up; checked against F3D with an asymmetric texture), and forces double-sided materials. The ASCII reader now reads UsdPreviewSurface materials and loose texture files resolve against the stage's directory. Teapot.usd (textured porcelain) still renders with a flat gold-brown colour instead of F3D's cream with flowers (mean dE 3.66, up from 2.21 when it rendered with a default material). Root cause (diagnosed 2026-11-20, a converter fault, not igv's V flip): the loaded scene has the material bound correctly (base-colour texture 0, metallic-roughness and occlusion texture 1, both 2048x2048) but the mesh has `uvs: None`. `iron_formats::usda::UsdaImporter::read_in` (`IronGeometryConverter/crates/iron-formats/src/usda.rs`, mesh loop ending near line 617) reads only `points`, `faceVertexCounts`, `faceVertexIndices` and the GeomSubset material ids; it never reads `primvars:st` (here a `texCoord2f[]` with `interpolation = "faceVarying"` and `primvars:st:indices = None`). With no UVs every texel lookup is (0,0), which is a gold-brown pixel, and the metallic-roughness texture's value there (metallic 1) adds the metal look. The fix belongs in the converter: set `names::UV` (`"uv"`) as a `Domain::Corner` attribute (igv's `igv-load` already unwelds Corner-domain `uv`; the binary reader does this in `iron-cad/src/usd/mesh.rs` near line 322), expanding `primvars:st:indices` when present and handling `vertex` interpolation. Once the converter supplies UVs, igv's existing V flip (USD `st` is bottom-up) applies and should be re-measured. Repro: load Teapot.usd (or any `.usda` with `texCoord2f[] primvars:st`) with `ConverterLoader` and check `scene.meshes[0].uvs.is_none()`.
@@ -579,3 +579,8 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - HDRI rotation & on-disk cache: `--hdri-rotation`, `rotate_hdri`, and `Shift + right drag` rotate the environment about the scene up axis in wgpu and RTX; prefiltered SH9 + GGX cubemap mips are cached under `%LOCALAPPDATA%\igv\hdri_cache` (`$XDG_CACHE_HOME/igv/hdri_cache`, `~/Library/Caches/igv/hdri_cache`) in `IGVHDRI1` binary files keyed by canonical path, size, mtime and parameters (`IGV_NO_HDRI_CACHE` disables caching).
     - Global UV transform & unlit override: `--textures-transform` accepts 9-element 3x3 matrices or F3D `scale:...;translation:...;angle:...` syntax and composes with per-texture `KHR_texture_transform` in wgpu and RTX; `--unlit` overrides every material to unlit display-referred shading in wgpu and RTX.
     - Axis colours, scene hierarchy & agent scene diffs: `--x-color`, `--y-color`, `--z-color` tint the triad and (when set) the ground grid's world origin axes; `--scene-hierarchy` (Shift + H) opens an interactive egui hierarchy window whose visibility checkboxes dispatch `set_visibility` through `Session::execute`; `igv-agent` attaches compact `scene_diff` records to mutating MCP/JSON-RPC responses whenever `scene.revision` advances.
+26. **TAA, native file dialog, interaction logs & RTX rough transmission/absorption.**
+    - TAA (`-a taa`, `cycle_anti_aliasing`, key A): applies centered Halton(2,3) subpixel projection jitter (`fs_taa` in `shaders/post.wgsl`) and blends frames in linear light into ping-pong history targets (`TaaState`). Window mode converges progressively over 16 samples whenever camera/scene/options settle (resetting immediately on change so motion has no ghosting); offscreen renders run 8 deterministic jittered samples and advance the stochastic noise seed per sample so `-p stochastic -a taa` smooths stochastic transparency cleanly.
+    - Native file dialog (`open_file_dialog`): `igv-app/src/dialog.rs` calls Win32 `GetOpenFileNameW` (`comdlg32`, multi-select) on Windows, `osascript` on macOS, and `zenity`/`kdialog` on Linux with zero extra crates, wired via `Session::set_file_dialog` and routed through current file grouping (`add_path` + `load_file_group`).
+    - Interaction test logs (`--interaction-test-record`, `--interaction-test-play`): `igv-command/src/interact_log.rs` records executed interactive commands as portable line-flushed JSONL (`{"command":...,"params":...}`) and plays back both JSONL logs and plain F3D command-script lines headlessly (`--output` / `--reference`) or after startup in the window.
+    - RTX rough transmission & Beer-Lambert volume absorption: `PbrMaterial` carries `KHR_materials_volume` fields (`attenuation_color`, `attenuation_distance`, `thickness`), loaded from converter extras in `igv-load/src/material.rs`. `igv-render-rtx` samples GGX VNDF microfacet normals for rough dielectrics (`roughness > 0.01`, keeping smooth glass bit-identical and passing the 0.5 white furnace test at `0.5026`) and attenuates rays travelling inside a transmissive medium by `exp(-sigma_a * t)` where `sigma_a = -ln(attenuation_color) / attenuation_distance`.
