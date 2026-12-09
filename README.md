@@ -169,7 +169,7 @@ See the end of PLAN.md ("Status") for the current list. The main gaps:
 
 ## Regression
 
-`crates/igv-regress` holds 26 wgpu (9 of them CFD and time-series views) and 3 RTX golden images, compared with a CIE76 dE metric. Mean dE against F3D per
+`crates/igv-regress` holds 34 wgpu (9 of them CFD and time-series views, 4 VTK volume filters, plus depth display, bokeh background blur, stochastic blending and axes-grid labels) and 3 RTX golden images, compared with a CIE76 dE metric. Mean dE against F3D per
 model is in docs/F3D_PARITY.md, section 6.
 
 ## Licence

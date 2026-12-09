@@ -76,8 +76,8 @@ the fallback.
 |---|---|---|
 | 0 Foundations | Mostly done | No commits, CI never run, no `deny.toml`, workspace not formatted |
 | 1 Viewer | Done | File groups and some window options (M5) |
-| 2 Agent interface | Done | Scene diffs in tool results, F3D command-script syntax |
-| 3 PBR raster | Mostly done | Skinning and morph, `KHR_texture_transform`, material overrides, blending modes, TAA, meshlets and LOD |
+| 2 Agent interface | Done | Scene diffs in tool results and F3D command-script syntax done |
+| 3 PBR raster | Mostly done | Skinning and morph, TAA, meshlets and LOD |
 | 4 RTX | Mostly done | OIDN, OptiX and DLSS-RR, rough transmission, volume absorption, splats in secondary rays |
 | 5 Animation and interaction | Interaction coded but never tested by hand; animation not started | M3, M5, M6 |
 | 6 Scientific | Colour maps, scalar colouring and 3DGS done | Volumes, glyphs, streamlines, cell colouring |
@@ -85,8 +85,7 @@ the fallback.
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 102/130, interactions 60/76, commands 36/47, formats 19/52, other features
-21/35. Some rows are stale; see M1.
+Parity (`docs/F3D_PARITY.md`): options 114/130 (+4 partial), interactions 71/76 (+2 partial), commands 40/47 (+3 partial), formats 21/53, other features 22/35 (+2 partial).
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
 
@@ -224,12 +223,12 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
 - [x] Overlays: FPS, file name, HDRI file name, metadata and notifications, plus the font and backdrop options and
       `--dpi-aware`. Offscreen frames also carry the file name (top centre, as F3D); the others stay window only.
-- [ ] Scene hierarchy overlay (`--scene-hierarchy`).
-- [ ] Rebind the keys where igv differs from F3D:
-  - [x] O (point sprite type), T (tone mapping toggle), F (HDRI ambient), Ctrl + P and Shift + P (opacity), plus
+- [x] Scene hierarchy overlay (`--scene-hierarchy`, Shift + H; interactive per-instance visibility checkboxes via `set_visibility`).
+- [x] Rebind the keys where igv differs from F3D:
+  - [x] O (point sprite type), T (tone mapping toggle), F (HDRI ambient), J (HDRI skybox), U (blur background), Shift + X (axes grid), Shift + H (scene hierarchy), Ctrl + P and Shift + P (opacity), plus
         L and Shift + L (light intensity). igv's own bindings moved: fullscreen to F11, screenshot to F12 only,
         orthographic stays on 5.
-  - [ ] P (blending mode): unbound, because igv has no blending option to cycle.
+  - [x] P (blending mode): cycles `none`, `ddp`, `sort`, `sort_cpu`, `stochastic` (`cycle_blending`).
 - [x] Console: Tab completion, history, the minimal `:` console, `alias`, `exit`, and `clear` with F3D's meaning
       (see `docs/F3D_PARITY.md` note 18).
 - [x] File groups: `--multi-file-mode`, `--multi-file-regex`, `--recursive-dir-add`,
@@ -238,11 +237,10 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [ ] App options:
   - [x] `-h`, `--list-bindings`, `--verbose` with Shift + V, and `--loading-progress`;
   - [x] `--no-background`, `--no-render` and `--max-size`;
-  - [ ] the axis and grid colours, units and subdivisions, `--grid-absolute` and `--axes-grid` (bounding-box lines, tick values and axis names in the window and offscreen; offscreen frames stamp them with the bitmap font, as they do the scalar bar and the `-n` file name); `--grid-reflection` now also drawn in the window;
-  - [ ] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, and `open_file_dialog`.
+  - [x] the axis and grid colours (`--x-color`, `--y-color`, `--z-color`, `--grid-color`), units and subdivisions, `--grid-absolute`, `--position`, `--force-reader` on file arguments, and `--axes-grid` (bounding-box lines, tick values and axis names in the window and offscreen; offscreen frames stamp them with the bitmap font, as they do the scalar bar and the `-n` file name); `--grid-reflection` now also drawn in the window;
+  - [~] the minimal screenshot (Ctrl + F12), HDRI drop with Shift + drop, Ctrl + drop, `print_mesh_info`, `print_config_info` sources, `add_files` grouping, and `add_files_or_set_hdri` are done; `open_file_dialog` remains todo.
 - [x] Testing options: `--reference` and `--reference-threshold`.
-- [ ] Agent interface leftovers: scene diffs in tool results, and F3D command-script syntax in addition to JSON
-      replay.
+- [x] Agent interface leftovers: scene diffs (`scene_diff`) in mutating MCP/JSON-RPC tool results, and F3D command-script syntax in addition to JSON replay.
 
 ### M6: animation (phase 5, not started)
 
@@ -266,15 +264,15 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 
 ### M7: rendering completeness (phases 3 and 4)
 
-- [ ] `KHR_texture_transform` and `--textures-transform`.
+- [x] `KHR_texture_transform`, `--textures-transform`, and `--unlit` (wgpu and RTX).
 - [x] Material overrides:
   - [x] the `--texture-base-color`, `-material`, `-emissive`, `-normal` and `-matcap` maps;
   - [x] `--emissive-factor`, `--normal-scale` and `--base-ior`;
   - [x] `--checkerboard`;
   - [x] `--backface-type` and `--light-intensity`.
-- [ ] Translucency modes (`-p`): depth peeling, sorting and stochastic, alongside the existing weighted blended OIT.
-- [ ] Post effects: TAA, `--blur-background` with `--blur-coc`, `--display-depth` and grid reflection (done offscreen as a mirrored re-render; the window does not draw it yet).
-- [ ] HDRI: rotate it with Shift + right drag, toggle with F and J, and an on-disk cache like F3D's.
+- [x] Translucency modes (`-p`, `--blending`, P): `none`, `ddp` (weighted blended OIT), `sort`, `sort_cpu` (including CPU splat sorting), and `stochastic`.
+- [~] Post effects: `--blur-background` with `--blur-coc` (hexagonal bokeh blur, key U), `--display-depth` (grayscale and colormapped), and grid reflection (offscreen and window) are done; TAA remains todo.
+- [x] HDRI: rotate with Shift + right drag (`rotate_hdri`, `--hdri-rotation`), toggle with F and J, and an on-disk cache (`IGVHDRI1` SH9 + cubemap mips under `%LOCALAPPDATA%\igv\hdri_cache` / `$XDG_CACHE_HOME/igv/hdri_cache`).
 - [ ] Large models: meshlets, GPU frustum and occlusion culling, LOD, and indirect draws.
 - [ ] RTX:
   - [ ] rough transmission and volume absorption;

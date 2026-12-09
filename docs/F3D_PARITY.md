@@ -20,18 +20,18 @@ Sources (read-only):
 
 ## Summary
 
-| Area | Total rows | Mapped | Todo |
-|---|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 126 | 102 | 24 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 74 | 60 | 14 |
-| 3. Commands (`07-COMMANDS.md`) | 44 | 36 | 8 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | 32 not supported (`no`) |
-| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 17 | 7 |
-| 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 6 | 5 |
+| Area | Total rows | Mapped | Partial | Todo |
+|---|---:|---:|---:|---:|
+| 1. Options (`03-OPTIONS.md`) | 130 | 114 | 4 | 12 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 71 | 2 | 3 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 40 | 3 | 4 |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | — | 32 not supported (`no`) |
+| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 15 | 2 | 7 |
+| 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 7 | 0 | 4 |
 
-Counts are the number of table rows in this file, verified by script after writing.
+Counts are the number of table rows in this file, verified by script after writing (`Mapped + Partial + Todo = Total rows`).
 
-Of the 24 todo options, 3 are plugin options marked `n/a`.
+Of the 12 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -45,7 +45,7 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 | `-h`, `--help` | flag | clap built-in `-h` / `--help` (`main.rs:18`, no `disable_help_flag`) | 1 | mapped |
 | `--version` | flag | `describe` (version) | 1 | mapped |
 | `--list-readers` | flag | `describe` (formats) | 1 | mapped |
-| `--force-reader=<reader>` | string | `--force-reader` for a model on stdin (`-`) only (`pipe.rs:77`); a file argument ignores it with a warning | 1 | todo |
+| `--force-reader=<reader>` | string | `--force-reader` (`scene.force_reader`, `RenderOptions.force_reader`): works for both file arguments (bypasses extension detection via `Loader::load_with_format`) and stdin (`-`) | 1 | mapped |
 | `--list-bindings` | flag | — | 5 | mapped |
 | `--list-rendering-backends` | flag | `describe` (backends) | 1 | mapped |
 | `--config=<config file path/name/stem>` | string, `config` | `--config` (path, stem or `f3d`; `config.rs:438` `choose_source`) | 2 | mapped |
@@ -75,9 +75,9 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 | `--remove-empty-file-groups` | bool, false | `--remove-empty-file-groups`. A group "is empty" when a file in it fails to load (igv has no empty-scene result for an unsupported file); it is removed and the next group loads | 1 | mapped |
 | `--up=<direction>` | direction, `+Y` | `RenderOptions.up` | 1 | mapped |
 | `-x`, `--axis` | bool, false | `RenderOptions.axes` | 1 | mapped |
-| `--x-color` | color, `f3d_red` | — | 1 | todo |
-| `--y-color` | color, `f3d_green` | — | 1 | todo |
-| `--z-color` | color, `f3d_blue` | — | 1 | todo |
+| `--x-color` | color, `f3d_red` | `--x-color` (`RenderOptions.x_color`, `ui.x_color`; colours the X axis of the triad and, when any axis colour is set, the ground grid origin axis) | 1 | mapped |
+| `--y-color` | color, `f3d_green` | `--y-color` (`RenderOptions.y_color`, `ui.y_color`; colours the Y axis of the triad and, when any axis colour is set, the ground grid origin axis) | 1 | mapped |
+| `--z-color` | color, `f3d_blue` | `--z-color` (`RenderOptions.z_color`, `ui.z_color`; colours the Z axis of the triad and, when any axis colour is set, the ground grid origin axis) | 1 | mapped |
 | `-g`, `--grid` | bool, false | `RenderOptions.grid` | 1 | mapped |
 | `--grid-unit=<length>` | double, auto | `--grid-unit` (`grid_unit`) | 1 | mapped |
 | `--grid-subdivisions=<count>` | int, 10 | `--grid-subdivisions` (`grid_subdivisions`, min 2) | 1 | mapped |
@@ -128,9 +128,9 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 | `--emissive-factor=<color>` | color, model-specified | `RenderOptions.emissive_factor` (linear factor as written, replaces the material's; wgpu only, RTX ignores it) | 3 | mapped |
 | `--texture-normal=<texture file>` | path, model-specified | `RenderOptions.texture_normal` (wgpu only, RTX ignores it) | 3 | mapped |
 | `--normal-scale=<color>` | double, model-specified | `RenderOptions.normal_scale` (wgpu only, RTX ignores it) | 3 | mapped |
-| `--textures-transform=<transform2d>` | transform2d, importer default | — | 3 | todo |
+| `--textures-transform=<transform2d>` | transform2d, importer default | `--textures-transform` (`RenderOptions.textures_transform`, `model.textures_transform`): global 2D affine UV transform (9-element 3x3 matrix or `scale:...;translation:...;angle:...`), composed with glTF `KHR_texture_transform` in wgpu and RTX | 3 | mapped |
 | `--checkerboard` | bool, false | `RenderOptions.checkerboard` (8 x 8 grey squares per unit of UV; wgpu only, RTX ignores it) | 3 | mapped |
-| `--unlit` | bool | — (no flag; unlit comes from the file: glTF `KHR_materials_unlit`, OBJ `illum 0`) | 1 | todo |
+| `--unlit` | bool | `--unlit` (`RenderOptions.unlit`, `model.unlit`): overrides all materials to unlit display-referred colour in wgpu and RTX (when unset, keeps per-material `KHR_materials_unlit` / OBJ `illum 0`) | 1 | mapped |
 
 ### Window options (`03-OPTIONS.md`: Window options)
 
@@ -138,16 +138,16 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | `--background-color=<color>` | color, `0.2, 0.2, 0.2` (sRGB) | `RenderOptions.background` (linear RGBA) | 1 | mapped |
 | `--resolution=<width,height>` | vector of double, `1000, 600` | `RenderOptions.width`, `RenderOptions.height` (default 1280x720) | 1 | mapped |
-| `--position=<x,y>` | vector of double | — | 1 | todo |
+| `--position=<x,y>` | vector of double | `--position` (`AppConfig.window_position`, initial window position in physical pixels; window only) | 1 | mapped |
 | `-z`, `--fps` | bool, false | `--fps` (`fps`; key Z toggles; window only) | 5 | mapped |
 | `-n`, `--filename` | bool, false | `--filename` (`filename`; key N toggles). The window lists it in the top-left info panel; offscreen frames (`--output`, screenshots, agent renders) carry it at the top centre on the backdrop, as F3D, left out of minimal screenshots (see note 24) | 5 | mapped |
 | `-m`, `--metadata` | bool, false | `--metadata` (`metadata`; key M toggles; window only) | 5 | mapped |
-| `--scene-hierarchy` | bool, false | — | 5 | todo |
+| `--scene-hierarchy` | bool, false | `--scene-hierarchy` (`RenderOptions.scene_hierarchy`, `ui.scene_hierarchy`; Shift + H toggles): interactive scene-hierarchy window with per-instance visibility checkboxes (window only) | 5 | mapped |
 | `--notifications` | bool, false | `--notifications` (`notifications`; Ctrl + K toggles; window only) | 5 | mapped |
 | `--hdri-filename` | bool, false | `--hdri-filename` (`hdri_filename`; Shift + N toggles; window only) | 5 | mapped |
 | `--hdri-skybox` | bool, false | `RenderOptions.hdri_skybox` | 3 | mapped |
-| `-u`, `--blur-background` | bool, false | — | 3 | todo |
-| `--blur-coc` | double, 20 | — | 3 | todo |
+| `-u`, `--blur-background` | bool, false | `-u` / `--blur-background` (`RenderOptions.blur_background`, `render.background.blur.enable`; key U toggles): two-pass hexagonal bokeh blur over the HDRI skybox in wgpu (see note 25) | 3 | mapped |
+| `--blur-coc` | double, 20 | `--blur-coc` (`RenderOptions.blur_coc`, `render.background.blur.coc`, default 20.0): circle-of-confusion radius in pixels for `--blur-background` | 3 | mapped |
 | `--light-intensity` | double, 1.0 | CLI `--light-intensity`, config `light-intensity`, `RenderOptions.light_intensity`, `set render.light.intensity`; scales the light kit and ambient light in wgpu and RTX (see note 16) | 1 | mapped |
 
 ### Scientific visualization options (`03-OPTIONS.md`: Scientific visualization options)
@@ -194,12 +194,12 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 
 | F3D option | Type/default | igv equivalent | Plan phase | Status |
 |---|---|---|---|---|
-| `-p`, `--blending=<none/ddp/sort/sort_cpu/stochastic>` | string, `none` (implicit `ddp`) | — | 3 | todo |
+| `-p`, `--blending=<none/ddp/sort/sort_cpu/stochastic>` | string, `none` (implicit `ddp`) | `-p` / `--blending` (`RenderOptions.blending`, `render.effect.blending.mode`, key P cycles): `none`, `ddp` (weighted blended OIT, igv default), `sort`, `sort_cpu`, `stochastic` (see note 25) | 3 | mapped |
 | `-q`, `--ambient-occlusion` | bool, false | `RenderOptions.ambient_occlusion` | 3 | mapped |
 | `-a`, `--anti-aliasing=<none/fxaa/ssaa/taa>` | string, `none` (implicit `fxaa`) | `RenderOptions.anti_aliasing` (no `taa`) | 3 | todo |
 | `-t`, `--tone-mapping` | bool, false | `RenderOptions.tone_mapping` (default Khronos neutral, as in F3D's shipped config; F3D's built-in default is off) | 3 | mapped |
 | `--final-shader=<shader>` | string | `RenderOptions.final_shader` (GLSL via naga glsl-in; wgpu, and RTX output via the wgpu pass; `--final-shader=@file.glsl` reads a file; command option `render.effect.final_shader`) | 3 | mapped |
-| `--display-depth` | bool, false | — | 3 | todo |
+| `--display-depth` | bool, false | `--display-depth` (`RenderOptions.display_depth`, `render.effect.display_depth`): visualises the opaque depth buffer (0 near, 1 far) in grayscale or through the active colormap with `--scalar-coloring` (wgpu only; see note 25) | 3 | mapped |
 
 ### Testing options (`03-OPTIONS.md`: Testing options)
 
@@ -219,7 +219,7 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 | Left drag | Rotate around the focal point | `orbit` (yaw, pitch) | 1 | mapped |
 | Shift + left drag | Translate the camera | `pan` | 1 | mapped |
 | Ctrl + left drag | Rotate around the camera axis (roll) | `roll` with the change of the pointer angle about the window centre (`input.rs` `spin_roll_deg`, as VTK `Spin`) | 5 | mapped |
-| Shift + right drag, horizontal | Rotate the HDRI | — | 3 | todo |
+| Shift + right drag, horizontal | Rotate the HDRI | `rotate_hdri` (`hdri_rotation`; 360° per window width, disabled in 2D style) | 3 | mapped |
 | Right drag, vertical | Zoom in/out | `zoom` | 1 | mapped |
 | Mouse wheel | Zoom in/out | `zoom` | 1 | mapped |
 | Ctrl + right drag, vertical | Zoom in/out to mouse position | `zoom` with `anchor` `[u, v]` (`Camera::zoom_at`) | 5 | mapped |
@@ -248,24 +248,24 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 | V | Toggle volume rendering (forces colouring) | `toggle_volume_rendering` (key V) | 6 | mapped |
 | I | Invert opacity function (volume) | key I toggles `volume_inverse` (the igv info panel moved to Shift + I) | 6 | mapped |
 | O | Cycle point sprite type | `cycle_point_sprites` (key O; cycles none, sphere, gaussian, circle, stddev, bound, cross; see note 18) | 1 | mapped |
-| P | Cycle translucency blending mode | — (key P is unbound: igv has no `blending` option to cycle; see note 18) | 3 | todo |
+| P | Cycle translucency blending mode | `cycle_blending` (key P; cycles `none`, `ddp`, `sort`, `sort_cpu`, `stochastic`; see note 25) | 3 | mapped |
 | Q | Toggle ambient occlusion | key toggles `ambient_occlusion` | 3 | mapped |
 | T | Toggle tone mapping | key toggles `tone_mapping` between `none` and `khronos` (ACES counts as on; reach it with `set_options`) | 3 | mapped |
 | E | Toggle cell edges | key toggles `edges` | 1 | mapped |
 | X | Toggle trihedral axes | key toggles `axes` | 1 | mapped |
 | G | Toggle horizontal grid | key toggles `grid` | 1 | mapped |
-| Shift + X | Toggle axes grid | — | 1 | todo |
-| N | Toggle file name display | key N toggles the info panel (file name, stats, backend, window size; same as Shift + I), not the file name alone | 5 | todo |
-| Shift + N | Toggle HDRI file name display | — | 5 | todo |
+| Shift + X | Toggle axes grid | key Shift + X toggles `axes_grid` | 1 | mapped |
+| N | Toggle file name display | key N toggles `filename` (the igv info panel moved to Shift + I) | 5 | mapped |
+| Shift + N | Toggle HDRI file name display | key Shift + N toggles `hdri_filename` | 5 | mapped |
 | M | Toggle metadata display | `metadata` option (`input.rs`) | 5 | mapped |
-| Shift + H | Toggle scene hierarchy display | — | 5 | todo |
+| Shift + H | Toggle scene hierarchy display | key Shift + H toggles `scene_hierarchy` | 5 | mapped |
 | Z | Toggle FPS counter | key toggles the FPS overlay | 5 | mapped |
 | R | Toggle raytracing | key toggles `raytracing` | 4 | mapped |
 | D | Toggle raytracing denoiser | key toggles `raytracing_denoise` | 4 | mapped |
-| U | Toggle background blur | — | 3 | todo |
+| U | Toggle background blur | key U toggles `blur_background` | 3 | mapped |
 | K | Cycle interaction modes (default, trackball, 2d) | `cycle_interactor_style` | 5 | mapped |
 | F | Toggle HDRI ambient lighting | key toggles `hdri_ambient` (fullscreen moved to F11) | 3 | mapped |
-| J | Toggle HDRI skybox display | — (`set_options` `hdri_skybox` only; no toggle) | 3 | todo |
+| J | Toggle HDRI skybox display | key J toggles `hdri_skybox` | 3 | mapped |
 | L | Increase light intensity | `increase_light_intensity` (key L; F3D step sizes) | 1 | mapped |
 | Shift + L | Decrease light intensity | `decrease_light_intensity` (key Shift+L) | 1 | mapped |
 | Ctrl + P | Increase opacity | `increase_opacity` (key Ctrl + P; the screenshot moved to F12 only) | 3 | mapped |
@@ -300,7 +300,7 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 | Ctrl + K | Toggle notifications | `notifications` option (`input.rs`) | 5 | mapped |
 | Space | Play/pause the animation | `toggle_animation` over snapshot groups (`input.rs`, `playback.rs`) | 5 | partial |
 | Ctrl + Shift + Space | Play/pause the animation backward | `toggle_animation_backward` over snapshot groups | 5 | partial |
-| Shift + V | Cycle verbosity levels | — | 1 | todo |
+| Shift + V | Cycle verbosity levels | `cycle_verbose_level` (key Shift + V) | 1 | mapped |
 | Left arrow | Load previous file, reset camera | `Action::StepFile` runs `load_previous_file_group` (wraps around) | 1 | mapped |
 | Ctrl + Left arrow | Load previous file, keep camera | `load_previous_file_group` with `keep_camera` | 1 | mapped |
 | Right arrow | Load next file, reset camera | `Action::StepFile` runs `load_next_file_group` (wraps around) | 1 | mapped |
@@ -310,8 +310,8 @@ Of the 24 todo options, 3 are plugin options marked `n/a`.
 | F12 | Take a screenshot | `render` (with `path`) | 1 | mapped |
 | Ctrl + F12 | Minimal screenshot: no grid, no overlays, transparent background | `Action::MinimalScreenshot` (`input.rs`) | 1 | mapped |
 | Drop file, directory or HDRI | Load the dropped item (HDRI detected by `.hdr`/`.exr`) | a dropped file or directory joins the file groups and its group loads (`app.rs` `drop_file`, `OpenKind::Drop`); `.hdr`/`.exr` sets `hdri_file` | 1 | mapped |
-| Ctrl + drop file or directory | Load the dropped item | — (no Ctrl handling in `gather`) | 1 | todo |
-| Shift + drop HDRI | Use the HDRI with no extension check | — | 3 | todo |
+| Ctrl + drop file or directory | Load the dropped item | opens the dropped file or directory as a scene file without checking `.hdr`/`.exr` (`app.rs` `drop_file`) | 1 | mapped |
+| Shift + drop HDRI | Use the HDRI with no extension check | sets `hdri_file` directly without checking the extension (`app.rs` `drop_file`) | 3 | mapped |
 
 ## 3. Commands (`07-COMMANDS.md`)
 
@@ -338,9 +338,9 @@ layer); both are listed.
 | `decrease_opacity` | Decrease opacity | `decrease_opacity` (-0.05, as F3D) | 3 | mapped |
 | `print_scene_info` | Print scene information | `stats` (includes `metadata` and `provenance`; values capped at 2000 chars) | 2 | mapped |
 | `print_coloring_info` | Print colouring settings | `print_coloring_info` (F3D-style text) | 6 | mapped |
-| `print_mesh_info` | Print importer mesh information | — (`list_scene` is partial) | 2 | todo |
+| `print_mesh_info` | Print importer mesh information | `print_mesh_info` (structured meshes/points/splats/volumes/totals and F3D-style summary text) | 2 | mapped |
 | `print_options_info` | Print options that have a value | `get_options` | 2 | mapped |
-| `print_config_info` | Print config file information | `print_config_info` reports "config file: none" and changed options; it does not list the loaded config files (`lib.rs:431`) | 2 | todo |
+| `print_config_info` | Print config file information | `print_config_info` (reports loaded config source files via `Session::set_config_sources` and changed options) | 2 | mapped |
 | `set_camera front/top/right/back/bottom/left/isometric` | Position the camera at a named view | `camera_view` (`view` names, relative to the up axis) | 5 | mapped |
 | `toggle_volume_rendering` | Toggle volume rendering | `toggle_volume_rendering` (returns the state and the colouring description, as F3D prints it) | 6 | mapped |
 | `cycle_interactor_style` | Cycle default, trackball, 2d | `cycle_interactor_style` (returns the new style) | 5 | mapped |
@@ -361,9 +361,9 @@ layer); both are listed.
 | `add_current_directories` | Add the current directories' files | `add_current_directories` (adds the files, reloads the current group, resets the camera) | 1 | mapped |
 | `take_screenshot [filename]` | Save a screenshot | `render` (with `path`) | 1 | mapped |
 | `take_minimal_screenshot [filename]` | Screenshot with no grid or overlays, transparent background | `render` with `minimal: true` (same logic as Ctrl + F12; script and console command in `script.rs`) | 1 | mapped |
-| `add_files [file...]` (F3D layer, grouping logic) | Add files according to current grouping | — (`open` has no grouping) | 1 | todo |
+| `add_files [file...]` (F3D layer, grouping logic) | Add files according to current grouping | `add_files` (adds paths to file groups using current `--multi-file-mode` / `--multi-file-regex` and loads the new group) | 1 | mapped |
 | `set_hdri [file]` | Set and use an HDRI | `set_options` `hdri_file` (or `set render.hdri.file`); `hdri_ambient` defaults on | 3 | mapped |
-| `add_files_or_set_hdri [file...]` | Route each file to HDRI or scene | — | 3 | todo |
+| `add_files_or_set_hdri [file...]` | Route each file to HDRI or scene | `add_files_or_set_hdri` (routes `.hdr`/`.exr` to `hdri_file` and other files to file groups) | 3 | mapped |
 | `remove_current_file_group` | Remove the current group and load the next | `remove_current_file_group` | 1 | mapped |
 | `remove_file_groups` | Remove all files | `clear` (now also drops the file groups) | 1 | mapped |
 | `open_file_dialog` | Open a file dialog | — | 5 | todo |
@@ -471,7 +471,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | Command syntax | 07 | Shell-like tokens, quoting, escapes, `#` comments in scripts only | 2 | mapped |
 | Filename templating | 03 | `{app}`, `{version}`, `{model}`, `{model.ext}`, `{model_ext}`, `{date}`, `{n}`, `{frame}`, brace escaping | 1 | mapped |
 | Piping | 03, 02 | stdin with `-` (needs `--force-reader` on older VTK), stdout with `--output=-` | 1 | mapped |
-| HDRI cache | 03 | Cache dir `%LOCALAPPDATA%\f3d`, `$XDG_CACHE_HOME/f3d`, `~/Library/Caches/f3d` | 3 | todo |
+| HDRI cache | 03 | Cache dir `%LOCALAPPDATA%\igv\hdri_cache`, `$XDG_CACHE_HOME/igv/hdri_cache`, `~/Library/Caches/igv/hdri_cache` (`IGVHDRI1` SH9 + prefiltered cubemap mips; disable via `IGV_NO_HDRI_CACHE`) | 3 | mapped |
 | Screenshot directories | 04 | Default `%USERPROFILE%\Pictures\F3D`, `$XDG_PICTURES_DIR` or `~/F3D` | 1 | mapped |
 | Reader options | 02 | Per-reader `-D`/`set_reader_option`: OCCT deflection and `read_wire` (STEP/IGES/BREP/XBF), `QuakeMDL.skin_index`, `USD.resources_path`, `VDB.downsampling_factor`, `IFC.circle_segments`/`read_openings`/`read_spaces` | 8 | todo |
 | Rendering precedence | 03 | Raytracing overrides volume, which overrides point sprites | 6 | todo (ray tracing overrides volume: the RTX backend does not draw volumes; point sprites and surfaces stay drawn with `-v`) |
@@ -514,9 +514,9 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 
 Notes: Z-up `.usd*` stages (suzanne, small) are rendered Z-up with the same camera direction as `.3ds` in igv, because F3D's USD reader rotates them upright itself. RiggedSimple differs because F3D poses the skeleton while igv reads the bind pose. `.3ds` is rendered Z-up with `--camera-direction=-1,1,-0.5` in both viewers, as F3D's `10_native.json` does (the test mirrors it; igv's default up axis is unchanged). `.vtp`/`.vtu` use `--coloring-mode=scivis`; igv's default colormap is now `f3d` (black, red, yellow, white; F3D's default `--colormap`), and an empty scalar array name picks the first point-data array, falling back to cell data, as F3D does. `dragon.vtu` still differs: its only point array is `Normals` (constant magnitude 1), which F3D colours uniformly red but the converter (`iron-formats` VTK XML reader) turns into the normal attribute, so igv never sees it as an array. That is a converter item. F3D draws `pointsCloud.vtp` point squares larger than igv.
 
-The regression goldens are 31 wgpu (`axes_grid_labels`; 9 CFD: two volume renderings, pathlines, field lines, two playback frames, glyphs, flow dashes, LIC; 4 VTK volume filters on a gyroid cube: slice, clip, iso-surface, contours; 4 on F3D test models, skipped without `reference/`) and 3 RTX cases with CIE76 dE thresholds. `IGV_BLESS=1` re-blesses them. The light-kit intensity (key 0.1, head = key, ambient/HDRI 0.9) and the DXF default grey (linear 0.35) are fitted to F3D renders, not derived.
+The regression goldens are 34 wgpu (`axes_grid_labels`, `display_depth`, `blur_background`, `blending_stochastic`; 9 CFD: two volume renderings, pathlines, field lines, two playback frames, glyphs, flow dashes, LIC; 4 VTK volume filters on a gyroid cube: slice, clip, iso-surface, contours; 4 on F3D test models, skipped without `reference/`) and 3 RTX cases with CIE76 dE thresholds. `IGV_BLESS=1` re-blesses them. The light-kit intensity (key 0.1, head = key, ambient/HDRI 0.9) and the DXF default grey (linear 0.35) are fitted to F3D renders, not derived.
 
-Notes on configuration, templating and piping (`crates/igv-cli/src/{config,output,pipe}.rs`, `crates/igv-command/src/template.rs`, `crates/igv-app/src/userconf.rs`): igv reads its own config only (embedded per-format defaults from `crates/igv-cli/configs/config.d`, then next to the binary, `/etc/igv`, `%APPDATA%\igv` or `$XDG_CONFIG_HOME/igv`); F3D's directories are read only with `--config=f3d`, because its `05_all.json` turns on grid/axes/overlays and plugin options. Config option names map through F3D's CLI-to-libf3d table and then `optmap`; options igv lacks (`load-plugins`, `blending`, `interaction-style`, ...) are ignored at debug level. `coloring-mode=scivis` turns on scalar colouring, `direct` is igv's default. Command-line options beat config; `!` options beat the command line (`--grid=false` style negation is not accepted by igv's flag parser; use `-R`). Bindings are stored and wired into the window (`Drop` binds and interactively changed options are not). `{date}` uses local time on Windows and UTC elsewhere. `--force-reader` applies to stdin only. `--output` templates support `{n}` uniqueness; `{frame}` stays literal until animation export exists. Interactive screenshots go to `%USERPROFILE%\Pictures\igv\{model}_{n}.png` (F3D uses `F3D`; `{app}` is `igv`). Not done: `thumbnail.d`, `--list-bindings`, `print_config_info` still says no config file.
+Notes on configuration, templating and piping (`crates/igv-cli/src/{config,output,pipe}.rs`, `crates/igv-command/src/template.rs`, `crates/igv-app/src/userconf.rs`): igv reads its own config only (embedded per-format defaults from `crates/igv-cli/configs/config.d`, then next to the binary, `/etc/igv`, `%APPDATA%\igv` or `$XDG_CONFIG_HOME/igv`); F3D's directories are read only with `--config=f3d`, because its `05_all.json` turns on grid/axes/overlays and plugin options. Config option names map through F3D's CLI-to-libf3d table and then `optmap`; options igv lacks (`load-plugins`, ...) are ignored at debug level. `coloring-mode=scivis` turns on scalar colouring, `direct` is igv's default. Command-line options beat config; `!` options beat the command line (`--grid=false` style negation is not accepted by igv's flag parser; use `-R`). Bindings are stored and wired into the window (`Drop` binds and interactively changed options are not). `{date}` uses local time on Windows and UTC elsewhere. `--force-reader` applies to both file arguments and stdin. `--output` templates support `{n}` uniqueness; `{frame}` stays literal until animation export exists. Interactive screenshots go to `%USERPROFILE%\Pictures\igv\{model}_{n}.png` (F3D uses `F3D`; `{app}` is `igv`). Not done: `thumbnail.d`.
 
 ## Notes
 
@@ -563,12 +563,19 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
 18. **Key rebinds and console (branch `feat/keys-console`).** F3D's `04-INTERACTIONS.md` and `07-COMMANDS.md` were not available as local copies; the semantics below come from the rows in sections 2 and 3 of this file.
     - Keys that moved. O was orthographic (5 still is). P was an opacity 0.5 toggle (Ctrl + P and Shift + P step the opacity by 0.05 instead, as F3D's `increase_opacity` and `decrease_opacity`; P itself is unbound). T cycled none, ACES, Khronos (now a toggle between none and Khronos; ACES is still available through `set_options`). F was fullscreen (now F11, the usual key). Ctrl + P was a screenshot (F12 remains). Esc quit when no console was open (now it shows or hides the console as in F3D; Ctrl + Q quits).
     - O cycles `RenderOptions.point_sprites` through none, sphere, gaussian, circle, stddev, bound and cross (`cycle_point_sprites`). F3D's own set of types may be smaller; igv cycles every type it renders, including `none`.
-    - P stays todo: igv has no blending option (F3D `--blending` none/ddp/sort/sort_cpu/stochastic is also todo), and the translucency work in phase 3 is not an option that a key could cycle. Adding it needs a renderer-side option first.
+    - P is now bound to `cycle_blending` (see note 25).
     - Console. Tab completes the command word (igv commands, F3D script commands, `clear`, `exit`, `help`, aliases), the option name after `set`, `toggle`, `reset` and `print`, and `key=` parameter names from the command schema; several matches extend to the common prefix and are listed. Up and Down browse a 500-line history (de-duplicated against the previous line, and the unfinished line is kept as a draft). Lines are either igv syntax (`name`, `name key=value`, `name {json}`) or F3D syntax (`set render.grid.enable true`, `roll_camera 30`; run through `run_script`). `exit` and `stop_interactor` close the window. `help` lists the commands.
-    - Deviations. The minimal console closes after Enter and has no scrollback (output is a toast; F3D's behaviour on Enter was not checked). Completion does not complete option values or file names, and does not complete inside a JSON object. `clear` means two things: in the console it is F3D's (clear the console); the igv JSON command `clear` still empties the scene, because agents already call it. An alias applies only to the first word of a line and is not stored across sessions. `alias` with one argument shows that alias and with none lists them (an igv extension). `Ctrl + K` (notifications) stays todo.
+    - Deviations. The minimal console closes after Enter and has no scrollback (output is a toast; F3D's behaviour on Enter was not checked). Completion does not complete option values or file names, and does not complete inside a JSON object. `clear` means two things: in the console it is F3D's (clear the console); the igv JSON command `clear` still empties the scene, because agents already call it. An alias applies only to the first word of a line and is not stored across sessions. `alias` with one argument shows that alias and with none lists them (an igv extension). `Ctrl + K` toggles notifications.
 19. **`--light-intensity` and f3d.glb.** `--light-intensity 2` leaves `reference/f3d/testing/data/f3d.glb` unchanged by design: its only material is `KHR_materials_unlit` with no emissive term (`f3d_glb_is_unlit`), so it is drawn from base colour alone and no light, kit or ambient, reaches it. F3D ignores lights for unlit materials the same way. Lit models such as `suzanne.stl` do brighten.
 20. **Colouring arrays, fields and components (`igv-scene/src/coloring.rs`).** Arrays are listed alphabetically, as F3D does; the field defaults to points and `-c` selects cells. A named array that is missing on the requested field falls back to the other field (F3D is strict). An empty array name with no `-c` keeps the earlier point-first, else-cell choice. Component -1 is magnitude, -2 direct values, n >= 0 a component. Direct values are read as RGB (3 or 4 components) or luminance (1 or 2); igv-scene keeps no element type, so values above 1 are taken as 0..255, otherwise 0..1. Alpha is ignored and the values are treated as sRGB display colours. No scalar bar is drawn for direct values. The component cycle skips index 0 for 1-component arrays and skips direct values above 4 components (order inferred from F3D's documentation). The RTX backend ignores scalar colouring.
 21. **File groups and `--reference` (`igv-command/src/filegroups.rs`, `reference.rs`).** Groups are built by pure functions: `single` makes one group per file, `all` one group, `dir` one per parent directory, and `--multi-file-regex` overrides the mode for files it matches (captures become `*`, so `part(\d+)` joins `foo-part1.xyz` and `foo-part2.xyz`). The first group loads at start-up and Left / Right step through the rest, wrapping. Differences from F3D: with the default `single` mode only the first file loads (as F3D; igv used to merge every file), the regex is Rust `regex` syntax, `--remove-empty-file-groups` treats a failed load as empty, and `add_files` still appends to the current group instead of regrouping. `--reference` uses mean SSIM like F3D's `vtkImageSSIM` but not its exact border and channel handling, so errors are close to, not identical to, F3D's; the 0.04 default keeps its meaning. F3D's `--reference` writes only the rendering on failure, and igv does the same, with no diff image. `igv-regress` keeps its delta-E metric for goldens.
 22. **Scalar bar (`igv-render-wgpu/src/scalar_bar.rs`).** Laid out as F3D configures `vtkScalarBarActor` (`vtkF3DRenderer::ConfigureScalarBarActorForColoring`): a horizontal bar along the bottom of the view, low values on the left, the title `<array> (<component>)` (`Magnitude`, `Component #n`) above it and four value labels between the two, centred on the bar ends and thirds and printed with VTK's default `%-#6.3g` (`0.00`, `0.333`, `-161.`, `1.20e+04`). The range is the effective colouring range (`--coloring-range` or the automatic one). One `ScalarBarLayout` gives the GPU bar rectangle and the text anchors: the window draws the text with egui, offscreen frames (`--output`, goldens) burn it into the read-back image with a built-in 5 x 7 bitmap font (drawn for igv), in `--font-color` with a contrasting one-pixel outline. Differences: the text is an integer multiple of that font (about 2% of the shorter frame side times `--font-scale`, a little larger than F3D's), upright rather than F3D's bold italic title, and the bar has a thin dark border; component names stored in a file are not kept by igv-scene, so components are always `Component #n`; offscreen text is drawn after a final shader (F3D's final shader sees the bar text). The RTX backend draws no scalar bar.
 23. **Volume rendering (`igv-scene/src/volume_render.rs`, `igv-render-wgpu/src/volume.rs`, `shaders/volume.wgsl`).** F3D renders 3D image data with `vtkSmartVolumeMapper`; igv renders the tetrahedra of `Scene::volumes` (VTK unstructured grids, hexes split into six tets) by resampling the colouring array onto a regular grid (`volume_resolution` nodes along the longest side, default 192) and ray marching it on the GPU. As in F3D: `-v` forces colouring with the first array, colour comes from the colormap over the colouring range, opacity from the opacity map over the same range (default ramp `0,0,1,1`, `-i` uses `1 - opacity`), unshaded with linear interpolation, and V / I toggle it. Differences: image data files (`.vti`, `.mhd`, NRRD, DICOM, VDB) are not read; surfaces stay drawn (F3D hides every surface actor with `-v`), so hide the boundary to see inside, while derived slices and streamlines combine with the volume; the opacity unit distance (VTK `ScalarOpacityUnitDistance`, one world unit) defaults to a quarter of the volume's diagonal so the look does not depend on the model's units (`volume_unit_distance` sets it), and the opacity per unit distance is capped at 0.9999; direct scalars (`-y -2`) fall back to the magnitude; with translucent meshes the volume is one layer of the weighted blended OIT; the RTX backend does not draw volumes (F3D also gives ray tracing precedence).
 24. **Offscreen overlay text (`igv-scene/src/text.rs`, `igv-render-wgpu/src/axes_grid.rs`, `igv-command/src/overlay.rs`).** Offscreen frames burn text into the read-back image with the 5 x 7 bitmap font of note 22 at an integer scale (one font pixel per 400 frame pixels of the shorter side, times `--font-scale`): the scalar bar (note 22), the `--axes-grid` labels and the `-n` file name, in `--font-color`, after any final shader. Axes grid: each axis's six tick values and its name sit on one silhouette edge of the bounding box, the one of the two back-face silhouette edges parallel to the axis that is lower on screen (left for an edge running up the screen), so they are at gridline ends and outside the model; the text boxes are pushed out across the edge until they clear it, and the name goes beyond its ticks (`place_labels`, shared with the window's egui text). Tick values use the fewest decimals that write the step; names are `X`, `Y`, `Z` (F3D's `vtkGridAxesActor3D` titles are `X Axis`, `Y Axis`, `Z Axis` and its labels follow VTK's own placement), drawn about 1.5 times the tick size, on the `--backdrop-color` box like the window. File name: the window's text (`name`, `name (+N more)` for several files, `(no file)`), centred at the top on the backdrop box as F3D's `vtkF3DImguiActor::RenderFileName` (the window shows it in its top-left info panel instead), stamped by `Session::render_frame` for any backend and dropped by the minimal screenshot. Window-only text that offscreen frames still lack: the HDRI file name, metadata, FPS, notifications, the cheat sheet and console; the axes triad (`-x`) has no X/Y/Z letters in either.
+25. **M5/M7 rendering & UI parity batch (blending modes, bokeh blur, depth display, HDRI rotation & cache, transforms, unlit, axis colours, hierarchy, agent diffs).**
+    - Translucency blending (`-p` / `--blending`, `cycle_blending`, key P): `none` draws translucent surfaces with standard premultiplied alpha without sorting; `ddp` (igv default) runs weighted blended OIT (McGuire & Bavoil) so existing scenes stay order-independent in a single pass; `sort` and `sort_cpu` sort translucent instances back-to-front by view-space centre depth (`sort_cpu` also switches Gaussian splat sorting to CPU); `stochastic` discards fragments against interleaved gradient noise (seeded by `seed` in deterministic mode) with opaque depth writes. Every approximation is recorded in `FrameMeta.approximations`.
+    - Background blur (`-u` / `--blur-background`, `--blur-coc`, key U): ports F3D's two-pass hexagonal bokeh blur (`vtkF3DHexagonalBokehBlurPass`, `fs_bokeh_dir` + `fs_bokeh_rhomboid` in `shaders/post.wgsl`) over the HDRI skybox in wgpu before scene geometry is rendered over it.
+    - Depth display (`--display-depth`, `shaders/display_depth.wgsl`): renders opaque depth to reverse-Z, maps `1.0 - z_rev` to `[0, 1]` (0 near, 1 far/background matching OpenGL/F3D), and displays grayscale or the active colormap when `--scalar-coloring` is enabled.
+    - HDRI rotation & on-disk cache: `--hdri-rotation`, `rotate_hdri`, and `Shift + right drag` rotate the environment about the scene up axis in wgpu and RTX; prefiltered SH9 + GGX cubemap mips are cached under `%LOCALAPPDATA%\igv\hdri_cache` (`$XDG_CACHE_HOME/igv/hdri_cache`, `~/Library/Caches/igv/hdri_cache`) in `IGVHDRI1` binary files keyed by canonical path, size, mtime and parameters (`IGV_NO_HDRI_CACHE` disables caching).
+    - Global UV transform & unlit override: `--textures-transform` accepts 9-element 3x3 matrices or F3D `scale:...;translation:...;angle:...` syntax and composes with per-texture `KHR_texture_transform` in wgpu and RTX; `--unlit` overrides every material to unlit display-referred shading in wgpu and RTX.
+    - Axis colours, scene hierarchy & agent scene diffs: `--x-color`, `--y-color`, `--z-color` tint the triad and (when set) the ground grid's world origin axes; `--scene-hierarchy` (Shift + H) opens an interactive egui hierarchy window whose visibility checkboxes dispatch `set_visibility` through `Session::execute`; `igv-agent` attaches compact `scene_diff` records to mutating MCP/JSON-RPC responses whenever `scene.revision` advances.
