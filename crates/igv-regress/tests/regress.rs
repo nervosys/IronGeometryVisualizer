@@ -251,6 +251,20 @@ fn wgpu_cases() -> Vec<Case> {
             )
         }),
     );
+    add(
+        "taa_stochastic",
+        RASTER,
+        Box::new(|s, m| {
+            open(s, &m.sphere_stl, false)?;
+            open(s, &m.cube_obj, true)?;
+            ex(s, "reset_camera", json!({}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"opacity": 0.5, "blending": "stochastic", "deterministic": true, "seed": 1, "anti_aliasing": "taa"}}),
+            )
+        }),
+    );
     // Larger, so the tick values along the receding edges have room.
     v.push(Case {
         name: "axes_grid_labels",
@@ -509,6 +523,18 @@ fn rtx_cases() -> Vec<Case> {
     };
     add("rtx_sphere", Box::new(move |s, m| load(s, m, models::sphere_on_floor(false), models::sphere_camera())));
     add("rtx_glass", Box::new(move |s, m| load(s, m, models::sphere_on_floor(true), models::sphere_camera())));
+    add(
+        "rtx_rough_glass",
+        Box::new(move |s, m| {
+            let mut scene = models::sphere_on_floor(true);
+            scene.materials[0].roughness = 0.30;
+            scene.materials[0].attenuation_color = [0.15, 0.90, 0.25];
+            scene.materials[0].attenuation_distance = 1.2;
+            scene.materials[0].thickness = 1.6;
+            scene.touch();
+            load(s, m, scene, models::sphere_camera())
+        }),
+    );
     add(
         "rtx_cornell",
         Box::new(|s, _| {
