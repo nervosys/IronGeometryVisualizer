@@ -59,6 +59,83 @@ fn tool_error(e: &CommandError) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": true})
 }
 
+/// Lightweight scene state captured before and after a command to compute structured `scene_diff` payloads for agents.
+struct SceneSnap {
+    revision: u64,
+    meshes: usize,
+    points: usize,
+    splats: usize,
+    volumes: usize,
+    triangles: usize,
+    instances: Vec<(String, bool)>,
+    bounds: Option<([f64; 3], [f64; 3])>,
+}
+
+impl SceneSnap {
+    fn capture(scene: &igv_scene::Scene) -> Self {
+        let triangles = scene.meshes.iter().map(|m| m.indices.len() / 3).sum();
+        let instances = scene.instances.iter().map(|i| (i.name.clone(), i.visible)).collect();
+        let b = scene.bounds();
+        let bounds = (!b.is_empty()).then_some((b.min, b.max));
+        Self {
+            revision: scene.revision,
+            meshes: scene.meshes.len(),
+            points: scene.points.len(),
+            splats: scene.splats.len(),
+            volumes: scene.volumes.len(),
+            triangles,
+            instances,
+            bounds,
+        }
+    }
+
+    fn diff(&self, after: &Self) -> Option<Value> {
+        if self.revision == after.revision {
+            return None;
+        }
+        const CAP: usize = 50;
+        let common = self.instances.len().min(after.instances.len());
+        let visibility_changed: Vec<Value> = (0..common)
+            .filter(|&i| self.instances[i].0 == after.instances[i].0 && self.instances[i].1 != after.instances[i].1)
+            .take(CAP)
+            .map(|i| json!({"index": i, "name": after.instances[i].0, "visible": after.instances[i].1}))
+            .collect();
+        let added_instances: Vec<Value> = if after.instances.len() > self.instances.len() {
+            (self.instances.len()..after.instances.len())
+                .take(CAP)
+                .map(|i| json!({"index": i, "name": after.instances[i].0, "visible": after.instances[i].1}))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let removed_instances = self.instances.len().saturating_sub(after.instances.len());
+        Some(json!({
+            "revision_before": self.revision,
+            "revision_after": after.revision,
+            "meshes_delta": after.meshes as isize - self.meshes as isize,
+            "points_delta": after.points as isize - self.points as isize,
+            "splats_delta": after.splats as isize - self.splats as isize,
+            "volumes_delta": after.volumes as isize - self.volumes as isize,
+            "triangles_delta": after.triangles as isize - self.triangles as isize,
+            "instances_delta": after.instances.len() as isize - self.instances.len() as isize,
+            "added_instances": added_instances,
+            "removed_instances": removed_instances,
+            "visibility_changed": visibility_changed,
+            "bounds_changed": self.bounds != after.bounds,
+        }))
+    }
+}
+
+fn execute_with_diff(session: &mut Session, name: &str, args: Value) -> Result<Value, CommandError> {
+    let before = SceneSnap::capture(&session.scene);
+    let mut result = session.execute(name, args)?;
+    let after = SceneSnap::capture(&session.scene);
+    if let (Some(diff), Some(obj)) = (before.diff(&after), result.as_object_mut()) {
+        obj.entry("scene_diff").or_insert(diff);
+    }
+    Ok(result)
+}
+
 fn tools_call(session: &mut Session, params: &Value) -> Result<Value, Value> {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Err(json!("missing tool name"));
@@ -78,7 +155,7 @@ fn tools_call(session: &mut Session, params: &Value) -> Result<Value, Value> {
         return Ok(tool_error(&CommandError::new("unknown_command", format!("unknown tool `{name}`"))));
     }
     let has_path = args.get("path").is_some_and(|p| !p.is_null());
-    match session.execute(name, args) {
+    match execute_with_diff(session, name, args) {
         Err(e) => Ok(tool_error(&e)),
         Ok(result) => {
             let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
@@ -146,7 +223,7 @@ fn handle_one(session: &mut Session, msg: Value) -> Option<Value> {
                     };
                 }
             };
-            match session.execute(m, p) {
+            match execute_with_diff(session, m, p) {
                 Ok(r) => ok(rid, r),
                 Err(e) => err(rid, -32000, &e.message, Some(json!({"code": e.code, "message": e.message}))),
             }
@@ -357,5 +434,31 @@ mod tests {
         assert_eq!(r[7]["error"]["data"]["code"], "invalid_params");
         assert_eq!(r[8]["error"]["code"], -32600);
         assert_eq!(r[9]["id"], 9, "server survives bad input");
+    }
+
+    #[test]
+    fn mutating_tools_include_scene_diff() {
+        let r = run(&[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"open","arguments":{"path":"a.stl"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_visibility","arguments":{"instances":[0],"visible":false}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stats","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"clear","arguments":{}}}"#,
+        ]);
+        let d_open = &r[0]["result"]["structuredContent"]["scene_diff"];
+        assert_eq!(d_open["instances_delta"], 1);
+        assert_eq!(d_open["triangles_delta"], 1);
+        assert_eq!(d_open["bounds_changed"], true);
+        assert_eq!(d_open["added_instances"].as_array().unwrap().len(), 1);
+
+        let d_vis = &r[1]["result"]["structuredContent"]["scene_diff"];
+        assert_eq!(d_vis["instances_delta"], 0);
+        assert_eq!(d_vis["visibility_changed"][0]["index"], 0);
+        assert_eq!(d_vis["visibility_changed"][0]["visible"], false);
+
+        assert!(r[2]["result"]["structuredContent"].get("scene_diff").is_none(), "read-only command has no diff");
+
+        let d_clear = &r[3]["result"]["structuredContent"]["scene_diff"];
+        assert_eq!(d_clear["instances_delta"], -1);
+        assert_eq!(d_clear["removed_instances"], 1);
     }
 }
