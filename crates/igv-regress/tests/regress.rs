@@ -205,6 +205,52 @@ fn wgpu_cases() -> Vec<Case> {
             }),
         );
     }
+    add(
+        "display_depth",
+        RASTER,
+        Box::new(|s, m| {
+            open(s, &m.sphere_stl, false)?;
+            open(s, &m.cube_obj, true)?;
+            ex(s, "reset_camera", json!({}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"display_depth": true, "scalar_coloring": "", "colormap": "viridis", "anti_aliasing": "none"}}),
+            )
+        }),
+    );
+    add(
+        "blur_background",
+        RASTER_FX,
+        Box::new(|s, m| {
+            open(s, &m.sphere_stl, false)?;
+            ex(
+                s,
+                "set_camera",
+                json!({"eye": [0.0, -1.6, 4.2], "target": [0.0, 0.0, 0.0], "up": [0.0, 1.0, 0.0], "fov_y_deg": 55.0}),
+            )?;
+            let hdr = m.sky_hdr.to_string_lossy().into_owned();
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"hdri_file": hdr, "hdri_skybox": true, "hdri_rotation": 20.0, "blur_background": true, "blur_coc": 20.0}}),
+            )
+        }),
+    );
+    add(
+        "blending_stochastic",
+        RASTER,
+        Box::new(|s, m| {
+            open(s, &m.sphere_stl, false)?;
+            open(s, &m.cube_obj, true)?;
+            ex(s, "reset_camera", json!({}))?;
+            ex(
+                s,
+                "set_options",
+                json!({"options": {"opacity": 0.5, "blending": "stochastic", "deterministic": true, "seed": 1, "anti_aliasing": "none"}}),
+            )
+        }),
+    );
     // Larger, so the tick values along the receding edges have room.
     v.push(Case {
         name: "axes_grid_labels",
