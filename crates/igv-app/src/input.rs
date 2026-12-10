@@ -154,6 +154,7 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::Z => set(json!({"fps": !o.fps})),
         Key::V if mods.shift => cmd("cycle_verbose_level", json!({})),
         Key::V => cmd("toggle_volume_rendering", json!({})),
+        Key::W => cmd("cycle_animation", json!({})),
         Key::ArrowLeft => Some(Action::StepFile { forward: false, keep_camera: false }),
         Key::ArrowRight => Some(Action::StepFile { forward: true, keep_camera: false }),
         Key::ArrowUp => cmd("reload", json!({})),
@@ -339,7 +340,8 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Ctrl+K", "Notifications"),
     ("Shift+V", "Cycle verbosity"),
     ("Left / Right", "Previous / next file group (Ctrl keeps the camera)"),
-    ("Space", "Play / pause the snapshots over solver time (Ctrl+Shift+Space: backward)"),
+    ("Space", "Play / pause animation or snapshots (Ctrl+Shift+Space: backward)"),
+    ("W", "Cycle document animations (0..N, all, none)"),
     ("Up", "Reload"),
     ("Down", "Add the directories of the loaded files, reload"),
     ("F12", "Screenshot (PNG in the pictures folder)"),
@@ -359,6 +361,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Scene", "C", "Cycle the coloring array"),
     ("Scene", "Y", "Cycle the coloring component"),
     ("Scene", "S", "Toggle scalar coloring"),
+    ("Scene", "W", "Cycle animations"),
     ("Scene", "B", "Toggle the scalar bar"),
     ("Scene", "Q", "Toggle ambient occlusion"),
     ("Scene", "A", "Cycle anti-aliasing"),
@@ -500,6 +503,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(cyc(Key::O, &o), "cycle_point_sprites");
+        assert_eq!(cyc(Key::W, &o), "cycle_animation");
         // F3D: C flips point/cell data, S cycles the array, Y the component; the work is in `cycle_coloring`.
         let cycle = |k: Key| match act(k, Modifiers::NONE, &o) {
             Some(Action::Command { name: "cycle_coloring", params }) => params["target"].as_str().unwrap().to_string(),

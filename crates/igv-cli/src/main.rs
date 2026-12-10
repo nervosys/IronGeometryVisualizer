@@ -390,10 +390,13 @@ struct Cli {
     #[arg(long = "flow-time", allow_negative_numbers = true)]
     flow_time: Option<f32>,
 
-    // ---- animation (snapshot groups) ----
-    /// Start playing the snapshots of a series (or the file groups) at once in the window (F3D --animation-autoplay).
+    // ---- animation (snapshot groups & document clips) ----
+    /// Start playing the snapshots of a series or document animations at once in the window (F3D --animation-autoplay).
     #[arg(long = "animation-autoplay", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
     animation_autoplay: Option<bool>,
+    /// Comma-separated document animation indices to play: default `0`, `-1` for all, `none` for off (F3D --animation-indices).
+    #[arg(long = "animation-indices", allow_hyphen_values = true)]
+    animation_indices: Option<String>,
     /// Solver time per second of wall time while playing; negative plays backward (F3D --animation-speed-factor;
     /// default 1).
     #[arg(long = "animation-speed-factor", allow_negative_numbers = true)]
@@ -632,6 +635,26 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     }
     if let Some(v) = cli.camera_index {
         o.insert("camera_index".into(), json!(v));
+    }
+    if let Some(indices) = &cli.animation_indices {
+        let trimmed = indices.trim();
+        let parsed: Vec<i32> = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            Vec::new()
+        } else {
+            trimmed
+                .split([',', ' '])
+                .filter(|t| !t.is_empty())
+                .map(|t| {
+                    t.parse::<i32>().map_err(|_| {
+                        CommandError::new(
+                            "invalid_params",
+                            format!("--animation-indices expects comma-separated integers, got '{indices}'"),
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        o.insert("animation_indices".into(), json!(parsed));
     }
     if let Some(v) = &cli.interaction_style {
         let style = igv_scene::InteractionStyle::parse(v).ok_or_else(|| {
@@ -1128,6 +1151,8 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         if let Some(time) = cli.animation_time {
             let r = session.execute("seek_time", json!({"time": time}))?;
             emit(cli, "seek_time", &r);
+        } else if session.uses_scene_animation() {
+            session.apply_scene_animation(0.0);
         }
     }
     finish_loaded_scene(cli, &mut session)?;
@@ -1604,6 +1629,7 @@ mod tests {
     fn animation_flags_become_playback_commands() {
         let c = cli(&[
             "--animation-autoplay",
+            "--animation-indices=0,2",
             "--animation-speed-factor=-2",
             "--frame-rate",
             "12",
@@ -1611,6 +1637,10 @@ mod tests {
             "--coloring-range-mode=per-snapshot",
         ]);
         assert_eq!(c.animation_time, Some(1.5));
+        assert_eq!(options_patch(&c).unwrap()["animation_indices"], json!([0, 2]));
+        assert_eq!(options_patch(&cli(&["--animation-indices=-1"])).unwrap()["animation_indices"], json!([-1]));
+        assert_eq!(options_patch(&cli(&["--animation-indices=none"])).unwrap()["animation_indices"], json!([]));
+        assert!(options_patch(&cli(&["--animation-indices=bad"])).is_err());
         let cmds = time_commands(&c).unwrap();
         assert_eq!(cmds[0], ("set_animation", json!({"playing": true, "speed": -2.0, "frame_rate": 12.0})));
         assert_eq!(cmds[1], ("coloring_range", json!({"mode": "per_snapshot"})));

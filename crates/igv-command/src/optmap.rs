@@ -27,6 +27,8 @@ pub enum Conv {
     Component,
     /// F3D `transform2d`: 9 comma-separated floats or `scale:...;translation:...;angle:...`.
     Transform2d,
+    /// Comma/space-separated integers (F3D `--animation-indices`; empty or `none` -> `[]`).
+    IntList,
 }
 
 /// (libf3d name, igv key, conversion).
@@ -71,6 +73,8 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("render.raytracing.denoise", "raytracing_denoise", Conv::Plain),
     ("render.light.intensity", "light_intensity", Conv::Plain),
     ("scene.camera.index", "camera_index", Conv::Plain),
+    ("scene.animation.indices", "animation_indices", Conv::IntList),
+    ("scene.animation.index", "animation_indices", Conv::IntList),
     ("interactor.invert_zoom", "invert_zoom", Conv::Plain),
     ("render.hdri.file", "hdri_file", Conv::Plain),
     ("render.hdri.ambient", "hdri_ambient", Conv::Plain),
@@ -162,6 +166,54 @@ fn parse_numbers(s: &str) -> Result<Vec<f64>, CommandError> {
     s.split([',', ' ']).filter(|t| !t.is_empty()).map(parse_num).collect()
 }
 
+pub(crate) fn parse_int_list(key: &str, s: &str) -> Result<Vec<i32>, CommandError> {
+    let t = s.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    t.split([',', ' '])
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| {
+            tok.parse::<i32>()
+                .map_err(|_| CommandError::new("invalid_params", format!("{key} expects integer indices, got '{s}'")))
+        })
+        .collect()
+}
+
+/// True when `name` uses F3D's `Reader.option` syntax for a known reader (e.g. `OCCT.linear_deflection`,
+/// `OCCT.read_wire`, `USD.resources_path`, `STL.weld`, `IGV.surface_samples`).
+pub fn is_reader_option_name(name: &str) -> bool {
+    let Some((reader, opt)) = name.split_once('.') else { return false };
+    if reader.is_empty() || opt.is_empty() || !opt.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return false;
+    }
+    matches!(
+        reader.to_ascii_lowercase().as_str(),
+        "occt"
+            | "usd"
+            | "ifc"
+            | "vdb"
+            | "quakemdl"
+            | "stl"
+            | "igv"
+            | "alembic"
+            | "assimp"
+            | "draco"
+            | "pdal"
+            | "vtk"
+            | "native"
+            | "gltf"
+            | "obj"
+            | "ply"
+            | "step"
+            | "iges"
+            | "brep"
+            | "fbx"
+            | "dae"
+    )
+}
+
 /// Convert the text `value` (several tokens already joined with commas) to the JSON for `key`.
 pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Value, CommandError> {
     let bad = |m: String| CommandError::new("invalid_params", m);
@@ -207,6 +259,8 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
             })?;
             Ok(json!(m))
         }
+        Conv::IntList => parse_int_list(key, value).map(|v| json!(v)),
+        Conv::Plain if key == "animation_indices" => parse_int_list(key, value).map(|v| json!(v)),
         Conv::Plain if key == "scalar_component" => {
             let n = parse_num(value)? as i64;
             Ok(if n < 0 && n != -2 { Value::Null } else { json!(n) })

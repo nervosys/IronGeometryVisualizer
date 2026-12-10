@@ -188,7 +188,12 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "set",
-            summary: "Set one option by F3D name (render.grid.enable) or igv key; value is text or JSON, parsed by the option's type.",
+            summary: "Set one option by F3D name (render.grid.enable), reader option (OCCT.linear_deflection), or igv key; value is text or JSON, parsed by the option's type.",
+            params: obj(json!({"option": {"type": "string"}, "value": {}}), &["option", "value"]),
+        },
+        CommandSpec {
+            name: "set_reader_option",
+            summary: "Set a per-reader option using F3D `Reader.option` syntax (e.g. OCCT.linear_deflection, OCCT.angular_deflection, OCCT.relative_deflection, OCCT.read_wire, STL.weld, IGV.surface_samples).",
             params: obj(json!({"option": {"type": "string"}, "value": {}}), &["option", "value"]),
         },
         CommandSpec {
@@ -460,16 +465,29 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({}), &[]),
         },
         CommandSpec {
+            name: "cycle_animation",
+            summary: "Cycle active document animations 0..N-1, all (-1), none (F3D cycle_animation, W key).",
+            params: obj(json!({}), &[]),
+        },
+        CommandSpec {
             name: "seek_time",
-            summary: "Show the snapshot at this time, clamped to the timeline (F3D --animation-time). Keeps the camera.",
+            summary: "Show the snapshot or document animation pose at this time, clamped to the timeline (F3D --animation-time). Keeps the camera.",
             params: obj(json!({"time": {"type": "number"}}), &["time"]),
         },
         CommandSpec {
             name: "jump_to_frame",
-            summary: "Show a snapshot by index (F3D jump_to_frame): relative steps from the current one (wrapping when looping), otherwise from the start, or from the end when negative (-1 is the last). Keeps the camera.",
+            summary: "Show a snapshot or animation frame by index (F3D jump_to_frame): relative steps from the current one (wrapping when looping), otherwise from the start, or from the end when negative (-1 is the last). Keeps the camera.",
             params: obj(
                 json!({"frame": {"type": "integer"}, "relative": {"type": "boolean", "default": false}}),
                 &["frame"],
+            ),
+        },
+        CommandSpec {
+            name: "jump_to_keyframe",
+            summary: "Jump to a keyframe timestamp of the active document animation clip(s) (F3D jump_to_keyframe): relative steps from the current keyframe, or absolute (negative counts from the end).",
+            params: obj(
+                json!({"keyframe": {"type": "integer"}, "relative": {"type": "boolean", "default": false}}),
+                &["keyframe"],
             ),
         },
         CommandSpec {
@@ -865,13 +883,23 @@ impl Session {
                 let name = str_param(p, "option")?;
                 let raw = p.get("value").ok_or_else(|| CommandError::params("value is required"))?;
                 let cur = self.options_json();
-                let (key, conv) = optmap::resolve(name, &cur)?;
-                let v = match raw {
-                    Value::String(t) => optmap::convert(&key, conv, t, &cur[&key])?,
-                    other => other.clone(),
-                };
-                self.patch_options(&json!({key.clone(): v}))?;
-                Ok(json!({"option": name, "key": key, "value": self.options_json()[&key]}))
+                match optmap::resolve(name, &cur) {
+                    Ok((key, conv)) => {
+                        let v = match raw {
+                            Value::String(t) => optmap::convert(&key, conv, t, &cur[&key])?,
+                            other => other.clone(),
+                        };
+                        self.patch_options(&json!({key.clone(): v}))?;
+                        Ok(json!({"option": name, "key": key, "value": self.options_json()[&key]}))
+                    }
+                    Err(_) if optmap::is_reader_option_name(name) => self.set_reader_option(name, raw),
+                    Err(e) => Err(e),
+                }
+            }
+            "set_reader_option" => {
+                let name = str_param(p, "option")?;
+                let raw = p.get("value").ok_or_else(|| CommandError::params("value is required"))?;
+                self.set_reader_option(name, raw)
             }
             "reset" => {
                 let name = str_param(p, "option")?;
@@ -1207,8 +1235,10 @@ impl Session {
             "set_animation" => self.set_animation(p),
             "toggle_animation" => Ok(self.toggle_animation(false)),
             "toggle_animation_backward" => Ok(self.toggle_animation(true)),
+            "cycle_animation" => Ok(self.cycle_animation()),
             "seek_time" => self.seek_time(p),
             "jump_to_frame" => self.jump_to_frame(p),
+            "jump_to_keyframe" => self.jump_to_keyframe(p),
             "advance_animation" => self.advance_animation(p),
             "history" => Ok(json!({"commands": self.history})),
             "replay" => {
@@ -1393,9 +1423,35 @@ impl Session {
         serde_json::to_value(&self.options).unwrap_or(Value::Null)
     }
 
-    /// Apply an options patch; a changed up axis resets the camera. Returns the new options.
+    fn set_reader_option(&mut self, name: &str, raw: &Value) -> Result<Value, CommandError> {
+        let Some((reader, opt)) = name.trim().split_once('.') else {
+            return Err(CommandError::params(format!(
+                "reader option must use Reader.option syntax (e.g. OCCT.linear_deflection), got '{name}'"
+            )));
+        };
+        if reader.is_empty() || opt.is_empty() {
+            return Err(CommandError::params(format!("invalid reader option '{name}'")));
+        }
+        let val_str = match raw {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let key = format!("{reader}.{opt}");
+        self.options.reader_options.insert(key.clone(), val_str.clone());
+        Ok(json!({
+            "option": key,
+            "value": val_str,
+            "reader_options": self.options.reader_options,
+            "text": format!("{key} = {val_str}"),
+        }))
+    }
+
+    /// Apply an options patch; a changed up axis or camera_index resets the camera. Returns the new options.
     fn patch_options(&mut self, patch: &Value) -> Result<Value, CommandError> {
         let old_up = self.options.up;
+        let old_cam = self.options.camera_index;
+        let old_anim = self.options.animation_indices.clone();
         let mut next = self.options.clone();
         next.apply_json(patch).map_err(CommandError::params)?;
         if !(next.light_intensity.is_finite() && next.light_intensity >= 0.0) {
@@ -1418,7 +1474,11 @@ impl Session {
         }
         self.options = next;
         self.range_patched(patch);
-        if self.options.up != old_up {
+        if self.options.animation_indices != old_anim && self.scene.has_animations() {
+            let t = self.playback.time.unwrap_or(0.0);
+            self.apply_scene_animation(t);
+        }
+        if self.options.up != old_up || self.options.camera_index != old_cam {
             self.reset_camera();
         }
         Ok(self.options_json())
@@ -1541,7 +1601,7 @@ impl Session {
         }
         let loaded = self
             .loader
-            .load_with_format(path, self.options.force_reader.as_deref())
+            .load_with_options(path, self.options.force_reader.as_deref(), &self.options.reader_options)
             .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
         if append {
             self.scene.merge(loaded);
@@ -1573,7 +1633,7 @@ impl Session {
         for (i, f) in files.iter().enumerate() {
             let loaded = self
                 .loader
-                .load_with_format(f, self.options.force_reader.as_deref())
+                .load_with_options(f, self.options.force_reader.as_deref(), &self.options.reader_options)
                 .map_err(|e| CommandError::new(e.code(), e.to_string()))?;
             if i == 0 {
                 fresh = loaded;
@@ -1629,7 +1689,7 @@ impl Session {
         for f in paths {
             let s = self
                 .loader
-                .load_with_format(f, self.options.force_reader.as_deref())
+                .load_with_options(f, self.options.force_reader.as_deref(), &self.options.reader_options)
                 .map_err(|e| CommandError::new(e.code(), format!("{}: {e}", f.display())))?;
             match scene.as_mut() {
                 Some(acc) => acc.merge(s),
@@ -1715,6 +1775,13 @@ impl Session {
     }
 
     pub fn reset_camera(&mut self) {
+        if let Some(idx) = self.options.camera_index {
+            if let Some(sc) = self.scene.cameras.get(idx as usize) {
+                let bounds = self.view_bounds();
+                self.camera = sc.to_camera(&bounds);
+                return;
+            }
+        }
         let proj = self.camera.projection;
         let fraction = self.options.fit_fraction();
         self.camera =

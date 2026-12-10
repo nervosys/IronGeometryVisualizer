@@ -94,6 +94,17 @@ impl Player {
         if self.ready.as_ref().is_some_and(|r| r.epoch != epoch) {
             self.ready = None;
         }
+        if s.uses_scene_animation() {
+            let dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
+            self.last = Some(now);
+            if let Some((status, _ended)) = s.advance_scene_animation(dt) {
+                out.applied = Some(status);
+            } else {
+                s.playback.playing = false;
+                self.last = None;
+            }
+            return out;
+        }
         let tl = s.timeline();
         let Some(cur) = s.groups.current().and_then(|g| tl.position(g)).filter(|_| tl.len() >= 2) else {
             s.playback.playing = false;
@@ -169,6 +180,29 @@ impl Player {
 
 /// The overlay line for the snapshot shown: its solver time and position, and the transport state while playing.
 pub fn status_line(s: &Session) -> Option<String> {
+    if s.uses_scene_animation() {
+        let p = s.playback;
+        let active = s.active_animation_clips();
+        if !p.playing && p.time.is_none() {
+            return None;
+        }
+        let t = p.time.unwrap_or(0.0);
+        let clip_label = if active.is_empty() {
+            "none".to_string()
+        } else if s.options.animation_indices == [-1] {
+            format!("all ({})", active.len())
+        } else {
+            format!("{}/{}", active[0] + 1, s.scene.animations.len())
+        };
+        let mut line = format!("animation {clip_label} t={t:.2}s");
+        if p.playing {
+            line += if p.rate() < 0.0 { ", playing backward" } else { ", playing" };
+            if p.speed != 1.0 {
+                line += &format!(" x{}", p.speed);
+            }
+        }
+        return Some(line);
+    }
     let tl = s.timeline();
     let k = s.groups.current().and_then(|g| tl.position(g))?;
     let p = s.playback;

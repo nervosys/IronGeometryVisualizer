@@ -349,7 +349,10 @@ impl<'a> App<'a> {
     fn apply(&mut self, a: Action, from_key: bool, el: &ActiveEventLoop, window: &Window) {
         match a {
             Action::Command { name, params } => {
-                if FileLoad::supports(name) {
+                if FileLoad::supports(name)
+                    && !(self.session.uses_scene_animation()
+                        && matches!(name, "seek_time" | "jump_to_frame" | "advance_animation"))
+                {
                     self.queue(Queued::File(FileRequest::Command { name: name.into(), params, console: false }));
                     return;
                 }
@@ -620,11 +623,15 @@ impl<'a> App<'a> {
                     self.sync_files();
                 }
                 if let Some(time) = crate::userconf::animation_time() {
-                    self.queue(Queued::File(FileRequest::Command {
-                        name: "seek_time".into(),
-                        params: json!({"time": time}),
-                        console: false,
-                    }));
+                    if self.session.uses_scene_animation() {
+                        let _ = self.exec("seek_time", json!({"time": time}), true);
+                    } else {
+                        self.queue(Queued::File(FileRequest::Command {
+                            name: "seek_time".into(),
+                            params: json!({"time": time}),
+                            console: false,
+                        }));
+                    }
                 }
                 self.run_pending_script(el);
             }
@@ -716,7 +723,10 @@ impl<'a> App<'a> {
                 );
             }
             ConsoleCmd::Run { name, params } => {
-                if FileLoad::supports(&name) {
+                if FileLoad::supports(&name)
+                    && !(self.session.uses_scene_animation()
+                        && matches!(name.as_str(), "seek_time" | "jump_to_frame" | "advance_animation"))
+                {
                     self.queue(Queued::File(FileRequest::Command { name, params, console: true }));
                 } else if matches!(name.as_str(), "remove_filter" | "clear_filters") {
                     self.edit_filters(&name, params);
@@ -995,24 +1005,33 @@ impl<'a> App<'a> {
             v.status_lines.push(p.clone());
         }
         if o.animation_progress {
-            let tl = igv_command::Timeline::from_groups(&self.session.groups, self.session.playback.frame_rate);
-            if !tl.is_empty() {
-                let cur_pos = self.session.groups.current().and_then(|g| tl.position(g)).unwrap_or(0);
-                let frac = if tl.len() <= 1 {
-                    1.0
-                } else if let Some(t) = self.session.playback.time {
-                    let span = (tl.end() - tl.start()).max(1e-12);
-                    ((t - tl.start()) / span).clamp(0.0, 1.0) as f32
-                } else {
-                    cur_pos as f32 / (tl.len() - 1) as f32
-                };
-                let label = if tl.solver_time() {
-                    let t = self.session.playback.time.unwrap_or_else(|| tl.time(cur_pos));
-                    format!("{}/{}  t={t:.3}", cur_pos + 1, tl.len())
-                } else {
-                    format!("{}/{}", cur_pos + 1, tl.len())
-                };
-                v.animation_progress = Some((frac, label));
+            if self.session.uses_scene_animation() {
+                if let Some((lo, hi)) = self.session.scene_animation_range() {
+                    let t = self.session.playback.time.unwrap_or(lo).clamp(lo, hi);
+                    let span = (hi - lo).max(1e-12);
+                    let frac = ((t - lo) / span).clamp(0.0, 1.0) as f32;
+                    v.animation_progress = Some((frac, format!("t={t:.2}s / {hi:.2}s")));
+                }
+            } else {
+                let tl = igv_command::Timeline::from_groups(&self.session.groups, self.session.playback.frame_rate);
+                if !tl.is_empty() {
+                    let cur_pos = self.session.groups.current().and_then(|g| tl.position(g)).unwrap_or(0);
+                    let frac = if tl.len() <= 1 {
+                        1.0
+                    } else if let Some(t) = self.session.playback.time {
+                        let span = (tl.end() - tl.start()).max(1e-12);
+                        ((t - tl.start()) / span).clamp(0.0, 1.0) as f32
+                    } else {
+                        cur_pos as f32 / (tl.len() - 1) as f32
+                    };
+                    let label = if tl.solver_time() {
+                        let t = self.session.playback.time.unwrap_or_else(|| tl.time(cur_pos));
+                        format!("{}/{}  t={t:.3}", cur_pos + 1, tl.len())
+                    } else {
+                        format!("{}/{}", cur_pos + 1, tl.len())
+                    };
+                    v.animation_progress = Some((frac, label));
+                }
             }
         }
         if o.scene_hierarchy {

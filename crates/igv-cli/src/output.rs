@@ -34,6 +34,26 @@ pub fn write_output(session: &mut Session, cli: &Cli) -> Result<(), CommandError
 }
 
 fn write_animation_frames(session: &mut Session, cli: &Cli, raw: &str) -> Result<(), CommandError> {
+    if session.uses_scene_animation() {
+        let Some((lo, hi)) = session.scene_animation_range() else {
+            let target = resolve_output_frame(cli, raw, Some(0))?;
+            return render_single_output(session, cli, &target);
+        };
+        let fps = if session.playback.frame_rate.is_finite() && session.playback.frame_rate > 0.0 {
+            session.playback.frame_rate
+        } else {
+            30.0
+        };
+        let start_t = cli.animation_time.map_or(lo, |t| t.clamp(lo, hi));
+        let count = (((hi - start_t).max(0.0) * fps).floor() as usize).saturating_add(1).max(1);
+        for frame in 0..count {
+            let t = (start_t + frame as f64 / fps).min(hi);
+            session.apply_scene_animation(t);
+            let target = resolve_output_frame(cli, raw, Some(frame as u64))?;
+            render_single_output(session, cli, &target)?;
+        }
+        return Ok(());
+    }
     let tl = igv_command::Timeline::from_groups(&session.groups, session.playback.frame_rate);
     if tl.len() <= 1 {
         let target = resolve_output_frame(cli, raw, Some(0))?;

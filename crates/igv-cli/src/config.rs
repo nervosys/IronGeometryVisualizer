@@ -547,6 +547,7 @@ const NAMES: &[(&str, &str)] = &[
     ("light-intensity", "render.light.intensity"),
     ("camera-zoom-factor", "camera_zoom_factor"),
     ("camera-index", "scene.camera.index"),
+    ("animation-indices", "scene.animation.indices"),
     ("invert-zoom", "interactor.invert_zoom"),
     ("interaction-style", "interaction_style"),
     ("line-width", "render.line_width"),

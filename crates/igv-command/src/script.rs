@@ -78,6 +78,7 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
 /// completion.
 pub const SCRIPT_COMMANDS: &[&str] = &[
     "set",
+    "set_reader_option",
     "toggle",
     "reset",
     "print",
@@ -123,7 +124,9 @@ pub const SCRIPT_COMMANDS: &[&str] = &[
     "stop_interactor",
     "toggle_animation",
     "toggle_animation_backward",
+    "cycle_animation",
     "jump_to_frame",
+    "jump_to_keyframe",
 ];
 
 /// One translated script command: the igv command(s) it runs, or a request to stop the script.
@@ -155,6 +158,12 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
                 return Err(bad("set takes an option name and a value".into()));
             }
             one("set", json!({"option": args[0], "value": args[1..].join(",")}))
+        }
+        "set_reader_option" => {
+            if args.len() < 2 {
+                return Err(bad("set_reader_option takes Reader.option and a value".into()));
+            }
+            one("set_reader_option", json!({"option": args[0], "value": args[1..].join(" ")}))
         }
         "toggle" | "reset" | "print" => {
             argc(name, args, 1, 1).map_err(bad)?;
@@ -212,11 +221,11 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
             }
             one("alias", json!({"name": args[0], "command": args[1..].join(" ")}))
         }
-        "toggle_animation" | "toggle_animation_backward" => {
+        "toggle_animation" | "toggle_animation_backward" | "cycle_animation" => {
             argc(name, args, 0, 0).map_err(bad)?;
             one(name, json!({}))
         }
-        // F3D `jump_to_frame n relative`; igv steps by snapshot (see the `jump_to_frame` command).
+        // F3D `jump_to_frame n relative`; steps by snapshot or scene animation frame.
         "jump_to_frame" => {
             argc(name, args, 1, 2).map_err(bad)?;
             let frame =
@@ -228,6 +237,19 @@ pub fn translate(name: &str, args: &[String]) -> Result<Step, Option<String>> {
                 Some(a) => return Err(bad(format!("jump_to_frame: '{a}' is not a boolean (relative)"))),
             };
             one(name, json!({"frame": frame, "relative": relative}))
+        }
+        "jump_to_keyframe" => {
+            argc(name, args, 1, 2).map_err(bad)?;
+            let kf = args[0]
+                .parse::<i64>()
+                .map_err(|_| bad(format!("jump_to_keyframe: '{}' is not an integer", args[0])))?;
+            let relative = match args.get(1).map(|a| a.to_ascii_lowercase()) {
+                None => false,
+                Some(a) if matches!(a.as_str(), "true" | "1" | "yes" | "on") => true,
+                Some(a) if matches!(a.as_str(), "false" | "0" | "no" | "off") => false,
+                Some(a) => return Err(bad(format!("jump_to_keyframe: '{a}' is not a boolean (relative)"))),
+            };
+            one(name, json!({"keyframe": kf, "relative": relative}))
         }
         "cycle_point_sprites" | "cycle_verbose_level" | "toggle_volume_rendering" | "cycle_blending" => {
             argc(name, args, 0, 0).map_err(bad)?;
