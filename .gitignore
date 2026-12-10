@@ -2,3 +2,5 @@
 /reference/
 *.png.tmp
 /bench/out/
+__pycache__/
+*.pyc
