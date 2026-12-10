@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 
 /// igv's per-format defaults, mirroring F3D's `10_*.json` rules that igv can honour.
 const EMBEDDED_DEFAULTS: &str = include_str!("../configs/config.d/10_igv_formats.json");
+/// igv's built-in thumbnail profile (`--config=thumbnail`, mirroring F3D's `thumbnail.d`).
+const EMBEDDED_THUMBNAIL: &str = include_str!("../configs/thumbnail.d/10_igv_thumbnail.json");
 
 /// Options that cannot be set from a config file (F3D).
 const NOT_IN_CONFIG: &[&str] = &[
@@ -463,9 +465,14 @@ pub fn load_blocks(source: &Source, igv: &[PathBuf], f3d: &[PathBuf]) -> Result<
         }
         Source::F3d => files = files_for_stem(f3d, "config"),
         Source::Stem(s) => {
-            files = files_for_stem(igv, s);
-            if files.is_empty() {
-                return Err(format!("--config: no '{s}.json' or '{s}.d' found in the configuration directories"));
+            if s.eq_ignore_ascii_case("thumbnail") {
+                blocks.extend(parse_blocks(EMBEDDED_THUMBNAIL, "<embedded 10_igv_thumbnail.json>")?);
+                files = files_for_stem(igv, s);
+            } else {
+                files = files_for_stem(igv, s);
+                if files.is_empty() {
+                    return Err(format!("--config: no '{s}.json' or '{s}.d' found in the configuration directories"));
+                }
             }
         }
         Source::Path(p) => {
@@ -507,7 +514,6 @@ pub fn load_blocks(source: &Source, igv: &[PathBuf], f3d: &[PathBuf]) -> Result<
 /// F3D CLI long option name to the libf3d option name `Session` `set` understands (or an igv key directly).
 const NAMES: &[(&str, &str)] = &[
     ("loading-progress", "ui.loader_progress"),
-    ("animation-progress", "ui.animation_progress"),
     ("animation-progress", "ui.animation_progress"),
     ("axis", "ui.axis"),
     ("x-color", "ui.x_color"),
@@ -1142,5 +1148,23 @@ mod tests {
         for bad in [&["-k", "orbit"][..], &["--camera-zoom-factor=0"][..], &["--camera-zoom-factor=-2"][..]] {
             assert_eq!(crate::options_patch(&cli(bad)).unwrap_err().code, "invalid_params", "{bad:?}");
         }
+    }
+
+    #[test]
+    fn embedded_thumbnail_config_works_without_disk_files() {
+        let src = choose_source(Some("thumbnail"), false);
+        assert_eq!(src, Source::Stem("thumbnail".into()));
+        let blocks = load_blocks(&src, &[], &[]).expect("load embedded thumbnail config");
+        assert!(!blocks.is_empty());
+        let r = resolve(&blocks, &["part.vtu".to_string()]);
+        let mut c = cli(&[]);
+        let a = apply_to_cli(&mut c, &r);
+        assert!(c.no_background, "thumbnail profile enables transparent background");
+        let mut s = Session::new(std::sync::Arc::new(NoLoader));
+        run_sets(&mut s, &a.pre);
+        assert!(!s.options.grid && !s.options.axes && !s.options.scalar_bar);
+        assert!(s.options.ambient_occlusion);
+        assert_eq!(s.options.camera_zoom_factor, Some(1.0));
+        assert_eq!(s.options.scalar_coloring.as_deref(), Some(""));
     }
 }
