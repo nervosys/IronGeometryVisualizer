@@ -343,17 +343,20 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         step-length correction. With translucent meshes the volume joins the weighted blended OIT as one layer.
         `-v` forces colouring (first array), V runs `toggle_volume_rendering`, I toggles `volume_inverse` (the
         info panel moved to Shift + I). Golden `cfd_volume`, `cfd_volume_inverse`.
-  - [ ] Image volumes (`.vti`, `.mhd`, NRRD, DICOM, VDB): need image data in the converter; they can then skip the
-        resampling and upload their samples directly.
+  - [x] Image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`): `igv_scene::ImageVolume` (`Scene::image_volumes`) and
+        native `igv-load` readers (`vti.rs`, `metaimage.rs`, `nrrd.rs`) skip tetrahedron resampling and upload regular
+        3D grids directly to the `Rg16Float` 3D texture (trilinearly downsampling only above `volume_resolution`), while
+        auto-hiding the 6-face outer `shell_mesh` under `-v`. Stdin piping (`igv -`) sniffs `.nrrd`, `.vti`, and `.mha`.
+        DICOM and VDB remain todo.
   - [ ] RTX: volumes are not drawn there (F3D also gives ray tracing precedence over volume rendering); the frame
         notes it and the backend logs it once.
-  - [ ] Differences from F3D: surfaces stay drawn with `-v` (F3D hides all surface geometry), so derived slices and
-        streamlines combine with the volume and the boundary must be hidden to look inside; the opacity unit distance
-        defaults to a quarter of the volume diagonal (`volume_unit_distance`; VTK uses one world unit) and opacity is
-        capped at 0.9999 per unit distance; no shading or gradient opacity; direct scalars fall back to the magnitude.
-        Window mode offloads CPU volume resampling and `Rg16Float` texel packing to a background worker thread
-        (`WgpuRenderer::pending_volume_resample` / `install_volume_grid`, `AppEvent::Volume`) so large volumes never
-        stall the interactive UI.
+  - [ ] Differences from F3D: unstructured surfaces stay drawn with `-v` (while regular image-volume outer shells hide
+        automatically), so derived slices and streamlines combine with the volume and an unstructured boundary must be
+        hidden to look inside; the opacity unit distance defaults to a quarter of the volume diagonal
+        (`volume_unit_distance`; VTK uses one world unit) and opacity is capped at 0.9999 per unit distance; no shading
+        or gradient opacity; direct scalars fall back to the magnitude. Window mode offloads CPU volume resampling and
+        `Rg16Float` texel packing to a background worker thread (`WgpuRenderer::pending_volume_resample` /
+        `install_volume_grid`, `AppEvent::Volume`) so large volumes never stall the interactive UI.
 - [x] Normal glyphs (`--normal-glyphs`, `--normal-glyphs-scale`): the CLI adds them once after loading, through the `glyphs` command with `normals`. Not a live render toggle.
 - [ ] CFD post-processing, with the feature list taken from stokes-cfd (github.com/dhanninacs/stokes-cfd) as a spec
       and visual reference only. Its code is PolyForm Noncommercial and must not be copied or ported into igv
@@ -505,8 +508,8 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [x] Images as scenes or backgrounds: PNG, JPEG, BMP, TGA, HDR, WebP, EXR, TIFF (`igv-load/src/img.rs` loads all 8 as
       unlit aspect-correct textured quads with alpha blending and HDR/EXR tone compression, wired into `--list-readers`,
       `--force-reader`, stdin sniffing, and the native file dialog; `.hdr`/`.exr` and Shift+Drop set HDRI backgrounds).
-- [ ] VTK: VTKHDF and the structured `.vtr`, `.vti` and `.vts`; then Exodus II and NetCDF.
-- [ ] Medical: DICOM, NRRD and MetaImage.
+- [~] VTK: `.vti` (VTK XML ImageData, ASCII/binary/appended/zlib) done in `igv-load/src/vti.rs`; VTKHDF, `.vtr`, `.vts`, Exodus II, and NetCDF remain todo.
+- [~] Medical: NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip, 2D RGB + 3D volume) and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib, `LOCAL`/sibling) done in `igv-load`; DICOM remains todo.
 - [ ] Meshes and scenes: VRML, DirectX `.x`, QuakeMDL, Alembic, Draco and CityGML.
 - [ ] CAD and BIM: OCCT XBF and IFC.
 - [ ] Point clouds: LAS and LAZ, PTX, BPF, TerraScan, CSD, QFIT, SBET, plus E57 and PTS.
