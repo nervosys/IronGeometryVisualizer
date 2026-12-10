@@ -4,7 +4,7 @@ use crate::console::{
     CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, result_preview, rt_next_spp, screenshot_name_now,
     title_for,
 };
-use crate::gfx::{Gfx, GraphicsTarget, PreparedGfx, SCENE_FORMAT};
+use crate::gfx::{Gfx, GraphicsTarget, PreparedGfx, SCENE_FORMAT, ScenePresent};
 use crate::input::{Action, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
 use crate::playback::{FetchRequest, Fetched, Player};
 use crate::ui::{self, Ui, UiStyle, ViewInfo, notification_text};
@@ -25,6 +25,37 @@ use winit::window::{Fullscreen, Window, WindowId};
 const INTERACTIVE_SPP: u32 = 2;
 /// File-change polling period for watch mode.
 const WATCH_PERIOD: Duration = Duration::from_millis(500);
+
+#[derive(PartialEq, Eq)]
+struct ScalarBarKey {
+    rev: u64,
+    w: u32,
+    h: u32,
+    bar: bool,
+    volume: bool,
+    by_cells: bool,
+    component: Option<i32>,
+    coloring: Option<String>,
+    range: Option<[u32; 2]>,
+    font_scale: u32,
+}
+
+impl ScalarBarKey {
+    fn from(scene: &igv_scene::Scene, o: &igv_scene::RenderOptions, w: u32, h: u32) -> Self {
+        Self {
+            rev: scene.revision,
+            w,
+            h,
+            bar: o.scalar_bar,
+            volume: o.volume,
+            by_cells: o.coloring_by_cells,
+            component: o.scalar_component,
+            coloring: o.scalar_coloring.clone(),
+            range: o.scalar_range.map(|r| [r[0].to_bits(), r[1].to_bits()]),
+            font_scale: o.font_scale.to_bits(),
+        }
+    }
+}
 
 #[derive(Default)]
 struct RtState {
@@ -173,6 +204,9 @@ struct App<'a> {
     rt: RtState,
     pick_text: Option<String>,
     stats_cache: Option<(u64, Value)>,
+    scalar_bar_cache: Option<(ScalarBarKey, Option<igv_render_wgpu::scalar_bar::ScalarBarLayout>)>,
+    /// True after a direct-to-swapchain motion frame when `scene_tex` no longer holds the latest image.
+    scene_tex_stale: bool,
     last_redraw: Instant,
     fps: f32,
     /// Final shader in use: (hash of its source, when it was enabled).
@@ -184,6 +218,7 @@ struct App<'a> {
     // pointer
     was_down: bool,
     drag_ok: bool,
+    scrolled_this_frame: bool,
     // playback
     player: Player,
     next_tick: Instant,
@@ -257,6 +292,8 @@ impl<'a> App<'a> {
             rt: RtState::default(),
             pick_text: None,
             stats_cache: None,
+            scalar_bar_cache: None,
+            scene_tex_stale: true,
             last_redraw: now,
             final_since: None,
             final_animating: false,
@@ -264,6 +301,7 @@ impl<'a> App<'a> {
             fps: 0.0,
             was_down: false,
             drag_ok: false,
+            scrolled_this_frame: false,
             player: Player::default(),
             next_tick: now,
         }
@@ -867,6 +905,7 @@ impl<'a> App<'a> {
             pf.double_click = None;
             pf.middle_click = None;
         }
+        self.scrolled_this_frame = pf.scroll_y.abs() > f32::EPSILON;
         actions.extend(
             pointer_actions(&pf, &PointerMode::from_options(&self.session.options)).into_iter().map(|a| (a, false)),
         );
@@ -1058,68 +1097,138 @@ impl<'a> App<'a> {
         true
     }
 
-    fn render_scene(&mut self, g: &mut Gfx) {
-        let recreated = g.ensure_scene_tex();
+    /// Prepare and present the 3D scene + egui overlay in one command encoder and one `queue.submit`.
+    /// During active camera motion or animation, raster frames render straight onto the swapchain texture
+    /// (skipping `scene_tex` and the fullscreen blit pass); idle UI redraws reuse `scene_tex`.
+    fn render_and_present(
+        &mut self,
+        g: &mut Gfx,
+        ctx: &egui::Context,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        textures: &egui::TexturesDelta,
+        ppp: f32,
+    ) {
         self.session.options.width = g.config.width;
         self.session.options.height = g.config.height;
         let flowing = self.update_flow_time();
         let animating = self.update_final_shader_time() || flowing;
         let taa_more = !self.session.options.raytracing && g.renderer.taa_converging();
-        let changed = self.dirty || recreated || animating || taa_more;
 
         if !self.session.options.raytracing {
             self.rt.failed = None;
             self.rt.done = 0;
         }
+        let mut rtx_handled = false;
         if self.session.options.raytracing && self.rt.failed.is_none() {
+            let recreated = g.ensure_scene_tex();
+            let changed = self.dirty || recreated || animating || taa_more || self.scene_tex_stale;
             let max = self.session.options.raytracing_samples.max(1);
-            let Some(n) = rt_next_spp(self.rt.done, changed, INTERACTIVE_SPP, max) else { return };
-            let saved = (self.session.options.raytracing_samples, self.session.options.filename);
-            self.session.options.raytracing_samples = n;
-            // The window draws the file name itself.
-            self.session.options.filename = false;
-            let r = self.session.render_frame(Some("rtx")).map(|o| (o.meta.clone(), o.image.width, o.image.height));
-            (self.session.options.raytracing_samples, self.session.options.filename) = saved;
-            match r {
-                Ok((meta, w, h)) => {
-                    let img = &self.session.last_frame.as_ref().expect("rendered").image;
-                    if g.upload_image(&img.rgba8, w, h) {
-                        self.rt.done = n;
-                        self.last_meta = Some(meta);
-                        self.dirty = false;
-                        if n < max {
-                            g.window.request_redraw();
+            if let Some(n) = rt_next_spp(self.rt.done, changed, INTERACTIVE_SPP, max) {
+                let saved = (self.session.options.raytracing_samples, self.session.options.filename);
+                self.session.options.raytracing_samples = n;
+                // The window draws the file name itself.
+                self.session.options.filename = false;
+                let r = self.session.render_frame(Some("rtx")).map(|o| (o.meta.clone(), o.image.width, o.image.height));
+                (self.session.options.raytracing_samples, self.session.options.filename) = saved;
+                match r {
+                    Ok((meta, w, h)) => {
+                        let img = &self.session.last_frame.as_ref().expect("rendered").image;
+                        if g.upload_image(&img.rgba8, w, h) {
+                            self.rt.done = n;
+                            self.last_meta = Some(meta);
+                            self.dirty = false;
+                            self.scene_tex_stale = false;
+                            rtx_handled = true;
+                            if n < max {
+                                g.window.request_redraw();
+                            }
+                        } else {
+                            self.rt.failed = Some(format!("frame size {w}x{h} does not match the window"));
+                            self.rt.done = 0;
                         }
-                        return;
                     }
-                    self.rt.failed = Some(format!("frame size {w}x{h} does not match the window"));
+                    Err(e) => {
+                        log::warn!("ray tracing unavailable: {e}");
+                        self.ui.toast(format!("ray tracing: {e}"), true);
+                        self.rt.failed = Some(e.message);
+                        self.rt.done = 0;
+                    }
                 }
-                Err(e) => {
-                    log::warn!("ray tracing unavailable: {e}");
-                    self.ui.toast(format!("ray tracing: {e}"), true);
-                    self.rt.failed = Some(e.message);
-                }
+            } else {
+                rtx_handled = true;
             }
-            self.rt.done = 0;
-        } else if !changed {
-            return;
         }
 
-        let view = &g.scene_tex.as_ref().expect("created").view;
         let (w, h) = (g.config.width, g.config.height);
-        match g.renderer.render_to_view(
-            &self.session.scene,
-            &self.session.camera,
-            &self.session.options,
-            view,
-            SCENE_FORMAT,
-            w,
-            h,
-        ) {
-            Ok(meta) => self.last_meta = Some(meta),
-            Err(e) => self.ui.toast(format!("{}: {e}", e.code()), true),
+        let has_grid_refl = self.session.options.grid && self.session.options.grid_reflection > 0.0;
+        let changed = self.dirty || animating || taa_more;
+        let interactive_motion = self.drag_ok || self.scrolled_this_frame || animating || taa_more;
+        let cache_missing = g.scene_tex.as_ref().is_none_or(|t| t.width != w || t.height != h);
+
+        let (present_action, mark_direct_stale, wanted_render) = if rtx_handled {
+            (ScenePresent::BlitCached, false, false)
+        } else if has_grid_refl {
+            let recreated = g.ensure_scene_tex();
+            if changed || recreated || self.scene_tex_stale {
+                let view = &g.scene_tex.as_ref().expect("created").view;
+                match g.renderer.render_to_view(
+                    &self.session.scene,
+                    &self.session.camera,
+                    &self.session.options,
+                    view,
+                    SCENE_FORMAT,
+                    w,
+                    h,
+                ) {
+                    Ok(meta) => self.last_meta = Some(meta),
+                    Err(e) => self.ui.toast(format!("{}: {e}", e.code()), true),
+                }
+                self.dirty = false;
+                self.scene_tex_stale = false;
+            }
+            (ScenePresent::BlitCached, false, false)
+        } else if changed && interactive_motion {
+            (
+                ScenePresent::RenderDirect {
+                    scene: &self.session.scene,
+                    camera: &self.session.camera,
+                    options: &self.session.options,
+                },
+                true,
+                true,
+            )
+        } else if changed || self.scene_tex_stale || cache_missing {
+            (
+                ScenePresent::RenderToCacheAndBlit {
+                    scene: &self.session.scene,
+                    camera: &self.session.camera,
+                    options: &self.session.options,
+                },
+                false,
+                true,
+            )
+        } else {
+            (ScenePresent::BlitCached, false, false)
+        };
+
+        let (presented, render_result) = g.present_with(present_action, ctx, shapes, textures, ppp);
+        if let Some(res) = render_result {
+            match res {
+                Ok(meta) => {
+                    self.last_meta = Some(meta);
+                    self.dirty = false;
+                    self.scene_tex_stale = mark_direct_stale;
+                }
+                Err(e) => {
+                    self.ui.toast(format!("{}: {e}", e.code()), true);
+                    self.dirty = false;
+                }
+            }
+        } else if !presented && wanted_render {
+            // Surface was Outdated/Lost before presenting; keep dirty so the next redraw paints it.
+            self.dirty = true;
+            g.window.request_redraw();
         }
-        self.dirty = false;
     }
 
     /// Install `--font-file` and `--font-scale` in egui when they change.
@@ -1200,13 +1309,19 @@ impl<'a> App<'a> {
         view.banners = self.session.scene.banners.clone();
         if !self.session.options.raytracing {
             // The GPU draws the bar itself; its title and value labels are window text, laid out from the same
-            // rectangle and colouring range as the frame.
-            view.scalar_bar = g.renderer.scalar_bar_layout(
-                &self.session.scene,
-                &self.session.options,
-                g.config.width,
-                g.config.height,
-            );
+            // rectangle and colouring range as the frame. Cache by scene revision + scalar options so orbiting does
+            // not re-run scalar range resolution twice per frame.
+            let key = ScalarBarKey::from(&self.session.scene, &self.session.options, g.config.width, g.config.height);
+            if self.scalar_bar_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+                let layout = g.renderer.scalar_bar_layout(
+                    &self.session.scene,
+                    &self.session.options,
+                    g.config.width,
+                    g.config.height,
+                );
+                self.scalar_bar_cache = Some((key, layout));
+            }
+            view.scalar_bar = self.scalar_bar_cache.as_ref().and_then(|(_, l)| l.clone());
         }
         if self.ui.console_open && self.ui.completer.is_none() {
             self.ui.completer = Some(self.build_completer());
@@ -1231,11 +1346,9 @@ impl<'a> App<'a> {
         }
 
         let rendered = self.dirty;
-        self.render_scene(g);
-
         let repaint = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         g.egui_state.handle_platform_output(&g.window, out.platform_output);
-        g.present(&ctx, out.shapes, &out.textures_delta, out.pixels_per_point);
+        self.render_and_present(g, &ctx, out.shapes, &out.textures_delta, out.pixels_per_point);
 
         if !self.first_frame_done {
             self.first_frame_done = true;
