@@ -5,7 +5,7 @@
 //! Every hostile, truncated, integer-overflowing, or randomly bit-flipped input must return `Ok`
 //! or a typed `Err` — never panic or exhaust memory.
 
-use crate::{ConverterLoader, fluidx3d, img, physicality, stl, vtm};
+use crate::{ConverterLoader, fluidx3d, gltf_extra, img, physicality, stl, vtm};
 use igv_scene::Loader;
 use image::ImageFormat;
 use iron_formats::Format;
@@ -336,6 +336,19 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     std::fs::write(&dat, rng.random_bytes(64)).unwrap();
     for hint in ["obj", "stl", "glb", "png", "exr", "vtm", "unknown_reader"] {
         let _ = loader.load_with_format(&dat, Some(hint));
+    }
+
+    // Hostile glTF/GLB camera & animation payloads (path traversal URIs, huge counts, cycles, bad chunks).
+    let hostile_gltfs: &[&[u8]] = &[
+        br#"{"nodes":[{"children":[0],"camera":0}],"cameras":[{"type":"perspective","perspective":{"yfov":1.0}}]}"#,
+        br#"{"nodes":[{}],"buffers":[{"uri":"../../../etc/passwd","byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],"accessors":[{"bufferView":0,"componentType":5126,"count":999999999,"type":"SCALAR"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":0,"output":0}]}]}"#,
+        br#"{"nodes":[{}],"buffers":[{"uri":"data:application/octet-stream;base64,!!!invalid!!!"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}}],"samplers":[{"input":0,"output":0,"interpolation":"CUBICSPLINE"}]}]}"#,
+    ];
+    for payload in hostile_gltfs {
+        let mut s = igv_scene::Scene::new("fuzz");
+        gltf_extra::attach(Format::Gltf, payload, &dir, &[], &mut s);
+        let mut s2 = igv_scene::Scene::new("fuzz");
+        gltf_extra::attach(Format::Glb, payload, &dir, &[], &mut s2);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

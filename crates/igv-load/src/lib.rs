@@ -5,6 +5,7 @@
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
 mod fluidx3d;
+mod gltf_extra;
 pub mod img;
 mod material;
 mod mesh;
@@ -25,11 +26,81 @@ use iron_formats::vtk::VtkImporter;
 use iron_formats::{Format, ImportContext, Registry};
 use iron_geom::brep::Curve;
 use iron_geom::{Brep, Document, GeometryRef, TessellationOptions};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 const SURFACE_SAMPLES: usize = 24;
 const CURVE_SAMPLES: usize = 64;
+
+/// Parsed per-reader options (`set_reader_option` / `-D Reader.option=value`) applied during load.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadParams {
+    pub tess: TessellationOptions,
+    pub read_wire: bool,
+    pub surface_samples: usize,
+    pub curve_samples: usize,
+    pub stl_weld: bool,
+}
+
+impl Default for LoadParams {
+    fn default() -> Self {
+        Self {
+            tess: TessellationOptions::default(),
+            read_wire: true,
+            surface_samples: SURFACE_SAMPLES,
+            curve_samples: CURVE_SAMPLES,
+            stl_weld: true,
+        }
+    }
+}
+
+impl LoadParams {
+    pub(crate) fn from_map(opts: &BTreeMap<String, String>) -> Self {
+        let mut out = Self::default();
+        if opts.is_empty() {
+            return out;
+        }
+        let get = |needle: &str| -> Option<&str> {
+            opts.iter().find(|(k, _)| k.eq_ignore_ascii_case(needle)).map(|(_, v)| v.trim())
+        };
+        let parse_bool = |s: &str| -> Option<bool> {
+            match s.to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => Some(true),
+                "false" | "0" | "no" | "off" => Some(false),
+                _ => None,
+            }
+        };
+        let relative = get("OCCT.relative_deflection").and_then(parse_bool).unwrap_or(false);
+        if let Some(ld) =
+            get("OCCT.linear_deflection").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
+        {
+            if relative {
+                out.tess.chord_tolerance = ld.clamp(1e-6, 1.0);
+                out.tess.absolute_chord = None;
+            } else {
+                out.tess.absolute_chord = Some(ld);
+            }
+        }
+        if let Some(ad) =
+            get("OCCT.angular_deflection").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
+        {
+            out.tess.angle_tolerance = ad.clamp(0.01, std::f64::consts::PI);
+        }
+        if let Some(rw) = get("OCCT.read_wire").and_then(parse_bool) {
+            out.read_wire = rw;
+        }
+        if let Some(ss) = get("IGV.surface_samples").and_then(|s| s.parse::<usize>().ok()) {
+            out.surface_samples = ss.clamp(4, 256);
+        }
+        if let Some(cs) = get("IGV.curve_samples").and_then(|s| s.parse::<usize>().ok()) {
+            out.curve_samples = cs.clamp(4, 512);
+        }
+        if let Some(w) = get("STL.weld").and_then(parse_bool) {
+            out.stl_weld = w;
+        }
+        out
+    }
+}
 const KNOWN_EXTENSIONS: &[&str] = &[
     "stl", "obj", "ply", "off", "gltf", "glb", "xyz", "pts", "asc", "pcd", "dxf", "step", "stp", "p21", "usda", "usd",
     "usdc", "usdz", "igx", "splat", "spz", "3mf", "dae", "3ds", "fbx", "vtk", "vtp", "vtu", "igs", "iges", "sat",
@@ -74,7 +145,13 @@ impl ConverterLoader {
         Ok(candidates[0])
     }
 
-    fn load_inner(&self, path: &Path, forced: Option<&str>) -> Result<Scene, LoadError> {
+    fn load_inner(
+        &self,
+        path: &Path,
+        forced: Option<&str>,
+        reader_options: &BTreeMap<String, String>,
+    ) -> Result<Scene, LoadError> {
+        let params = LoadParams::from_map(reader_options);
         let forced = forced.map(str::trim).filter(|s| !s.is_empty());
         let meta = std::fs::metadata(path).map_err(|e| map_io(&e, path))?;
         if meta.is_dir() {
@@ -95,7 +172,7 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return img::load(path, &bytes, fmt_name, fmt, None);
         }
-        if forced.is_none() {
+        if forced.is_none() && params.stl_weld {
             if let Some(scene) = load_binary_stl(path) {
                 return Ok(scene);
             }
@@ -166,9 +243,10 @@ impl ConverterLoader {
             format => (self.registry.read_as(format, &bytes, &context).map_err(|e| map_error(e, path))?, Vec::new()),
         };
         let phys = physicality::extract(format, &bytes);
-        drop(bytes);
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut scene = convert_document_with_images(doc, &base, path, &images);
+        let (mut scene, doc_nodes) = convert_document_with_images_and_params(doc, &base, path, &images, &params);
+        gltf_extra::attach(format, &bytes, &base, &doc_nodes, &mut scene);
+        drop(bytes);
         let (volume, lines) = vtk_data;
         if let Some(volume) = volume {
             scene.add_volume(volume);
@@ -193,6 +271,10 @@ impl ConverterLoader {
                 m.double_sided = true;
             }
         }
+        if !reader_options.is_empty() {
+            let pairs: Vec<String> = reader_options.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            scene.provenance.push(format!("reader options: {}", pairs.join(", ")));
+        }
         scene.provenance.insert(0, provenance_line);
         scene.metadata.insert("format".into(), format.name().into());
         scene.touch();
@@ -202,12 +284,21 @@ impl ConverterLoader {
 
 impl Loader for ConverterLoader {
     fn load(&self, path: &Path) -> Result<Scene, LoadError> {
-        self.load_with_format(path, None)
+        self.load_with_options(path, None, &BTreeMap::new())
     }
 
     fn load_with_format(&self, path: &Path, format: Option<&str>) -> Result<Scene, LoadError> {
+        self.load_with_options(path, format, &BTreeMap::new())
+    }
+
+    fn load_with_options(
+        &self,
+        path: &Path,
+        format: Option<&str>,
+        reader_options: &BTreeMap<String, String>,
+    ) -> Result<Scene, LoadError> {
         // The converter should return errors, but a viewer must survive a bug on hostile input.
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.load_inner(path, format))) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.load_inner(path, format, reader_options))) {
             Ok(r) => r,
             Err(p) => {
                 let msg = p
@@ -529,15 +620,16 @@ fn edge_polyline(b: &Brep<f64>, e: usize, angle: f64, chord: f64) -> Vec<Vec3<f6
 type Targets = Vec<(Geometry, Option<usize>)>;
 
 fn convert_document(doc: Document<f64>, base: &Path, path: &Path) -> Scene {
-    convert_document_with_images(doc, base, path, &[])
+    convert_document_with_images_and_params(doc, base, path, &[], &LoadParams::default()).0
 }
 
-fn convert_document_with_images(
+fn convert_document_with_images_and_params(
     doc: Document<f64>,
     base: &Path,
     path: &Path,
     images: &[Option<EmbeddedImage>],
-) -> Scene {
+    params: &LoadParams,
+) -> (Scene, Vec<gltf_extra::DocNodeLink>) {
     let mut scene = Scene::new(path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene"));
     let mut notes: Vec<String> = Vec::new();
 
@@ -626,7 +718,7 @@ fn convert_document_with_images(
         }
     }
     for (i, c) in curves.iter().enumerate() {
-        let pl = c.tessellate(CURVE_SAMPLES);
+        let pl = c.tessellate(params.curve_samples);
         if let Some(md) = mesh::lines_mesh(&format!("curve{i}"), &[pl]) {
             scene.meshes.push(md.into());
             // Curves carry no id of their own; they are keyed by position in the arena.
@@ -636,14 +728,14 @@ fn convert_document_with_images(
         }
     }
     for (i, s) in surfaces.iter().enumerate() {
-        let tess = s.tessellate(SURFACE_SAMPLES, SURFACE_SAMPLES);
+        let tess = s.tessellate(params.surface_samples, params.surface_samples);
         if let Some(md) = mesh::convert_mesh(tess.with_name(format!("surface{i}")), &mut notes) {
             add_mesh(&mut scene, md, geom.entry(GeometryRef::Surface(iron_core::EntityId(i as u64 + 1))).or_default());
         }
     }
     for b in breps {
         let key = GeometryRef::Brep(b.id);
-        let (tess, report) = b.tessellate_with_report(&TessellationOptions::default());
+        let (tess, report) = b.tessellate_with_report(&params.tess);
         if let Some(md) = mesh::convert_mesh(tess.with_name(b.name.clone()), &mut notes) {
             add_mesh(&mut scene, md, geom.entry(key).or_default());
         }
@@ -662,12 +754,14 @@ fn convert_document_with_images(
             ));
             notes.push(msg);
         }
-        let wires: Vec<_> = (0..b.edges.len()).map(|e| edge_polyline(&b, e, report.angle, report.chord)).collect();
-        if let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) {
-            // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve.
-            md.line_color = Some([0.0; 3]);
-            scene.meshes.push(md.into());
-            geom.entry(key).or_default().push((Geometry::Mesh(scene.meshes.len() - 1), None));
+        if params.read_wire {
+            let wires: Vec<_> = (0..b.edges.len()).map(|e| edge_polyline(&b, e, report.angle, report.chord)).collect();
+            if let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) {
+                // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve.
+                md.line_color = Some([0.0; 3]);
+                scene.meshes.push(md.into());
+                geom.entry(key).or_default().push((Geometry::Mesh(scene.meshes.len() - 1), None));
+            }
         }
         if b.faces.is_empty() && b.edges.is_empty() {
             notes.push(format!("brep '{}' has no faces or edges; skipped", b.name));
@@ -677,6 +771,16 @@ fn convert_document_with_images(
     // ---- instances ----
     let mut world: Vec<Option<DMat4>> = vec![None; graph.nodes.len()];
     let mut visible: Vec<bool> = vec![true; graph.nodes.len()];
+    let mut doc_links: Vec<gltf_extra::DocNodeLink> = graph
+        .nodes
+        .iter()
+        .map(|n| gltf_extra::DocNodeLink {
+            parent: n.parent,
+            name: n.name.clone(),
+            instances: Vec::new(),
+            has_children: !n.children.is_empty(),
+        })
+        .collect();
     let referenced = graph.nodes.iter().any(|n| !n.geometry.is_empty());
     if referenced {
         for (idx, _depth) in graph.walk() {
@@ -693,6 +797,7 @@ fn convert_document_with_images(
             for g in &node.geometry {
                 let Some(targets) = geom.get(g) else { continue };
                 for &(target, face_material) in targets {
+                    let inst_idx = scene.instances.len();
                     scene.instances.push(Instance {
                         name: node.name.clone(),
                         geometry: target,
@@ -701,6 +806,7 @@ fn convert_document_with_images(
                         visible: visible[idx],
                         source_id: if node.id.0 != 0 { node.id.0 } else { g.id().0 },
                     });
+                    doc_links[idx].instances.push(inst_idx);
                 }
             }
         }
@@ -731,7 +837,7 @@ fn convert_document_with_images(
         log::debug!("igv-load: {n}");
         scene.provenance.push(format!("note: {n}"));
     }
-    scene
+    (scene, doc_links)
 }
 
 #[cfg(test)]
@@ -785,5 +891,87 @@ mod f3d_parity_tests {
         assert!(scene.provenance[0].contains("--force-reader=obj"));
         assert!(matches!(loader.load_with_format(&path, Some("nope")), Err(LoadError::UnsupportedFormat(_))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gltf_cameras_animations_and_reader_options() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data");
+        if !root.is_dir() {
+            return;
+        }
+        let loader = ConverterLoader::new();
+
+        // 1. Cameras.gltf: 2 cameras (perspective + orthographic) with world transforms.
+        let cams_scene = loader.load(&root.join("Cameras.gltf")).unwrap();
+        assert_eq!(cams_scene.cameras.len(), 2);
+        assert!(!cams_scene.cameras[0].orthographic);
+        assert!(cams_scene.cameras[1].orthographic);
+        let c0 = cams_scene.cameras[0].to_camera(&cams_scene.bounds());
+        assert!((c0.eye[0] - 0.5).abs() < 1e-6 && (c0.eye[2] - 3.0).abs() < 1e-6, "got {:?}", c0.eye);
+
+        // 2. BoxAnimated.gltf: 1 animation clip with rotation & translation channels driving inner_box.
+        let mut box_scene = loader.load(&root.join("BoxAnimated.gltf")).unwrap();
+        assert_eq!(box_scene.animations.len(), 1);
+        assert!(box_scene.animations[0].duration > 1.0);
+        let t0_transforms: Vec<[f64; 16]> = box_scene.instances.iter().map(|i| i.transform).collect();
+        assert!(box_scene.evaluate_animation(&[0], 1.5));
+        let t1_transforms: Vec<[f64; 16]> = box_scene.instances.iter().map(|i| i.transform).collect();
+        assert_ne!(t0_transforms, t1_transforms, "evaluating BoxAnimated at t=1.5 must move instances");
+
+        // 3. InterpolationTest.glb: 9 named animation clips covering STEP, LINEAR, and CUBICSPLINE.
+        let interp = loader.load(&root.join("InterpolationTest.glb")).unwrap();
+        assert_eq!(interp.animations.len(), 9);
+        assert!(
+            interp
+                .animations
+                .iter()
+                .flat_map(|a| &a.channels)
+                .any(|c| c.interpolation == igv_scene::Interpolation::Step)
+        );
+        assert!(
+            interp
+                .animations
+                .iter()
+                .flat_map(|a| &a.channels)
+                .any(|c| c.interpolation == igv_scene::Interpolation::Linear)
+        );
+        assert!(
+            interp
+                .animations
+                .iter()
+                .flat_map(|a| &a.channels)
+                .any(|c| c.interpolation == igv_scene::Interpolation::CubicSpline)
+        );
+
+        // 4. CameraAnimated.glb: animated camera moves with time.
+        let mut cam_anim = loader.load(&root.join("CameraAnimated.glb")).unwrap();
+        assert!(!cam_anim.cameras.is_empty() && !cam_anim.animations.is_empty());
+        let cam_t0 = cam_anim.cameras[0].world_transform;
+        let mid = 0.5 * cam_anim.animations[0].duration;
+        assert!(cam_anim.evaluate_animation(&[0], mid));
+        assert_ne!(cam_t0, cam_anim.cameras[0].world_transform, "animated camera must move");
+
+        // 5. BoxAnimated_invalid_animation.gltf: loads gracefully without panicking.
+        let _ = loader.load(&root.join("BoxAnimated_invalid_animation.gltf"));
+
+        // 6. Reader options on cheese.stp: OCCT.read_wire=false removes B-rep wire edges; coarse deflection lowers tris.
+        let step_path = root.join("cheese.stp");
+        if step_path.is_file() {
+            let default_stp = loader.load(&step_path).unwrap();
+            let default_lines: usize = default_stp.meshes.iter().map(|m| m.lines.len()).sum();
+            let default_tris: usize = default_stp.meshes.iter().map(|m| m.triangle_count()).sum();
+            assert!(default_lines > 0);
+
+            let mut no_wire = BTreeMap::new();
+            no_wire.insert("OCCT.read_wire".into(), "false".into());
+            no_wire.insert("OCCT.angular_deflection".into(), "1.2".into());
+            no_wire.insert("OCCT.linear_deflection".into(), "0.05".into());
+            no_wire.insert("OCCT.relative_deflection".into(), "true".into());
+            let coarse_stp = loader.load_with_options(&step_path, None, &no_wire).unwrap();
+            let coarse_lines: usize = coarse_stp.meshes.iter().map(|m| m.lines.len()).sum();
+            let coarse_tris: usize = coarse_stp.meshes.iter().map(|m| m.triangle_count()).sum();
+            assert_eq!(coarse_lines, 0, "OCCT.read_wire=false must omit B-rep wire edges");
+            assert!(coarse_tris < default_tris, "coarse deflection ({coarse_tris}) < default ({default_tris})");
+        }
     }
 }
