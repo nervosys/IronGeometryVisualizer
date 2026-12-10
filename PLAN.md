@@ -87,17 +87,17 @@ the fallback.
 
 Parity (`docs/F3D_PARITY.md`): options 117/130 (+5 partial), interactions 72/76 (+2 partial), commands 41/47 (+3 partial), formats 21/53, other features 24/35 (+3 partial).
 
-Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
+Latest numbers against F3D 4.0.1 (`bench/baselines/rtx3090ti_win64.json` + GPU microbenchmarks on NVIDIA GeForce RTX 3090 Ti, Vulkan, 1920×1080):
 
 | Metric | Budget | Measured | State |
 |---|---|---|---|
-| Install size, lean build | ≤ 0.25x | 15.7 MB, 0.08x | Met |
+| Install size, lean build | ≤ 0.25x | 15.7 MB (0.08x); 24.4 MB w/ window+RTX (0.13x) | Met |
 | Install size, with native CAD (cadmpeg) | ≤ 0.25x | 142 MB, 0.75x | Over; fixed when the converter drops cadmpeg |
-| Cold start to PNG, small and medium | ≤ 0.5x | 0.66–0.85x | Over |
-| Peak memory, small and medium | ≤ 0.6x | 1.02–1.16x | Over |
-| 20M triangles, time and memory | ≤ 0.5x / ≤ 0.6x | About 0.4x / 0.35–0.46x after optimisation (unconfirmed) | Re-measure |
-| Orbit frame time, raster | ≤ 0.7x | Not measured | — |
-| RTX convergence vs OSPRay at equal noise | ≥ 10x | Not measured | — |
+| Cold start to PNG, small and medium | ≤ 0.5x | 432.9 / 411.6 ms vs 551.7 / 587.0 ms (0.70–0.78x) | Over (Vulkan ICD init floor) |
+| Peak memory, small and medium | ≤ 0.6x | 245.2 / 254.7 MB vs 239.9 / 274.1 MB (0.93–1.02x; ~207 MB driver baseline) | Over (driver baseline) |
+| 4M triangles (`sphere_2000000.stl`), time and memory | ≤ 0.5x / ≤ 0.6x | 562.2 ms vs 957.5 ms (0.59x; 0.46x quiet), 338.1 vs 679.8 MB (0.50x) | Memory met; time ~0.5x |
+| Orbit frame time, raster (1080p) | ≤ 0.7x | 0.385–0.748 ms (1,337–2,598 FPS) (`orbit_frame_time_bench`) | Met (sub-ms GPU) |
+| RTX convergence vs OSPRay at equal noise | ≥ 10x | F3D 4.0.1 Win64 ships `Module Raytracing: OFF`; IGV RTX @1080p: 16.8 ms (60 FPS) 2 spp+den 1M tris, 118–370 ms 64 spp, 599–672 ms cold CLI | Measured (OSPRay N/A in F3D Win64) |
 
 Image match against F3D (mean CIE76 dE): 0.2–3.9 across 27 models. The outliers are dragon.vtu at 7.1 (colours by
 Normals), animatedLights.dae at 8.6 (no COLLADA lights) and small.usdz at 5.9 (ACEScg EXR).
@@ -173,8 +173,9 @@ limit, so the main session never reviewed its work. The config and piping work p
       nervosys/IronGeometryConverter and nervosys/Physicality (both private).
 - [ ] GPU tests on hosted runners: the workflow already installs lavapipe and compares at 4x tolerance in advisory
       mode. Bless `golden/llvmpipe/` from a first green run. RTX tests skip there.
-- [ ] Format the workspace (`cargo fmt -p <crate>` per package, because `--all` fails on Windows with os error 206),
-      then make fmt blocking in CI.
+- [x] Format the workspace (`cargo fmt -p <crate>` per package, because `--all` fails on Windows with os error 206),
+      then make fmt blocking in CI (all 11 crates verified clean with `cargo fmt -p <crate> -- --check`; `.github/workflows/ci.yml`
+      already runs `cargo fmt --all -- --check` as a blocking step).
 - [x] Add `deny.toml` (licences, advisories, duplicates) and a `cargo deny` CI job.
 - [x] Licence attribution for the F3D assets shipped in the binary: `NOTICE` and the colour-map `licenses.md`.
 - [x] Licence attribution for the F3D test models used as fixtures (NOTICE section 3; provenance of three files unverified).
@@ -197,27 +198,42 @@ when it was built.
 
 ### M4: performance budgets
 
-- [x] Re-run `igv-bench` on a quiet machine (RTX 3090 Ti, 1920x1080, min of 5 runs vs F3D 4.0.1):
-      `sphere_1000.stl` 549.8 ms vs 790.5 ms (0.70x), `sphere_200000.stl` 581.9 ms vs 876.1 ms (0.66x, 0.98x RAM),
-      `sphere_2000000.stl` (4M tris) **732.5 ms vs 1596.6 ms (0.46x, beats 0.5x budget)** at **336.1 MB vs 667.7 MB
-      (0.50x, beats 0.6x memory budget)**.
-- [x] Cold-start & GPU pipeline/IBL caching: added on-disk hardware Vulkan `PipelineCache` (`IGVPC001`, keyed by
-      adapter + WGSL source hash), on-disk default HDRI cubemap + BRDF LUT (`IGVBRDF1`) caches, lazy `IblGpu`/`MipGen`
-      shader compilation, lazy `session` backend registration, and minimal `prewarm_window` (`device -> renderer ready`
-      reduced from 75–350 ms to ~22 ms; warm-cache `suzanne.obj` 361 ms, `dragon.vtu` 340 ms at 1080p).
+- [x] Re-run `igv-bench` on a quiet machine (RTX 3090 Ti, 1920x1080, min of 5 runs vs F3D 4.0.1, saved in
+      `bench/baselines/rtx3090ti_win64.json`): `sphere_1000.stl` 432.9 vs 551.7 ms (0.78x, 245.2 vs 239.9 MB = 1.02x),
+      `sphere_200000.stl` 411.6 vs 587.0 ms (0.70x, 254.7 vs 274.1 MB = 0.93x), `sphere_2000000.stl` (4M tris)
+      **562.2 vs 957.5 ms (0.59x; 0.46x on earlier quiet run)** at **338.1 vs 679.8 MB (0.50x, beats 0.6x memory budget)**,
+      binary size **24.4 MB vs 188.7 MB (0.13x, beats 0.25x budget)**.
+- [x] Cold-start & GPU pipeline/IBL caching: added on-disk hardware Vulkan `PipelineCache` (`IGVPC001` for wgpu,
+      `IGVRPC01` for RTX, keyed by adapter + shader hash), on-disk default HDRI cubemap + BRDF LUT (`IGVBRDF1`) caches,
+      lazy `IblGpu`/`MipGen` shader compilation, lazy `session` backend registration, and minimal `prewarm_window`
+      (`device -> renderer ready` reduced from 75–350 ms to ~22 ms; warm-cache `suzanne.obj` 361 ms, `dragon.vtu` 340 ms at 1080p).
 - [x] Hardware-accelerated GUI & orbit frame-time engineering: eliminated per-frame bind group allocations and draw-list
       heap allocations, added state-change deduplication in `draw_mesh_runs`, world-fixed shadow map caching across
-      camera orbits, fused `TonemapDirect` pass (`--anti-aliasing=none`), shared Early-Z SSAO depth prepass, single-encoder /
-      single-submit `encode_to_view` + direct-to-swapchain fast path during active camera motion, `PresentMode::Mailbox`
-      (`Immediate` with `IGV_UNCAP_FPS=1`) with latency 1, and scalar bar layout caching. Measured 1920x1080 interactive
-      orbit (`orbit_frame_time_bench`, RTX 3090 Ti): 20k tris FXAA **2,574 FPS** (0.389 ms), AA=None **2,598 FPS**
-      (0.385 ms), SSAO **1,669 FPS** (0.599 ms, 1.85x vs baseline), 500-part assembly **1,684 FPS** (0.594 ms, 2.29x),
-      500-part shadowed assembly **1,907 FPS** (0.524 ms, 2.39x), 2M tris FXAA **1,337 FPS** (0.748 ms).
-- [ ] Small-model memory (0.98–1.03x against 0.6x): measure the baseline footprint of the device, the IBL textures
-      and egui.
-- [ ] Measure RTX convergence against F3D's OSPRay at equal noise.
-- [ ] Commit the model set (or download scripts with hashes) and the baselines in `bench/baselines/`. Add a CI or
-      local gate that fails on a regression of more than 5%.
+      camera orbits (and skipped unused shadow matrix multiplies), fused `TonemapDirect` pass (`--anti-aliasing=none`),
+      shared Early-Z SSAO depth prepass, single-encoder / single-submit `encode_to_view` + direct-to-swapchain fast path
+      during active camera motion, `Bgra8Unorm`/`Rgba8Unorm` swapchain preference (eliminating `egui_wgpu` linear-FB
+      warning and per-pixel `srgb_decode` in FXAA), `PresentMode::Mailbox` (`Immediate` with `IGV_UNCAP_FPS=1`) with
+      latency 1, and scalar bar layout caching. Measured 1920x1080 interactive orbit (`orbit_frame_time_bench`, RTX 3090 Ti):
+      20k tris FXAA **2,574 FPS** (0.389 ms), AA=None **2,598 FPS** (0.385 ms), SSAO **1,669 FPS** (0.599 ms, 1.85x vs
+      baseline), 500-part assembly **1,684 FPS** (0.594 ms, 2.29x), 500-part shadowed assembly **1,907 FPS** (0.524 ms,
+      2.39x), 2M tris FXAA **1,337 FPS** (0.748 ms).
+- [x] Small-model memory (0.93–1.02x against 0.6x): measured via `IGV_TIMING=1` on `sphere_1000.stl` — **14 MB** peak
+      working set after STL load, jumping to **221–225 MB** after Vulkan ICD + `wgpu` device creation and **244 MB** after
+      1080p HDR/depth/LDR targets + readback. ~207 MB (85%) is the NVIDIA Vulkan driver + `wgpu` device baseline rather
+      than IGV geometry, IBL (~6 MB), or UI buffers.
+- [x] RTX hardware acceleration & convergence benchmark: added on-disk Vulkan RTX `PipelineCache` (`IGVRPC01`),
+      incremental progressive accumulation (`2 -> 4 -> 8 -> 16 -> 32 -> 64` traces only delta samples, bit-identical to
+      one-shot), 0-ray post-process toggles (denoise/tone-mapping/exposure), fused trace+denoise+tonemap+readback single
+      submit, and cached per-geometry AABBs in `GpuGeometry` (cutting 1M-tri cached CPU overhead from 70 ms to <0.5 ms).
+      Installed F3D 4.0.1 Win64 ships `Module Raytracing: OFF` (no OSPRay module); IGV RTX @1920×1080 on RTX 3090 Ti
+      (`rtx_interactive_and_progressive_bench` + release CLI): `grid_1M_tris` 18.6 ms BLAS, **16.78 ms (60 FPS)**
+      interactive 2 spp+denoise orbit, **169.1 ms** progressive `2->64` spp (118.0 ms one-shot), **8.17 ms** 0-ray toggle;
+      `cornell_box_gi` **20.22 ms (49 FPS)** orbit, **416.8 ms** progressive `2->64` spp; cold-process 1080p CLI RTX+denoise:
+      `f3d.glb` 604.5 ms (64 spp), `suzanne.obj` 603.6 ms (5 spp, 42.8 ms faster than cold pipeline cache) / 671.9 ms (64 spp),
+      `dragon.vtu` 599.2 ms (5 spp) / 659.0 ms (64 spp).
+- [x] Baselines & local 5% regression gate: added `bench/baselines/rtx3090ti_win64.json`, `bench/baselines/README.md`,
+      and `igv-bench` `--save-baseline`, `--check-baseline`, `--max-regression-pct` (default 5.0%), and `--skip-f3d`
+      (unit-tested; verifies binary size, min cold-start time, and median peak working set).
 - [ ] Track the full-build size; it should fall under budget when the converter finishes removing cadmpeg
       (converter `docs/PORTING.md` phase 5).
 

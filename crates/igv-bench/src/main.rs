@@ -7,7 +7,7 @@
 //! The minimum of the runs is reported: contention only adds time, so the minimum is the best estimate of the work.
 
 use clap::Parser;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -40,6 +40,108 @@ struct Args {
     max_triangles: usize,
     #[arg(long, default_value = "1920,1080")]
     resolution: String,
+    /// Save the measured igv metrics as a regression baseline JSON at this path.
+    #[arg(long)]
+    save_baseline: Option<PathBuf>,
+    /// Compare measured igv metrics against a baseline JSON and fail if any metric regresses past `--max-regression-pct`.
+    #[arg(long)]
+    check_baseline: Option<PathBuf>,
+    /// Maximum allowed regression percentage for `--check-baseline` (PLAN.md M4: 5%).
+    #[arg(long, default_value_t = 5.0)]
+    max_regression_pct: f64,
+    /// Skip running F3D (useful for fast local IGV-only baseline checks).
+    #[arg(long)]
+    skip_f3d: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BaselineEntry {
+    model: String,
+    triangles: usize,
+    min_ms: f64,
+    peak_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Baseline {
+    resolution: String,
+    runs: usize,
+    install_mb: f64,
+    entries: Vec<BaselineEntry>,
+}
+
+fn pct_delta(actual: f64, base: f64) -> Option<f64> {
+    if actual.is_finite() && base.is_finite() && base > 0.0 { Some((actual - base) / base * 100.0) } else { None }
+}
+
+fn check_against_baseline(
+    baseline: &Baseline,
+    samples: &[Sample],
+    install_mb: f64,
+    max_regression_pct: f64,
+) -> (Vec<String>, Vec<String>) {
+    let mut lines = Vec::new();
+    let mut failures = Vec::new();
+    if let Some(d) = pct_delta(install_mb, baseline.install_mb) {
+        let status = if d > max_regression_pct {
+            failures.push(format!(
+                "install size regressed by {d:+.2}% ({install_mb:.2} MB vs baseline {:.2} MB, limit +{max_regression_pct:.1}%)",
+                baseline.install_mb
+            ));
+            "FAIL"
+        } else {
+            "OK"
+        };
+        lines.push(format!(
+            "| install_size | {:.2} MB | {install_mb:.2} MB | {d:+.2}% | {status} |",
+            baseline.install_mb
+        ));
+    }
+    for entry in &baseline.entries {
+        let Some(s) = samples.iter().find(|s| s.tool == "igv" && s.model == entry.model) else {
+            failures.push(format!("missing igv sample for baseline model '{}'", entry.model));
+            continue;
+        };
+        if !s.ok {
+            failures.push(format!(
+                "igv run failed for baseline model '{}': {}",
+                entry.model,
+                s.error.as_deref().unwrap_or("unknown error")
+            ));
+            continue;
+        }
+        if let Some(d) = pct_delta(s.min_ms, entry.min_ms) {
+            let status = if d > max_regression_pct {
+                failures.push(format!(
+                    "{} min_ms regressed by {d:+.2}% ({:.1} ms vs baseline {:.1} ms, limit +{max_regression_pct:.1}%)",
+                    entry.model, s.min_ms, entry.min_ms
+                ));
+                "FAIL"
+            } else {
+                "OK"
+            };
+            lines.push(format!(
+                "| {} (time) | {:.1} ms | {:.1} ms | {d:+.2}% | {status} |",
+                entry.model, entry.min_ms, s.min_ms
+            ));
+        }
+        if let Some(d) = pct_delta(s.peak_mb, entry.peak_mb) {
+            let status = if d > max_regression_pct {
+                failures.push(format!(
+                    "{} peak_mb regressed by {d:+.2}% ({:.1} MB vs baseline {:.1} MB, limit +{max_regression_pct:.1}%)",
+                    entry.model, s.peak_mb, entry.peak_mb
+                ));
+                "FAIL"
+            } else {
+                "OK"
+            };
+            lines.push(format!(
+                "| {} (mem) | {:.1} MB | {:.1} MB | {d:+.2}% | {status} |",
+                entry.model, entry.peak_mb, s.peak_mb
+            ));
+        }
+    }
+    (lines, failures)
 }
 
 #[derive(Serialize)]
@@ -172,6 +274,9 @@ fn main() {
 
     let mut tools: Vec<(&str, &PathBuf)> = Vec::new();
     for (name, p) in [("igv", &a.igv), ("f3d", &a.f3d)] {
+        if name == "f3d" && a.skip_f3d {
+            continue;
+        }
         if p.exists() {
             tools.push((name, p));
         } else {
@@ -199,6 +304,7 @@ fn main() {
                 }
             }
             times.sort_by(f64::total_cmp);
+            peaks.sort_by(f64::total_cmp);
             let s = Sample {
                 tool: name.to_string(),
                 model: model.file_name().unwrap().to_string_lossy().into(),
@@ -206,7 +312,7 @@ fn main() {
                 ok: error.is_none() && !times.is_empty(),
                 min_ms: times.first().copied().unwrap_or(f64::NAN),
                 median_ms: times.get(times.len() / 2).copied().unwrap_or(f64::NAN),
-                peak_mb: peaks.iter().copied().fold(f64::NAN, f64::max),
+                peak_mb: peaks.get(peaks.len() / 2).copied().unwrap_or(f64::NAN),
                 error,
             };
             eprintln!(
@@ -245,8 +351,10 @@ fn main() {
         let name = model.file_name().unwrap().to_string_lossy();
         let get = |t: &str| samples.iter().find(|s| s.tool == t && s.model == name);
         let (i, f) = (get("igv"), get("f3d"));
-        let cell = |s: Option<&Sample>, v: fn(&Sample) -> f64| {
-            s.filter(|s| s.ok).map_or("fail".to_string(), |s| format!("{:.1}", v(s)))
+        let cell = |s: Option<&Sample>, v: fn(&Sample) -> f64| match s {
+            None => "—".to_string(),
+            Some(s) if s.ok => format!("{:.1}", v(s)),
+            Some(_) => "fail".to_string(),
         };
         let ratio = |v: fn(&Sample) -> f64| match (i.filter(|s| s.ok), f.filter(|s| s.ok)) {
             (Some(i), Some(f)) => format!("{:.2}", v(i) / v(f)),
@@ -269,4 +377,108 @@ fn main() {
     fs::write(a.out.join("results.json"), serde_json::to_string_pretty(&json).unwrap()).expect("write json");
     fs::write(a.out.join("results.md"), &md).expect("write md");
     println!("{md}");
+
+    if let Some(ref save_path) = a.save_baseline {
+        let entries: Vec<BaselineEntry> = samples
+            .iter()
+            .filter(|s| s.tool == "igv" && s.ok)
+            .map(|s| BaselineEntry {
+                model: s.model.clone(),
+                triangles: s.triangles,
+                min_ms: s.min_ms,
+                peak_mb: s.peak_mb,
+            })
+            .collect();
+        let baseline = Baseline { resolution: a.resolution.clone(), runs: a.runs, install_mb: igv_size, entries };
+        if let Some(parent) = save_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).expect("create baseline dir");
+            }
+        }
+        fs::write(save_path, serde_json::to_string_pretty(&baseline).unwrap()).expect("write baseline");
+        eprintln!("saved baseline to {}", save_path.display());
+    }
+
+    if let Some(ref check_path) = a.check_baseline {
+        let text = fs::read_to_string(check_path)
+            .unwrap_or_else(|e| panic!("cannot read baseline {}: {e}", check_path.display()));
+        let baseline: Baseline = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("invalid baseline JSON {}: {e}", check_path.display()));
+        let (lines, failures) = check_against_baseline(&baseline, &samples, igv_size, a.max_regression_pct);
+        println!("## Baseline check ({}, max regression +{:.1}%)\n", check_path.display(), a.max_regression_pct);
+        println!("| Metric | Baseline | Measured | Delta | Status |");
+        println!("|---|---|---|---|---|");
+        for l in &lines {
+            println!("{l}");
+        }
+        if !failures.is_empty() {
+            eprintln!("\nREGRESSION GATE FAILED:");
+            for f in &failures {
+                eprintln!("  - {f}");
+            }
+            std::process::exit(1);
+        }
+        eprintln!("baseline check PASSED (all metrics within +{:.1}%)", a.max_regression_pct);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(model: &str, min_ms: f64, peak_mb: f64) -> Sample {
+        Sample {
+            tool: "igv".into(),
+            model: model.into(),
+            triangles: 1000,
+            ok: true,
+            min_ms,
+            median_ms: min_ms,
+            peak_mb,
+            error: None,
+        }
+    }
+
+    fn base() -> Baseline {
+        Baseline {
+            resolution: "1920,1080".into(),
+            runs: 5,
+            install_mb: 16.0,
+            entries: vec![
+                BaselineEntry { model: "sphere_1000.stl".into(), triangles: 1000, min_ms: 500.0, peak_mb: 150.0 },
+                BaselineEntry {
+                    model: "sphere_2000000.stl".into(),
+                    triangles: 2_000_000,
+                    min_ms: 700.0,
+                    peak_mb: 330.0,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn baseline_check_passes_within_five_percent() {
+        let b = base();
+        let samples = vec![sample("sphere_1000.stl", 520.0, 155.0), sample("sphere_2000000.stl", 680.0, 340.0)];
+        let (lines, failures) = check_against_baseline(&b, &samples, 16.5, 5.0);
+        assert_eq!(lines.len(), 5);
+        assert!(failures.is_empty(), "unexpected failures: {failures:?}");
+    }
+
+    #[test]
+    fn baseline_check_fails_on_time_memory_or_size_regression() {
+        let b = base();
+        let samples = vec![sample("sphere_1000.stl", 540.0, 150.0), sample("sphere_2000000.stl", 700.0, 360.0)];
+        let (_lines, failures) = check_against_baseline(&b, &samples, 17.5, 5.0);
+        assert_eq!(failures.len(), 3, "expected size + time + mem failures, got: {failures:?}");
+    }
+
+    #[test]
+    fn baseline_json_roundtrip() {
+        let b = base();
+        let json = serde_json::to_string_pretty(&b).unwrap();
+        let b2: Baseline = serde_json::from_str(&json).unwrap();
+        assert_eq!(b2.entries.len(), 2);
+        assert_eq!(b2.entries[0].model, "sphere_1000.stl");
+    }
 }

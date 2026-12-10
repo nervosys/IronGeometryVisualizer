@@ -1,0 +1,25 @@
+{
+  "resolution": "1920,1080",
+  "runs": 5,
+  "install_mb": 24.3681640625,
+  "entries": [
+    {
+      "model": "sphere_1000.stl",
+      "triangles": 1848,
+      "min_ms": 432.8583,
+      "peak_mb": 245.15234375
+    },
+    {
+      "model": "sphere_200000.stl",
+      "triangles": 398160,
+      "min_ms": 411.5788,
+      "peak_mb": 254.73046875
+    },
+    {
+      "model": "sphere_2000000.stl",
+      "triangles": 3996000,
+      "min_ms": 562.2212,
+      "peak_mb": 338.1484375
+    }
+  ]
+}
