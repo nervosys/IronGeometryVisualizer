@@ -41,8 +41,8 @@ struct Cli {
     #[arg(long)]
     config: Option<String>,
     /// Ignore all configuration files, the built-in per-format defaults included (F3D --no-config).
-    #[arg(long = "no-config")]
-    no_config: bool,
+    #[arg(long = "no-config", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    no_config: Option<bool>,
     /// Force a specific format/reader by name or extension, ignoring the file extension (F3D --force-reader).
     #[arg(long = "force-reader")]
     force_reader: Option<String>,
@@ -58,12 +58,12 @@ struct Cli {
     #[arg(long, num_args = 0..=1, default_missing_value = "debug", require_equals = true)]
     verbose: Option<String>,
     /// With --output, write a PNG with a transparent background (F3D --no-background). An HDRI skybox overrides it.
-    #[arg(long = "no-background")]
-    no_background: bool,
+    #[arg(long = "no-background", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    no_background: Option<bool>,
     /// Load the files, print the scene information and exit without rendering (F3D --no-render; combine with
     /// --verbose for more detail).
-    #[arg(long = "no-render")]
-    no_render: bool,
+    #[arg(long = "no-render", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    no_render: Option<bool>,
     /// Skip files bigger than this many MiB; a negative value means no limit (F3D --max-size).
     #[arg(long = "max-size", allow_negative_numbers = true)]
     max_size: Option<f64>,
@@ -75,11 +75,11 @@ struct Cli {
     #[arg(long = "multi-file-regex")]
     multi_file_regex: Option<String>,
     /// When a directory is opened, add its sub-directories too (F3D --recursive-dir-add).
-    #[arg(long = "recursive-dir-add")]
-    recursive_dir_add: bool,
+    #[arg(long = "recursive-dir-add", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    recursive_dir_add: Option<bool>,
     /// When a file group loads nothing, remove it and load the next one (F3D --remove-empty-file-groups).
-    #[arg(long = "remove-empty-file-groups")]
-    remove_empty_file_groups: bool,
+    #[arg(long = "remove-empty-file-groups", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    remove_empty_file_groups: Option<bool>,
     /// Render and compare with this PNG, exit non-zero when the difference exceeds --reference-threshold. Use
     /// --output to write the rendering (a missing reference is created there, and the run still fails)
     /// (F3D --reference).
@@ -133,11 +133,11 @@ struct Cli {
     #[arg(long = "background-color")]
     background_color: Option<String>,
     /// Show the grid (F3D --grid).
-    #[arg(long, short = 'g')]
-    grid: bool,
+    #[arg(long, short = 'g', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    grid: Option<bool>,
     /// Show axes (F3D --axis).
-    #[arg(long = "axis", short = 'x')]
-    axis: bool,
+    #[arg(long = "axis", short = 'x', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    axis: Option<bool>,
     /// X axis colour R,G,B or colour name (F3D --x-color).
     #[arg(long = "x-color")]
     x_color: Option<String>,
@@ -157,17 +157,17 @@ struct Cli {
     #[arg(long = "grid-color")]
     grid_color: Option<String>,
     /// Put the grid on the world origin plane instead of under the model (F3D --grid-absolute).
-    #[arg(long = "grid-absolute")]
-    grid_absolute: bool,
+    #[arg(long = "grid-absolute", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    grid_absolute: Option<bool>,
     /// Strength of the model's reflection in the grid plane, 0 to 1 (F3D --grid-reflection, default 0).
     #[arg(long = "grid-reflection")]
     grid_reflection: Option<f32>,
     /// Gridlines on the back faces of the model's bounding box, with tick values and axis names (F3D --axes-grid).
-    #[arg(long = "axes-grid")]
-    axes_grid: bool,
+    #[arg(long = "axes-grid", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    axes_grid: Option<bool>,
     /// Show cell edges (F3D --edges).
-    #[arg(long, short = 'e')]
-    edges: bool,
+    #[arg(long, short = 'e', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    edges: Option<bool>,
     /// Light intensity factor for the light kit and ambient light (F3D --light-intensity, default 1).
     #[arg(long = "light-intensity")]
     light_intensity: Option<f32>,
@@ -182,11 +182,11 @@ struct Cli {
     #[arg(long = "point-sprites-size")]
     point_sprites_size: Option<f32>,
     /// Point sprite size is in world units (F3D --point-sprites-absolute-size).
-    #[arg(long = "point-sprites-absolute-size")]
-    point_sprites_absolute_size: bool,
+    #[arg(long = "point-sprites-absolute-size", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    point_sprites_absolute_size: Option<bool>,
     /// Add arrow glyphs along the vertex normals of every loaded mesh (F3D --normal-glyphs).
-    #[arg(long = "normal-glyphs")]
-    normal_glyphs: bool,
+    #[arg(long = "normal-glyphs", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    normal_glyphs: Option<bool>,
     /// Normal glyph size, a multiplier on the default of 5% of the mesh bounds diagonal (F3D --normal-glyphs-scale).
     #[arg(long = "normal-glyphs-scale")]
     normal_glyphs_scale: Option<f32>,
@@ -196,29 +196,29 @@ struct Cli {
 
     // ---- window overlays ----
     /// Show the FPS counter (F3D -z/--fps; key Z).
-    #[arg(long, short = 'z')]
-    fps: bool,
+    #[arg(long, short = 'z', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    fps: Option<bool>,
     /// Show the file name (F3D -n/--filename; key N).
-    #[arg(long, short = 'n')]
-    filename: bool,
+    #[arg(long, short = 'n', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    filename: Option<bool>,
     /// Show the scene metadata (F3D -m/--metadata; key M).
-    #[arg(long, short = 'm')]
-    metadata: bool,
+    #[arg(long, short = 'm', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    metadata: Option<bool>,
     /// Show the HDRI file name (F3D --hdri-filename; Shift + N).
-    #[arg(long = "hdri-filename")]
-    hdri_filename: bool,
+    #[arg(long = "hdri-filename", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    hdri_filename: Option<bool>,
     /// Show the interactive scene hierarchy tree (F3D --scene-hierarchy; Shift + H).
-    #[arg(long = "scene-hierarchy")]
-    scene_hierarchy: bool,
+    #[arg(long = "scene-hierarchy", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    scene_hierarchy: Option<bool>,
     /// Show notifications at the bottom left (F3D --notifications; Ctrl + K). Errors always show.
-    #[arg(long)]
-    notifications: bool,
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    notifications: Option<bool>,
     /// Show a progress bar while loading (F3D --loading-progress).
-    #[arg(long = "loading-progress")]
-    loading_progress: bool,
+    #[arg(long = "loading-progress", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    loading_progress: Option<bool>,
     /// Show an animation progress bar in the window (F3D --animation-progress).
-    #[arg(long = "animation-progress")]
-    animation_progress: bool,
+    #[arg(long = "animation-progress", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    animation_progress: Option<bool>,
     /// TrueType or OpenType font for the overlay text, e.g. for non-ASCII file names (F3D --font-file).
     #[arg(long = "font-file")]
     font_file: Option<String>,
@@ -235,8 +235,8 @@ struct Cli {
     #[arg(long = "backdrop-opacity")]
     backdrop_opacity: Option<f32>,
     /// Scale the initial window size by the display scale factor (F3D --dpi-aware). Overlay text always follows it.
-    #[arg(long = "dpi-aware")]
-    dpi_aware: bool,
+    #[arg(long = "dpi-aware", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    dpi_aware: Option<bool>,
 
     // ---- material ----
     /// Solid colour R,G,B overriding materials (F3D --color).
@@ -276,11 +276,11 @@ struct Cli {
     #[arg(long = "base-ior")]
     base_ior: Option<f32>,
     /// Replace the base colour with a UV checkerboard (F3D --checkerboard).
-    #[arg(long)]
-    checkerboard: bool,
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    checkerboard: Option<bool>,
     /// Override model lighting: bare flag or `true` draws unlit, `false` forces lit (F3D --unlit).
-    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
-    unlit: Option<String>,
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    unlit: Option<bool>,
     /// Global 2D texture transform: 9 numbers or `scale:sx[,sy];translation:tx,ty;angle:deg` (F3D --textures-transform).
     #[arg(long = "textures-transform")]
     textures_transform: Option<String>,
@@ -292,32 +292,35 @@ struct Cli {
     /// HDRI environment (equirectangular .hdr/.exr) (F3D --hdri-file).
     #[arg(long = "hdri-file")]
     hdri_file: Option<String>,
+    /// Light the scene using the HDRI environment (F3D --hdri-ambient).
+    #[arg(long = "hdri-ambient", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    hdri_ambient: Option<bool>,
     /// Draw the HDRI as background (F3D --hdri-skybox).
-    #[arg(long = "hdri-skybox")]
-    hdri_skybox: bool,
+    #[arg(long = "hdri-skybox", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    hdri_skybox: Option<bool>,
     /// Horizontal rotation of the HDRI environment in degrees (Shift + right drag in window).
     #[arg(long = "hdri-rotation", allow_negative_numbers = true)]
     hdri_rotation: Option<f32>,
     /// Blur the HDRI skybox background with hexagonal bokeh (F3D -u/--blur-background; key U).
-    #[arg(long = "blur-background", short = 'u')]
-    blur_background: bool,
+    #[arg(long = "blur-background", short = 'u', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    blur_background: Option<bool>,
     /// Circle-of-confusion radius in pixels for --blur-background (F3D --blur-coc, default 20).
     #[arg(long = "blur-coc")]
     blur_coc: Option<f32>,
     /// Display the opaque depth buffer as grayscale, or colormapped with -s (F3D --display-depth).
-    #[arg(long = "display-depth")]
-    display_depth: bool,
+    #[arg(long = "display-depth", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    display_depth: Option<bool>,
     /// Ambient occlusion (F3D --ambient-occlusion).
-    #[arg(long = "ambient-occlusion", short = 'q')]
-    ambient_occlusion: bool,
+    #[arg(long = "ambient-occlusion", short = 'q', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    ambient_occlusion: Option<bool>,
     /// Shadows from the key light (igv extension; F3D has no equivalent).
-    #[arg(long)]
-    shadows: bool,
-    /// Tone mapping (F3D -t/--tone-mapping). Bare flag = aces; or give none, aces, khronos.
-    #[arg(long = "tone-mapping", short = 't', num_args = 0..=1, default_missing_value = "aces")]
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    shadows: Option<bool>,
+    /// Tone mapping (F3D -t/--tone-mapping). Bare flag = aces; or give true/false, none, aces, khronos.
+    #[arg(long = "tone-mapping", short = 't', num_args = 0..=1, default_missing_value = "aces", require_equals = true)]
     tone_mapping: Option<String>,
-    /// Anti-aliasing (F3D -a/--anti-aliasing). Bare flag = fxaa; or none, fxaa, ssaa, taa.
-    #[arg(long = "anti-aliasing", short = 'a', num_args = 0..=1, default_missing_value = "fxaa")]
+    /// Anti-aliasing (F3D -a/--anti-aliasing). Bare flag = fxaa; or true/false, none, fxaa, ssaa, taa.
+    #[arg(long = "anti-aliasing", short = 'a', num_args = 0..=1, default_missing_value = "fxaa", require_equals = true)]
     anti_aliasing: Option<String>,
     /// Translucency blending mode: none, ddp, sort, sort_cpu or stochastic (F3D -p/--blending; bare flag = ddp).
     #[arg(long = "blending", short = 'p', num_args = 0..=1, default_missing_value = "ddp", require_equals = true)]
@@ -325,8 +328,8 @@ struct Cli {
 
     // ---- scientific ----
     /// Colour by a data array (F3D -s/--scalar-coloring); the first array unless --coloring-array is given.
-    #[arg(long = "scalar-coloring", short = 's')]
-    scalar_coloring: bool,
+    #[arg(long = "scalar-coloring", short = 's', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    scalar_coloring: Option<bool>,
     /// Array to colour by (F3D --coloring-array). Implies --scalar-coloring.
     #[arg(long = "coloring-array")]
     coloring_array: Option<String>,
@@ -335,8 +338,8 @@ struct Cli {
     #[arg(long = "coloring-component", short = 'y', allow_negative_numbers = true)]
     coloring_component: Option<i32>,
     /// Look for the colouring array on the cells instead of the points (F3D -c/--coloring-by-cells).
-    #[arg(long = "coloring-by-cells", short = 'c')]
-    coloring_by_cells: bool,
+    #[arg(long = "coloring-by-cells", short = 'c', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    coloring_by_cells: Option<bool>,
     /// Scalar range MIN,MAX (F3D --coloring-range). It holds for every time step.
     #[arg(long = "coloring-range")]
     coloring_range: Option<String>,
@@ -348,11 +351,11 @@ struct Cli {
     /// Direct volume rendering of the volume cells (F3D -v/--volume): the colouring array is resampled onto a grid and
     /// ray marched. Forces colouring (the first array unless --coloring-array is given). Surfaces stay drawn: hide the
     /// boundary to look inside. V toggles it in the window.
-    #[arg(long = "volume", short = 'v')]
-    volume: bool,
+    #[arg(long = "volume", short = 'v', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    volume: Option<bool>,
     /// Invert the volume opacity function (F3D -i/--volume-inverse). I toggles it in the window.
-    #[arg(long = "volume-inverse", short = 'i')]
-    volume_inverse: bool,
+    #[arg(long = "volume-inverse", short = 'i', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    volume_inverse: Option<bool>,
     /// Volume opacity map: `value,opacity` pairs, values normalised to the colouring range (F3D
     /// --volume-opacity-map; default 0,0,1,1).
     #[arg(long = "volume-opacity-map", allow_hyphen_values = true)]
@@ -367,8 +370,8 @@ struct Cli {
     /// Animated flow along line meshes (igv extension): dashes move along streamlines, field lines and pathlines
     /// towards increasing `integration time` (or `particle time`, `arc length`; see --flow-array). The window redraws
     /// continuously while it is on; --output renders the dashes at --flow-time.
-    #[arg(long = "flow-animation")]
-    flow_animation: bool,
+    #[arg(long = "flow-animation", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    flow_animation: Option<bool>,
     /// Flow parameter array, or a comma-separated preference list (igv; default
     /// `integration time,particle time,arc length`).
     #[arg(long = "flow-array")]
@@ -389,8 +392,8 @@ struct Cli {
 
     // ---- animation (snapshot groups) ----
     /// Start playing the snapshots of a series (or the file groups) at once in the window (F3D --animation-autoplay).
-    #[arg(long = "animation-autoplay")]
-    animation_autoplay: bool,
+    #[arg(long = "animation-autoplay", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    animation_autoplay: Option<bool>,
     /// Solver time per second of wall time while playing; negative plays backward (F3D --animation-speed-factor;
     /// default 1).
     #[arg(long = "animation-speed-factor", allow_negative_numbers = true)]
@@ -418,8 +421,8 @@ struct Cli {
     #[arg(long = "final-shader")]
     final_shader: Option<String>,
     /// Show the scalar bar (F3D -b/--coloring-scalar-bar).
-    #[arg(long = "coloring-scalar-bar", short = 'b')]
-    bar: bool,
+    #[arg(long = "coloring-scalar-bar", short = 'b', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    bar: Option<bool>,
 
     // ---- camera ----
     /// Camera position X,Y,Z (F3D --camera-position).
@@ -438,8 +441,8 @@ struct Cli {
     #[arg(long = "camera-view-angle")]
     camera_view_angle: Option<f64>,
     /// Orthographic projection (F3D --camera-orthographic).
-    #[arg(long = "camera-orthographic")]
-    camera_orthographic: bool,
+    #[arg(long = "camera-orthographic", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    camera_orthographic: Option<bool>,
     /// Azimuth (yaw) applied after other camera options, degrees (F3D --camera-azimuth-angle).
     #[arg(long = "camera-azimuth-angle")]
     camera_azimuth_angle: Option<f64>,
@@ -454,27 +457,36 @@ struct Cli {
     #[arg(long = "camera-index")]
     camera_index: Option<u32>,
     /// Invert the right-button zoom direction (F3D --invert-zoom).
-    #[arg(long = "invert-zoom")]
-    invert_zoom: bool,
+    #[arg(long = "invert-zoom", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    invert_zoom: Option<bool>,
     /// Interaction style: default, trackball or 2d (F3D -k, --interaction-style).
     #[arg(long = "interaction-style", short = 'k')]
     interaction_style: Option<String>,
 
     // ---- ray tracing ----
     /// Use the RTX path tracer (F3D --raytracing).
-    #[arg(long, short = 'r')]
-    raytracing: bool,
+    #[arg(long, short = 'r', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    raytracing: Option<bool>,
     /// Samples per pixel (F3D --raytracing-samples).
     #[arg(long = "raytracing-samples")]
     raytracing_samples: Option<u32>,
     /// Denoise (F3D --raytracing-denoise).
-    #[arg(long = "raytracing-denoise", short = 'd')]
-    raytracing_denoise: bool,
+    #[arg(long = "raytracing-denoise", short = 'd', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    raytracing_denoise: Option<bool>,
 
     // ---- testing ----
     /// Deterministic rendering (fixed seeds, no temporal effects).
-    #[arg(long)]
-    deterministic: bool,
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    deterministic: Option<bool>,
+}
+
+/// Parse an F3D CLI boolean value (`true/false`, `1/0`, `yes/no`, `on/off`, case-insensitive).
+fn parse_f3d_bool(s: &str) -> Result<bool, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(format!("'{s}' is not a boolean (expected true/false/1/0/yes/no/on/off)")),
+    }
 }
 
 fn parse_list(s: &str, n: usize, what: &str) -> Result<Vec<f64>, CommandError> {
@@ -518,6 +530,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.grid, "grid"),
         (cli.axis, "axes"),
         (cli.edges, "edges"),
+        (cli.hdri_ambient, "hdri_ambient"),
         (cli.hdri_skybox, "hdri_skybox"),
         (cli.blur_background, "blur_background"),
         (cli.display_depth, "display_depth"),
@@ -543,9 +556,13 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.flow_animation, "flow_animation"),
         (cli.volume, "volume"),
         (cli.volume_inverse, "volume_inverse"),
+        (cli.invert_zoom, "invert_zoom"),
+        (cli.checkerboard, "checkerboard"),
+        (cli.unlit, "unlit"),
+        (cli.coloring_by_cells, "coloring_by_cells"),
     ] {
-        if flag {
-            o.insert(key.into(), json!(true));
+        if let Some(v) = flag {
+            o.insert(key.into(), json!(v));
         }
     }
     if let Some(v) = cli.grid_unit {
@@ -616,9 +633,6 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     if let Some(v) = cli.camera_index {
         o.insert("camera_index".into(), json!(v));
     }
-    if cli.invert_zoom {
-        o.insert("invert_zoom".into(), json!(true));
-    }
     if let Some(v) = &cli.interaction_style {
         let style = igv_scene::InteractionStyle::parse(v).ok_or_else(|| {
             CommandError::new(
@@ -632,13 +646,21 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         o.insert("point_size".into(), json!(v));
     }
     if let Some(t) = &cli.point_sprites {
-        let parsed = igv_scene::PointSprites::parse(t).ok_or_else(|| {
-            CommandError::new(
-                "invalid_params",
-                format!("--point-sprites: unknown type '{t}' (none, sphere, gaussian, circle, stddev, bound, cross)"),
-            )
-        })?;
-        o.insert("point_sprites".into(), json!(parsed.name()));
+        let name = match parse_f3d_bool(t) {
+            Ok(true) => "sphere",
+            Ok(false) => "none",
+            Err(_) => igv_scene::PointSprites::parse(t)
+                .ok_or_else(|| {
+                    CommandError::new(
+                        "invalid_params",
+                        format!(
+                            "--point-sprites: unknown type '{t}' (none, sphere, gaussian, circle, stddev, bound, cross)"
+                        ),
+                    )
+                })?
+                .name(),
+        };
+        o.insert("point_sprites".into(), json!(name));
     }
     if let Some(v) = cli.point_sprites_size {
         o.insert("point_sprites_size".into(), json!(v));
@@ -692,17 +714,6 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         }
         o.insert("base_ior".into(), json!(v));
     }
-    if cli.checkerboard {
-        o.insert("checkerboard".into(), json!(true));
-    }
-    if let Some(u) = &cli.unlit {
-        let b = match u.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" | "on" => true,
-            "false" | "0" | "no" | "off" => false,
-            _ => return Err(CommandError::new("invalid_params", format!("--unlit: '{u}' is not a boolean"))),
-        };
-        o.insert("unlit".into(), json!(b));
-    }
     if let Some(xf) = &cli.textures_transform {
         let m = igv_scene::parse_transform2d(xf).ok_or_else(|| {
             CommandError::new(
@@ -734,33 +745,46 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         o.insert("hdri_file".into(), json!(v));
     }
     if let Some(v) = &cli.tone_mapping {
-        o.insert("tone_mapping".into(), json!(v.to_ascii_lowercase()));
+        let mode = match parse_f3d_bool(v) {
+            Ok(true) => "khronos".to_string(),
+            Ok(false) => "none".to_string(),
+            Err(_) => v.trim().to_ascii_lowercase(),
+        };
+        o.insert("tone_mapping".into(), json!(mode));
     }
     if let Some(v) = &cli.anti_aliasing {
-        o.insert("anti_aliasing".into(), json!(v.to_ascii_lowercase()));
+        let mode = match parse_f3d_bool(v) {
+            Ok(true) => "fxaa".to_string(),
+            Ok(false) => "none".to_string(),
+            Err(_) => v.trim().to_ascii_lowercase(),
+        };
+        o.insert("anti_aliasing".into(), json!(mode));
     }
     if let Some(v) = &cli.blending {
-        let parsed = igv_scene::BlendingMode::parse(v).ok_or_else(|| {
-            CommandError::new(
-                "invalid_params",
-                format!("--blending: unknown mode '{v}' (none, ddp, sort, sort_cpu, stochastic)"),
-            )
-        })?;
-        o.insert("blending".into(), json!(parsed.name()));
+        let name = match parse_f3d_bool(v) {
+            Ok(true) => "ddp",
+            Ok(false) => "none",
+            Err(_) => igv_scene::BlendingMode::parse(v)
+                .ok_or_else(|| {
+                    CommandError::new(
+                        "invalid_params",
+                        format!("--blending: unknown mode '{v}' (none, ddp, sort, sort_cpu, stochastic)"),
+                    )
+                })?
+                .name(),
+        };
+        o.insert("blending".into(), json!(name));
     }
     if let Some(a) = &cli.coloring_array {
         o.insert("scalar_coloring".into(), json!(a));
-    } else if cli.scalar_coloring {
-        o.insert("scalar_coloring".into(), json!(""));
+    } else if let Some(enable) = cli.scalar_coloring {
+        o.insert("scalar_coloring".into(), if enable { json!("") } else { Value::Null });
     }
     if let Some(v) = cli.coloring_component {
         // -1 is the magnitude (unset); -2 is direct scalars; anything else below zero is not a mode.
         if v >= 0 || v == -2 {
             o.insert("scalar_component".into(), json!(v));
         }
-    }
-    if cli.coloring_by_cells {
-        o.insert("coloring_by_cells".into(), json!(true));
     }
     if let Some(r) = &cli.coloring_range {
         o.insert("scalar_range".into(), json!(parse_list(r, 2, "--coloring-range")?));
@@ -849,8 +873,8 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
 fn time_commands(cli: &Cli) -> Result<Vec<(&'static str, Value)>, CommandError> {
     let mut out = Vec::new();
     let mut anim = serde_json::Map::new();
-    if cli.animation_autoplay {
-        anim.insert("playing".into(), json!(true));
+    if let Some(play) = cli.animation_autoplay {
+        anim.insert("playing".into(), json!(play));
     }
     if let Some(s) = cli.animation_speed_factor {
         anim.insert("speed".into(), json!(s));
@@ -894,16 +918,16 @@ fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
     if let Some(a) = cli.camera_view_angle {
         c.insert("fov_y_deg".into(), json!(a));
     }
-    if cli.camera_orthographic {
-        c.insert("orthographic".into(), json!(true));
+    if let Some(ortho) = cli.camera_orthographic {
+        c.insert("orthographic".into(), json!(ortho));
     }
     Ok((!c.is_empty()).then_some(Value::Object(c)))
 }
 
 fn build_session(cli: &Cli) -> Session {
     let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
-    let headless =
-        !cli.no_render && (cli.output.is_some() || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
+    let headless = !cli.no_render.unwrap_or(false)
+        && (cli.output.is_some() || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
     if headless {
         // GPU start-up runs on a thread while files load; the backend is joined on first use.
         let wgpu_thread = std::thread::spawn(igv_render_wgpu::WgpuRenderer::new_headless);
@@ -983,7 +1007,7 @@ fn add_normal_glyphs(session: &mut igv_command::Session) -> Result<(), CommandEr
 fn finish_loaded_scene(cli: &Cli, session: &mut Session) -> Result<(), CommandError> {
     mark("files loaded");
     add_normal_glyphs(session)?;
-    if cli.no_render {
+    if cli.no_render.unwrap_or(false) {
         return Ok(());
     }
     // A source that declares its up axis (e.g. Z-up CAD) sets the default unless --up was given.
@@ -1078,15 +1102,15 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
     let (group_opts, warnings) = GroupOptions::from_strings(
         cli.multi_file_mode.as_deref(),
         cli.multi_file_regex.as_deref(),
-        cli.recursive_dir_add,
-        cli.remove_empty_file_groups,
+        cli.recursive_dir_add.unwrap_or(false),
+        cli.remove_empty_file_groups.unwrap_or(false),
     );
     for w in warnings {
         log::warn!("{w}");
     }
     session.group_opts = group_opts;
     #[cfg(feature = "window")]
-    if !cli.no_render && !cli.mcp && cli.output.is_none() && cli.reference.is_none() {
+    if !cli.no_render.unwrap_or(false) && !cli.mcp && cli.output.is_none() && cli.reference.is_none() {
         return run_window(cli, cfg, session);
     }
     for f in &cli.files {
@@ -1107,7 +1131,7 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         }
     }
     finish_loaded_scene(cli, &mut session)?;
-    if cli.no_render {
+    if cli.no_render.unwrap_or(false) {
         // F3D loads the first file group and quits; so does igv, then prints the scene information.
         let stats = session.execute("stats", json!({}))?;
         emit(cli, "stats", &stats);
@@ -1231,21 +1255,85 @@ fn init_logging(verbose: Option<&str>) {
     }
 }
 
-/// F3D's `-y` / `--coloring-component` has an implicit value of -2 (direct scalars): without a value the flag alone
-/// means that. clap cannot tell a following file name from a value, so a bare flag (not followed by an integer and
-/// not written with `=`) gets `=-2` here.
+/// Normalise F3D-style CLI arguments before clap parses them:
+/// - Bare `-y` / `--coloring-component` (not followed by an integer) becomes `--coloring-component=-2`.
+/// - `-a <mode>` / `--anti-aliasing <mode>` and `-t <mode>` / `--tone-mapping <mode>` join space-separated known mode
+///   or boolean tokens with `=`, while leaving a following filename (e.g. `igv -a model.glb`) as a positional input.
+/// - Clustered short boolean/implicit flags such as `-gx`, `-vi`, or `-scy` are expanded so `require_equals` boolean
+///   flags keep supporting short-flag clustering.
 fn bare_component_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    const BARE_SHORT: &[char] =
+        &['g', 'x', 'e', 'z', 'n', 'm', 'u', 'q', 's', 'c', 'v', 'i', 'b', 'r', 'd', 'p', 't', 'a', 'y'];
+    let is_aa_token = |s: &str| {
+        matches!(s.to_ascii_lowercase().as_str(), "none" | "fxaa" | "ssaa" | "taa") || parse_f3d_bool(s).is_ok()
+    };
+    let is_tm_token =
+        |s: &str| matches!(s.to_ascii_lowercase().as_str(), "none" | "aces" | "khronos") || parse_f3d_bool(s).is_ok();
+
     let args: Vec<std::ffi::OsString> = args.into_iter().collect();
     let mut out = Vec::with_capacity(args.len());
-    for (i, a) in args.iter().enumerate() {
+    let mut i = 0;
+    let mut after_sep = false;
+    while i < args.len() {
+        let a = &args[i];
+        if after_sep {
+            out.push(a.clone());
+            i += 1;
+            continue;
+        }
+        if a == "--" {
+            after_sep = true;
+            out.push(a.clone());
+            i += 1;
+            continue;
+        }
         if a == "-y" || a == "--coloring-component" {
             let has_value = args.get(i + 1).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<i32>().is_ok());
             if !has_value {
                 out.push(format!("--coloring-component={}", -2).into());
+                i += 1;
+                continue;
+            }
+        } else if a == "-a" || a == "--anti-aliasing" {
+            if let Some(next) = args.get(i + 1).and_then(|n| n.to_str()).filter(|n| is_aa_token(n)) {
+                out.push(format!("--anti-aliasing={next}").into());
+                i += 2;
+                continue;
+            }
+        } else if a == "-t" || a == "--tone-mapping" {
+            if let Some(next) = args.get(i + 1).and_then(|n| n.to_str()).filter(|n| is_tm_token(n)) {
+                out.push(format!("--tone-mapping={next}").into());
+                i += 2;
+                continue;
+            }
+        } else if let Some(s) = a.to_str() {
+            if s.starts_with('-')
+                && !s.starts_with("--")
+                && s.len() >= 3
+                && !s.contains('=')
+                && s[1..].chars().all(|c| BARE_SHORT.contains(&c))
+            {
+                let chars: Vec<char> = s[1..].chars().collect();
+                for (k, ch) in chars.iter().enumerate() {
+                    let is_last = k + 1 == chars.len();
+                    if *ch == 'y' {
+                        let has_value = is_last
+                            && args.get(i + 1).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<i32>().is_ok());
+                        if has_value {
+                            out.push("-y".into());
+                        } else {
+                            out.push(format!("--coloring-component={}", -2).into());
+                        }
+                    } else {
+                        out.push(format!("-{ch}").into());
+                    }
+                }
+                i += 1;
                 continue;
             }
         }
         out.push(a.clone());
+        i += 1;
     }
     out
 }
@@ -1292,7 +1380,8 @@ mod tests {
         assert_eq!(cli(&["--verbose=quiet", "a.stl"]).verbose.as_deref(), Some("quiet"));
         assert_eq!(cli(&[]).verbose, None);
         let c = cli(&["--no-background", "--no-render", "--max-size=2.5", "a.stl"]);
-        assert!(c.no_background && c.no_render);
+        assert_eq!(c.no_background, Some(true));
+        assert_eq!(c.no_render, Some(true));
         assert_eq!(c.max_size, Some(2.5));
         assert_eq!(cli(&["--max-size", "-1"]).max_size, Some(-1.0));
         assert!(Cli::try_parse_from(["igv", "--max-size=big"]).is_err());
@@ -1572,10 +1661,11 @@ mod tests {
             ["igv", "-s", "-c", "-y", "m.vtp"].iter().map(std::ffi::OsString::from),
         ))
         .unwrap();
-        assert!(cli.scalar_coloring && cli.coloring_by_cells);
+        assert_eq!(cli.scalar_coloring, Some(true));
+        assert_eq!(cli.coloring_by_cells, Some(true));
         assert_eq!(cli.coloring_component, Some(-2));
         let cli = Cli::try_parse_from(["igv", "--coloring-by-cells", "--coloring-component=1", "m.vtp"]).unwrap();
-        assert!(cli.coloring_by_cells);
+        assert_eq!(cli.coloring_by_cells, Some(true));
         assert_eq!(cli.coloring_component, Some(1));
     }
 
@@ -1639,5 +1729,121 @@ mod tests {
         assert_eq!(p3["animation_progress"], true);
         assert_eq!(c3.interaction_test_record.as_deref(), Some(std::path::Path::new("rec.log")));
         assert_eq!(c3.interaction_test_play.as_deref(), Some(std::path::Path::new("play.log")));
+    }
+
+    #[test]
+    fn f3d_boolean_flag_syntax_and_config_override() {
+        let parse_norm = |args: &[&str]| {
+            let mut v = vec!["igv"];
+            v.extend_from_slice(args);
+            Cli::try_parse_from(bare_component_args(v.into_iter().map(std::ffi::OsString::from))).unwrap()
+        };
+
+        // Explicit boolean values (=true/false/1/0/yes/no/on/off, case-insensitive) and F3D vs_f3d invocation.
+        let c = parse_norm(&[
+            "--grid=FALSE",
+            "--axis=0",
+            "--edges=no",
+            "--shadows=off",
+            "--hdri-ambient=true",
+            "--hdri-skybox=1",
+            "--ambient-occlusion=yes",
+            "--deterministic=on",
+            "--tone-mapping=true",
+            "--anti-aliasing=false",
+            "--blending=false",
+            "--point-sprites=false",
+            "--scalar-coloring=false",
+            "--camera-orthographic=false",
+            "--animation-autoplay=false",
+            "model.glb",
+        ]);
+        assert_eq!(c.files, vec![PathBuf::from("model.glb")]);
+        let p = options_patch(&c).unwrap();
+        assert_eq!(p["grid"], false);
+        assert_eq!(p["axes"], false);
+        assert_eq!(p["edges"], false);
+        assert_eq!(p["shadows"], false);
+        assert_eq!(p["hdri_ambient"], true);
+        assert_eq!(p["hdri_skybox"], true);
+        assert_eq!(p["ambient_occlusion"], true);
+        assert_eq!(p["deterministic"], true);
+        assert_eq!(p["tone_mapping"], "khronos");
+        assert_eq!(p["anti_aliasing"], "none");
+        assert_eq!(p["blending"], "none");
+        assert_eq!(p["point_sprites"], "none");
+        assert_eq!(p["scalar_coloring"], Value::Null);
+        assert_eq!(camera_patch(&c).unwrap().unwrap()["orthographic"], false);
+        assert_eq!(time_commands(&c).unwrap()[0], ("set_animation", json!({"playing": false})));
+
+        // Mode flags also accept `=true` and space-separated known modes without eating following filenames.
+        let m_true = parse_norm(&[
+            "--tone-mapping=false",
+            "--anti-aliasing=true",
+            "--blending=true",
+            "--point-sprites=true",
+            "a.glb",
+        ]);
+        let pm = options_patch(&m_true).unwrap();
+        assert_eq!(pm["tone_mapping"], "none");
+        assert_eq!(pm["anti_aliasing"], "fxaa");
+        assert_eq!(pm["blending"], "ddp");
+        assert_eq!(pm["point_sprites"], "sphere");
+        assert_eq!(m_true.files, vec![PathBuf::from("a.glb")]);
+
+        let bare_aa_tm = parse_norm(&["-a", "a.glb"]);
+        assert_eq!(options_patch(&bare_aa_tm).unwrap()["anti_aliasing"], "fxaa");
+        assert_eq!(bare_aa_tm.files, vec![PathBuf::from("a.glb")]);
+        let spaced_aa = parse_norm(&["-a", "taa", "a.glb"]);
+        assert_eq!(options_patch(&spaced_aa).unwrap()["anti_aliasing"], "taa");
+        assert_eq!(spaced_aa.files, vec![PathBuf::from("a.glb")]);
+
+        // Short-flag clustering keeps working (`-gx`, `-scy`, `-rd`).
+        let clustered = parse_norm(&["-gx", "-scy", "-rd", "m.vtp"]);
+        assert_eq!(clustered.grid, Some(true));
+        assert_eq!(clustered.axis, Some(true));
+        assert_eq!(clustered.scalar_coloring, Some(true));
+        assert_eq!(clustered.coloring_by_cells, Some(true));
+        assert_eq!(clustered.coloring_component, Some(-2));
+        assert_eq!(clustered.raytracing, Some(true));
+        assert_eq!(clustered.raytracing_denoise, Some(true));
+        assert_eq!(clustered.files, vec![PathBuf::from("m.vtp")]);
+
+        // F3D `--opt value` pitfall: `--grid false model.glb` treats `false` as a file, not a value for `--grid`.
+        let pitfall = parse_norm(&["--grid", "false", "model.glb"]);
+        assert_eq!(pitfall.grid, Some(true));
+        assert_eq!(pitfall.files, vec![PathBuf::from("false"), PathBuf::from("model.glb")]);
+
+        // Invalid boolean value fails parsing cleanly.
+        assert!(Cli::try_parse_from(["igv", "--grid=maybe"]).is_err());
+
+        // Full precedence: config < CLI `--flag=false` < `!` imperative config.
+        let blocks = config::parse_blocks(
+            r#"[{"options": {"grid": true, "axis": true, "no-background": true, "coloring-mode": "scivis", "!edges": true}}]"#,
+            "test",
+        )
+        .unwrap();
+        let resolved = config::resolve(&blocks, &["part.vtu".to_string()]);
+        let mut c = parse_norm(&[
+            "--grid=false",
+            "--axis=0",
+            "--no-background=false",
+            "--scalar-coloring=false",
+            "--edges=false",
+            "part.vtu",
+        ]);
+        let applied = config::apply_to_cli(&mut c, &resolved);
+        assert_eq!(c.no_background, Some(false), "CLI --no-background=false beats config");
+
+        let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
+        config::run_sets(&mut session, &applied.pre);
+        assert!(session.options.grid && session.options.axes && session.options.scalar_coloring.is_some());
+        let patch = options_patch(&c).unwrap();
+        session.execute("set_options", json!({"options": patch})).unwrap();
+        config::run_sets(&mut session, &applied.post);
+        assert!(!session.options.grid, "CLI --grid=false overrides config grid: true");
+        assert!(!session.options.axes, "CLI --axis=0 overrides config axis: true");
+        assert!(session.options.scalar_coloring.is_none(), "CLI --scalar-coloring=false overrides scivis");
+        assert!(session.options.edges, "imperative !edges: true still overrides CLI --edges=false");
     }
 }

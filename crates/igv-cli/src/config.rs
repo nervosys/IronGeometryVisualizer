@@ -639,6 +639,14 @@ fn put(slot: &mut Option<String>, v: String, force: bool) {
     }
 }
 
+fn put_bool(slot: &mut Option<bool>, v: Option<bool>, force: bool) {
+    if let Some(b) = v {
+        if force || slot.is_none() {
+            *slot = Some(b);
+        }
+    }
+}
+
 /// Fold the resolved options into the command line (for fields that have no `set` equivalent or whose presence
 /// matters, such as the camera and `--up`) and collect the `set` calls for the rest.
 pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
@@ -676,11 +684,7 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
                     cli.camera_elevation_angle = Some(v);
                 }
             }
-            "camera-orthographic" => match truthy(&s) {
-                Some(true) => cli.camera_orthographic = true,
-                Some(false) if force => cli.camera_orthographic = false,
-                _ => {}
-            },
+            "camera-orthographic" => put_bool(&mut cli.camera_orthographic, truthy(&s), force),
             "output" => {
                 if force || cli.output.is_none() {
                     cli.output = Some(PathBuf::from(s));
@@ -688,16 +692,8 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
             }
             "screenshot-filename" => put(&mut cli.screenshot_filename, s, force),
             "verbose" => put(&mut cli.verbose, s, force),
-            "no-background" => match truthy(&s) {
-                Some(true) => cli.no_background = true,
-                Some(false) if force => cli.no_background = false,
-                _ => {}
-            },
-            "no-render" => match truthy(&s) {
-                Some(true) => cli.no_render = true,
-                Some(false) if force => cli.no_render = false,
-                _ => {}
-            },
+            "no-background" => put_bool(&mut cli.no_background, truthy(&s), force),
+            "no-render" => put_bool(&mut cli.no_render, truthy(&s), force),
             "max-size" => {
                 if let (Ok(v), true) = (s.parse::<f64>(), force || cli.max_size.is_none()) {
                     cli.max_size = Some(v);
@@ -705,16 +701,8 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
             }
             "multi-file-mode" => put(&mut cli.multi_file_mode, s, force),
             "multi-file-regex" => put(&mut cli.multi_file_regex, s, force),
-            "recursive-dir-add" => match truthy(&s) {
-                Some(true) => cli.recursive_dir_add = true,
-                Some(false) if force => cli.recursive_dir_add = false,
-                _ => {}
-            },
-            "remove-empty-file-groups" => match truthy(&s) {
-                Some(true) => cli.remove_empty_file_groups = true,
-                Some(false) if force => cli.remove_empty_file_groups = false,
-                _ => {}
-            },
+            "recursive-dir-add" => put_bool(&mut cli.recursive_dir_add, truthy(&s), force),
+            "remove-empty-file-groups" => put_bool(&mut cli.remove_empty_file_groups, truthy(&s), force),
             "reference" => {
                 if force || cli.reference.is_none() {
                     cli.reference = Some(PathBuf::from(s));
@@ -805,7 +793,7 @@ pub fn match_path(p: &Path) -> String {
 /// Everything `main` does: choose the source from the command line, load, match against the input files, and
 /// fold into `cli`.
 pub fn load_and_apply(cli: &mut Cli) -> Result<Applied, String> {
-    let source = choose_source(cli.config.as_deref(), cli.no_config);
+    let source = choose_source(cli.config.as_deref(), cli.no_config.unwrap_or(false));
     let blocks = load_blocks(&source, &igv_dirs(), &f3d_dirs())?;
     let mut sources = Vec::new();
     for b in &blocks {
@@ -1018,7 +1006,7 @@ mod tests {
         let mut c = cli(&["--max-size=7"]);
         let a = apply_to_cli(&mut c, &r);
         assert_eq!(c.verbose.as_deref(), Some("info"));
-        assert!(c.no_background);
+        assert_eq!(c.no_background, Some(true));
         assert_eq!(c.max_size, Some(7.0), "the command line wins");
         let has = |k: &str, v: &str| a.pre.iter().any(|(n, x)| n == k && x == v);
         assert!(has("ui.fps", "true") && has("render.grid.unit", "2"));
@@ -1159,7 +1147,7 @@ mod tests {
         let r = resolve(&blocks, &["part.vtu".to_string()]);
         let mut c = cli(&[]);
         let a = apply_to_cli(&mut c, &r);
-        assert!(c.no_background, "thumbnail profile enables transparent background");
+        assert_eq!(c.no_background, Some(true), "thumbnail profile enables transparent background");
         let mut s = Session::new(std::sync::Arc::new(NoLoader));
         run_sets(&mut s, &a.pre);
         assert!(!s.options.grid && !s.options.axes && !s.options.scalar_bar);

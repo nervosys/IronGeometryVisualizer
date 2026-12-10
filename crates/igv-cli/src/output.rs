@@ -63,7 +63,7 @@ fn render_single_output(session: &mut Session, cli: &Cli, target: &str) -> Resul
     if let Some(b) = &cli.backend {
         p["backend"] = json!(b);
     }
-    if cli.no_background {
+    if cli.no_background.unwrap_or(false) {
         p["no_background"] = json!(true);
     }
     let r = session.execute("render", p)?;
@@ -112,7 +112,7 @@ pub fn check_reference(session: &mut Session, cli: &Cli) -> Result<(), CommandEr
     if let Some(b) = &cli.backend {
         p["backend"] = json!(b);
     }
-    if cli.no_background {
+    if cli.no_background.unwrap_or(false) {
         p["no_background"] = json!(true);
     }
     // A missing reference needs no comparison, but F3D still renders to write the new reference.
@@ -230,13 +230,14 @@ mod tests {
         .unwrap();
         assert_eq!(cli.multi_file_mode.as_deref(), Some("dir"));
         assert_eq!(cli.multi_file_regex.as_deref(), Some("part(\\d+)"));
-        assert!(cli.recursive_dir_add && cli.remove_empty_file_groups);
+        assert_eq!(cli.recursive_dir_add, Some(true));
+        assert_eq!(cli.remove_empty_file_groups, Some(true));
         assert_eq!(
             (cli.reference.as_deref(), cli.reference_threshold),
             (Some(std::path::Path::new("r.png")), Some(0.1))
         );
         let none = Cli::try_parse_from(["igv", "a.stl"]).unwrap();
-        assert!(none.multi_file_mode.is_none() && !none.recursive_dir_add && none.reference.is_none());
+        assert!(none.multi_file_mode.is_none() && none.recursive_dir_add.is_none() && none.reference.is_none());
     }
 
     #[test]
