@@ -75,7 +75,7 @@ fn range_key(options: &igv_scene::RenderOptions, scene: &Scene) -> Option<RangeK
 
 /// Volume rendering draws the volumes, so their arrays and ranges count (the raster backend only).
 fn volumes_drawn(options: &igv_scene::RenderOptions, scene: &Scene) -> bool {
-    options.volume && !options.raytracing && !scene.volumes.is_empty()
+    options.volume && !options.raytracing && scene.has_volumes()
 }
 
 /// The range of the keyed array over every mesh and point set, as the renderer computes the automatic range.
@@ -91,7 +91,8 @@ fn scene_range(scene: &Scene, key: &RangeKey, volumes: bool) -> Option<[f32; 2]>
     let meshes = scene.meshes.iter().map(|m| find(&m.scalars));
     let points = scene.points.iter().map(|p| find(&p.scalars));
     let vols = scene.volumes.iter().filter(|_| volumes).map(|v| find(&v.scalars));
-    meshes.chain(points).chain(vols).fold(None, merge)
+    let ivols = scene.image_volumes.iter().filter(|_| volumes).map(|v| find(&v.scalars));
+    meshes.chain(points).chain(vols).chain(ivols).fold(None, merge)
 }
 
 impl Session {
@@ -112,7 +113,7 @@ impl Session {
 
     /// Run the pipeline on the scene just loaded. Returns a report for the load result, or `None` without filters.
     pub(crate) fn apply_filters(&mut self) -> Option<Value> {
-        if self.filters.is_empty() || (self.scene.meshes.is_empty() && self.scene.volumes.is_empty()) {
+        if self.filters.is_empty() || (self.scene.meshes.is_empty() && !self.scene.has_volumes()) {
             return None;
         }
         let filters = self.filters.clone();

@@ -9,6 +9,71 @@ use std::sync::Arc;
 /// Maximum node-hierarchy chain length traversed before assuming a cycle (matches glTF importer depth limit).
 const MAX_NODE_DEPTH: usize = 1024;
 
+/// Animation support level of a file format (F3D `02-SUPPORTED_FORMATS.md` & `05-ANIMATIONS.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationSupport {
+    /// Format carries no animation support.
+    #[default]
+    None,
+    /// Format carries at most one implicit animation track (e.g. Alembic, VTKHDF, Exodus II, NetCDF, `.series`).
+    Unique,
+    /// Format can hold multiple animations, but only one can be selected at a time (e.g. FBX, COLLADA, USD, DirectX, QuakeMDL).
+    Single,
+    /// Format supports selecting and blending multiple animations simultaneously (e.g. glTF 2.0 / GLB).
+    Multi,
+}
+
+impl AnimationSupport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::Unique => "UNIQUE",
+            Self::Single => "SINGLE",
+            Self::Multi => "MULTI",
+        }
+    }
+}
+
+/// F3D animation support level for a lowercase or mixed-case file extension (with or without leading `.`).
+pub fn animation_support_for_extension(ext: &str) -> AnimationSupport {
+    match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "gltf" | "glb" => AnimationSupport::Multi,
+        "fbx" | "dae" | "usd" | "usda" | "usdc" | "usdz" | "x" | "mdl" => AnimationSupport::Single,
+        "abc" | "vtkhdf" | "e" | "ex2" | "exo" | "g" | "nc" | "cdf" | "ncdf" | "series" => AnimationSupport::Unique,
+        _ => AnimationSupport::None,
+    }
+}
+
+/// F3D animation support level inferred from a file path's extension.
+pub fn animation_support_for_path(path: &std::path::Path) -> AnimationSupport {
+    path.extension().and_then(|e| e.to_str()).map_or(AnimationSupport::None, animation_support_for_extension)
+}
+
+/// F3D `05-ANIMATIONS.md`: warn when combining files with `SINGLE` animation support alongside files with other
+/// animation support levels (e.g. `MULTI`, `UNIQUE`, or `NONE`) in the same multi-file scene.
+pub fn mixed_animation_support_warning<P: AsRef<std::path::Path>>(paths: &[P]) -> Option<String> {
+    if paths.len() < 2 {
+        return None;
+    }
+    let mut has_single = false;
+    let mut has_other = false;
+    for p in paths {
+        match animation_support_for_path(p.as_ref()) {
+            AnimationSupport::Single => has_single = true,
+            _ => has_other = true,
+        }
+    }
+    if has_single && has_other {
+        Some(
+            "combining files with SINGLE animation support alongside non-SINGLE files; animation selection may not apply uniformly to every file"
+                .into(),
+        )
+    } else {
+        None
+    }
+}
+
 /// A camera embedded in a loaded 3D document (e.g. glTF 2.0 `cameras[]`), selectable via `--camera-index`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneCamera {
@@ -1063,5 +1128,21 @@ mod tests {
         assert_eq!(a.skins[0].joints, vec![1, 2]);
         assert!(a.evaluate_animation(&[], 0.0));
         assert!((a.meshes[1].positions[0][0] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn animation_support_levels_and_mixing_warning() {
+        assert_eq!(animation_support_for_extension("glb"), AnimationSupport::Multi);
+        assert_eq!(animation_support_for_extension(".fbx"), AnimationSupport::Single);
+        assert_eq!(animation_support_for_extension("usdz"), AnimationSupport::Single);
+        assert_eq!(animation_support_for_extension("series"), AnimationSupport::Unique);
+        assert_eq!(animation_support_for_extension("stl"), AnimationSupport::None);
+        assert_eq!(animation_support_for_extension("vti"), AnimationSupport::None);
+
+        assert!(mixed_animation_support_warning(&["a.glb", "b.gltf"]).is_none());
+        assert!(mixed_animation_support_warning(&["a.fbx", "b.dae"]).is_none());
+        assert!(mixed_animation_support_warning(&["a.stl"]).is_none());
+        assert!(mixed_animation_support_warning(&["a.fbx", "b.glb"]).is_some());
+        assert!(mixed_animation_support_warning(&["a.usdz", "b.stl"]).is_some());
     }
 }

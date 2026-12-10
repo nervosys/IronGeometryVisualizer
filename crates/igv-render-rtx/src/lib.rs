@@ -811,7 +811,7 @@ impl RtxRenderer {
         if opts.ambient_occlusion || opts.shadows {
             approx.push("ambient_occlusion/shadows flags have no effect: the path tracer always computes them".into());
         }
-        if opts.volume && !scene.volumes.is_empty() {
+        if opts.volume && scene.has_volumes() {
             // F3D gives ray tracing precedence over volume rendering: the volume is not drawn.
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {

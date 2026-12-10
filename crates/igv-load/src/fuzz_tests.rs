@@ -311,8 +311,8 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     let mut rng = Rng(0xD15A_7C40);
 
     let exts = [
-        "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vtm", "dxf", "step", "usda", "splat", "spz",
-        "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
+        "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtm", "mhd", "mha", "nrrd", "nhdr",
+        "dxf", "step", "usda", "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -350,6 +350,32 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         gltf_extra::attach(Format::Gltf, payload, &dir, &[], &[], &mut s);
         let mut s2 = igv_scene::Scene::new("fuzz");
         gltf_extra::attach(Format::Glb, payload, &dir, &[], &[], &mut s2);
+    }
+
+    // Hostile MetaImage, NRRD, and VTI payloads (path traversal, integer overflow, huge blocks, bad zlib).
+    let hostile_mhd: &[&[u8]] = &[
+        b"NDims = 3\nDimSize = 4 4 4\nElementType = MET_UCHAR\nElementDataFile = ../../../etc/passwd\n",
+        b"NDims = 3\nDimSize = 999999 999999 999999\nElementType = MET_FLOAT\nElementDataFile = LOCAL\n",
+        b"NDims = 3\nDimSize = 2 2 2\nElementType = MET_UCHAR\nCompressedData = True\nElementDataFile = LOCAL\n\x78\x9c\xff\xff",
+    ];
+    for p in hostile_mhd {
+        assert!(crate::metaimage::load(&dir.join("bad.mhd"), p, None).is_err());
+    }
+    let hostile_nrrd: &[&[u8]] = &[
+        b"NRRD0004\ntype: uchar\ndimension: 3\nsizes: 4 4 4\nencoding: raw\ndata file: ../secret.raw\n",
+        b"NRRD0004\ntype: float\ndimension: 3\nsizes: 100000 100000 100000\nencoding: raw\n\n",
+        b"NRRD0004\ntype: uchar\ndimension: 3\nsizes: 2 2 2\nencoding: gzip\n\n\x1f\x8b\x08\x00bad",
+    ];
+    for p in hostile_nrrd {
+        assert!(crate::nrrd::load(&dir.join("bad.nrrd"), p, None).is_err());
+    }
+    let hostile_vti: &[&[u8]] = &[
+        br#"<VTKFile type="ImageData" compressor="vtkZLibDataCompressor"><ImageData WholeExtent="0 1 0 1 0 1"><Piece Extent="0 1 0 1 0 1"><PointData><DataArray type="UInt8" Name="x" format="binary">////////</DataArray></PointData></Piece></ImageData></VTKFile>"#,
+        br#"<VTKFile type="ImageData"><ImageData WholeExtent="0 999999 0 999999 0 999999"><Piece Extent="0 999999 0 999999 0 999999"/></ImageData></VTKFile>"#,
+        br#"<VTKFile type="ImageData"><ImageData WholeExtent="0 1 0 1 0 1"><Piece Extent="0 1 0 1 0 1"><PointData><DataArray type="Float32" Name="x" format="appended" offset="999999"/></PointData></Piece></ImageData><AppendedData encoding="raw">_abc</AppendedData></VTKFile>"#,
+    ];
+    for p in hostile_vti {
+        assert!(crate::vti::load(&dir.join("bad.vti"), p, None).is_err());
     }
 
     let _ = std::fs::remove_dir_all(&dir);

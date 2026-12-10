@@ -25,8 +25,9 @@ pub mod volume;
 pub mod volume_render;
 
 pub use animation::{
-    AnimationChannel, AnimationClip, ChannelPath, Interpolation, MorphBinding, MorphTarget, SceneCamera, SceneNode,
-    SkinBinding,
+    AnimationChannel, AnimationClip, AnimationSupport, ChannelPath, Interpolation, MorphBinding, MorphTarget,
+    SceneCamera, SceneNode, SkinBinding, animation_support_for_extension, animation_support_for_path,
+    mixed_animation_support_warning,
 };
 pub use boundary::{BoundaryPlot, BoundarySample, boundary_plot};
 pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
@@ -54,7 +55,9 @@ pub use volume::{
     Contours, Levels, Plane, VolumeMesh, clip_mesh, clip_volume, contour_lines, contours, iso_surface, slice_mesh,
     slice_volume,
 };
-pub use volume_render::{VolumeGrid, opacity_table, resample_volumes};
+pub use volume_render::{
+    ImageVolume, VolumeGrid, image_volume_grid, image_volume_range, opacity_table, resample_volumes, volume_range_all,
+};
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -175,6 +178,9 @@ pub struct FormatInfo {
     pub name: String,
     pub extensions: Vec<String>,
     pub carries: String,
+    /// F3D animation support level (`none`, `unique`, `single`, `multi`).
+    #[serde(default)]
+    pub animation_support: AnimationSupport,
 }
 
 /// Turns files into scenes. Implemented by `igv-load` over IronGeometryConverter.

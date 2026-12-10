@@ -999,7 +999,7 @@ impl Session {
                 let all = self.coloring_arrays();
                 let mut out = self.coloring_info(&all);
                 out["volume"] = json!(self.options.volume);
-                if self.options.volume && self.scene.volumes.is_empty() {
+                if self.options.volume && !self.scene.has_volumes() {
                     // F3D logs "Cannot use volume with this data".
                     out["warning"] = json!("the scene has no volume cells; volume rendering draws nothing");
                 }
@@ -1265,7 +1265,7 @@ impl Session {
 
     /// Whether volume rendering is on for this session (the raster backend; F3D gives ray tracing precedence).
     fn volume_rendering(&self) -> bool {
-        self.options.volume && !self.options.raytracing && !self.scene.volumes.is_empty()
+        self.options.volume && !self.options.raytracing && self.scene.has_volumes()
     }
 
     /// The arrays colouring can use: those of the meshes and point sets, and of the volumes while they are drawn.
@@ -1551,6 +1551,7 @@ impl Session {
             name: "ParaView file series".into(),
             extensions: vec!["series".into()],
             carries: "Ordered snapshots with physical times".into(),
+            animation_support: igv_scene::AnimationSupport::Unique,
         });
         json!({
             "name": "IronGeometryVisualizer",
@@ -1611,6 +1612,11 @@ impl Session {
         }
         self.files.push(path.to_path_buf());
         self.register_open(path, append);
+        let anim_warn = igv_scene::mixed_animation_support_warning(&self.files);
+        if let Some(ref w) = anim_warn {
+            log::warn!("{w}");
+            self.scene.provenance.push(format!("warning: {w}"));
+        }
         let mut stats = Value::Null;
         if !append {
             self.after_load(Some(&mut stats));
@@ -1620,6 +1626,9 @@ impl Session {
         let mut stats = self.scene.stats();
         if let Some(filters) = filters {
             stats["filters"] = filters;
+        }
+        if let Some(w) = anim_warn {
+            stats["animation_warning"] = json!(w);
         }
         stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
         Ok(stats)
@@ -1722,6 +1731,11 @@ impl Session {
             match (failure, scene) {
                 (None, Some(mut scene)) => {
                     add_frame_metadata(&mut scene, self.groups.frame(cur));
+                    let anim_warn = igv_scene::mixed_animation_support_warning(&paths);
+                    if let Some(ref w) = anim_warn {
+                        log::warn!("{w}");
+                        scene.provenance.push(format!("warning: {w}"));
+                    }
                     let cam = self.camera;
                     self.scene = scene;
                     self.files = paths;
@@ -1735,6 +1749,9 @@ impl Session {
                     let mut stats = self.scene.stats();
                     if let Some(filters) = report.get("filters") {
                         stats["filters"] = filters.clone();
+                    }
+                    if let Some(w) = anim_warn {
+                        stats["animation_warning"] = json!(w);
                     }
                     stats["load_ms"] = json!(t.elapsed().as_secs_f64() * 1000.0);
                     stats["file_group"] = json!({"index": cur, "count": self.groups.len()});
@@ -3058,5 +3075,22 @@ take_minimal_screenshot \"\"
         assert!(s2.options.edges && s2.options.grid);
         assert_eq!(s2.options.hdri_rotation, 30.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mixed_animation_support_warns_on_single_and_multi_files() {
+        let mut s = session();
+        let r0 = s.execute("open", json!({"path": "a.fbx"})).unwrap();
+        assert!(r0.get("animation_warning").is_none());
+        // Appending a MULTI-animation glTF file to a SINGLE-animation FBX warns.
+        let r1 = s.execute("open", json!({"path": "b.glb", "append": true})).unwrap();
+        assert!(r1["animation_warning"].as_str().is_some_and(|w| w.contains("SINGLE")));
+        assert!(s.scene.provenance.iter().any(|p| p.contains("SINGLE")));
+
+        // Mixing two MULTI files does not warn.
+        let mut s2 = session();
+        s2.execute("open", json!({"path": "a.gltf"})).unwrap();
+        let r2 = s2.execute("open", json!({"path": "b.glb", "append": true})).unwrap();
+        assert!(r2.get("animation_warning").is_none());
     }
 }

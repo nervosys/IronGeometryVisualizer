@@ -20,7 +20,7 @@ pub fn extension_for(bytes: &[u8], hint: Option<&str>) -> Result<String, String>
         if !Format::candidates_for_extension(&h.to_ascii_lowercase()).is_empty() {
             return Ok(h.to_ascii_lowercase());
         }
-        if let Some(ext) = igv_load::img::extension_for_hint(h) {
+        if let Some(ext) = igv_load::img::extension_for_hint(h).or_else(|| igv_load::volume_extension_for_hint(h)) {
             return Ok(ext.to_string());
         }
         return Err(format!("--force-reader: unknown reader '{h}' (see --list-formats)"));
@@ -29,7 +29,8 @@ pub fn extension_for(bytes: &[u8], hint: Option<&str>) -> Result<String, String>
     match iron_formats::detect(head, None) {
         Ok(d) => Ok(d.format.extension().to_string()),
         Err(e) => {
-            if let Some(ext) = igv_load::img::sniff_extension(bytes) {
+            if let Some(ext) = igv_load::img::sniff_extension(bytes).or_else(|| igv_load::sniff_volume_extension(bytes))
+            {
                 return Ok(ext.to_string());
             }
             Err(format!("cannot tell the format of the data on stdin ({e}); give --force-reader=<format>"))
@@ -100,6 +101,11 @@ mod tests {
         assert_eq!(extension_for(b"x", Some("step")).unwrap(), "step");
         assert_eq!(extension_for(b"x", Some("png")).unwrap(), "png");
         assert_eq!(extension_for(b"x", Some("exr")).unwrap(), "exr");
+        assert_eq!(extension_for(b"x", Some("vti")).unwrap(), "vti");
+        assert_eq!(extension_for(b"x", Some("mhd")).unwrap(), "mhd");
+        assert_eq!(extension_for(b"x", Some("mha")).unwrap(), "mha");
+        assert_eq!(extension_for(b"x", Some("nrrd")).unwrap(), "nrrd");
+        assert_eq!(extension_for(b"x", Some("metaimage")).unwrap(), "mhd");
         assert!(extension_for(b"x", Some("nonsense")).is_err());
     }
 
@@ -111,6 +117,15 @@ mod tests {
         assert_eq!(extension_for(glb, None).unwrap(), "glb");
         let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00";
         assert_eq!(extension_for(png, None).unwrap(), "png");
+        assert_eq!(extension_for(b"NRRD0004\ntype: uchar\n", None).unwrap(), "nrrd");
+        assert_eq!(
+            extension_for(b"<VTKFile type=\"ImageData\" version=\"0.1\"><ImageData/></VTKFile>", None).unwrap(),
+            "vti"
+        );
+        assert_eq!(
+            extension_for(b"ObjectType = Image\nNDims = 3\nDimSize = 2 2 2\nElementDataFile = LOCAL\n", None).unwrap(),
+            "mha"
+        );
         // A hint overrides the content.
         assert_eq!(extension_for(ASCII_STL, Some("obj")).unwrap(), "obj");
     }

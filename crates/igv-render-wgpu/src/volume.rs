@@ -11,7 +11,7 @@ use crate::pipelines::{HDR_FORMAT, Layouts, OIT_ACCUM_FORMAT, OIT_REVEAL_FORMAT}
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3};
 use igv_scene::volume_render::{self, OPACITY_TABLE_SIZE};
-use igv_scene::{Aabb, Scene, VolumeMesh};
+use igv_scene::{Aabb, ImageVolume, Scene, VolumeMesh};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,6 +35,7 @@ pub(crate) struct VolumeUniform {
 pub struct VolumeResampleRequest {
     key: u64,
     volumes: Vec<Arc<VolumeMesh>>,
+    image_volumes: Vec<Arc<ImageVolume>>,
     name: String,
     by_cells: bool,
     comp: Option<u32>,
@@ -42,15 +43,17 @@ pub struct VolumeResampleRequest {
 }
 
 impl VolumeResampleRequest {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         key: u64,
         volumes: Vec<Arc<VolumeMesh>>,
+        image_volumes: Vec<Arc<ImageVolume>>,
         name: String,
         by_cells: bool,
         comp: Option<u32>,
         resolution: u32,
     ) -> Self {
-        Self { key, volumes, name, by_cells, comp, resolution }
+        Self { key, volumes, image_volumes, name, by_cells, comp, resolution }
     }
 
     /// Cache key identifying this volume geometry, array, component and resolution.
@@ -58,27 +61,36 @@ impl VolumeResampleRequest {
         self.key
     }
 
-    /// Execute the CPU resampling and `Rg16Float` texel packing off the render thread.
+    /// Execute the CPU resampling (or direct regular image-volume grid extraction) and `Rg16Float` texel packing off
+    /// the render thread.
     pub fn run(self) -> PreparedVolumeGrid {
         let t0 = Instant::now();
-        let Some(grid) =
+        let (grid, direct_image) = if let Some(g) =
+            volume_render::image_volume_grid(&self.image_volumes, &self.name, self.by_cells, self.comp, self.resolution)
+        {
+            (g, true)
+        } else if let Some(g) =
             volume_render::resample_volumes(&self.volumes, &self.name, self.by_cells, self.comp, self.resolution)
-        else {
+        {
+            (g, false)
+        } else {
             return PreparedVolumeGrid { key: self.key, data: None };
         };
         let resample_ms = t0.elapsed().as_secs_f64() * 1e3;
         log::debug!(
-            "volume rendering: '{}' resampled onto {}x{}x{} nodes ({} filled) in {resample_ms:.1} ms",
+            "volume rendering: '{}' {} {}x{}x{} nodes ({} filled) in {resample_ms:.1} ms",
             self.name,
+            if direct_image { "direct image grid" } else { "resampled onto" },
             grid.dims[0],
             grid.dims[1],
             grid.dims[2],
             grid.filled()
         );
         if std::env::var_os("IGV_TIMING").is_some() {
-            eprintln!("igv timing: volume resample {resample_ms:.1} ms");
+            eprintln!("igv timing: volume {} {resample_ms:.1} ms", if direct_image { "grid" } else { "resample" });
         }
-        let array_range = volume_render::volume_range(&self.volumes, &self.name, self.by_cells, self.comp);
+        let array_range =
+            volume_render::volume_range_all(&self.volumes, &self.image_volumes, &self.name, self.by_cells, self.comp);
         let data_range = grid.range.unwrap_or((0.0, 1.0));
         let texels = grid.range.map(|(lo, hi)| {
             let span = if hi > lo { hi - lo } else { 1.0 };
@@ -95,7 +107,14 @@ impl VolumeResampleRequest {
         });
         PreparedVolumeGrid {
             key: self.key,
-            data: Some(PreparedGridData { dims: grid.dims, bounds: grid.bounds(), data_range, array_range, texels }),
+            data: Some(PreparedGridData {
+                dims: grid.dims,
+                bounds: grid.bounds(),
+                data_range,
+                array_range,
+                direct_image,
+                texels,
+            }),
         }
     }
 }
@@ -118,10 +137,11 @@ struct PreparedGridData {
     bounds: Aabb,
     data_range: (f32, f32),
     array_range: Option<(f32, f32)>,
+    direct_image: bool,
     texels: Option<Vec<u16>>,
 }
 
-/// The resampled grid of the current array, resident on the GPU.
+/// The resampled (or directly uploaded) grid of the current array, resident on the GPU.
 pub(crate) struct GridGpu {
     key: u64,
     /// False when the cached resample found no volume carrying the array (prevents repeat worker spawns).
@@ -134,6 +154,8 @@ pub(crate) struct GridGpu {
     pub data_range: (f32, f32),
     /// Range of the array itself over the volumes (the automatic colouring range).
     pub array_range: Option<(f32, f32)>,
+    /// True when backed by a regular [`ImageVolume`] rather than tetrahedral resampling.
+    pub direct_image: bool,
 }
 
 pub(crate) struct VolumeRenderer {
@@ -149,7 +171,14 @@ pub(crate) struct VolumeRenderer {
 
 /// Content key of the volumes and the selected field: pointers, sizes and sparse samples of the values, so a new
 /// snapshot or a recomputed array resamples while visibility changes and camera moves do not.
-pub(crate) fn grid_key(volumes: &[Arc<VolumeMesh>], name: &str, by_cells: bool, comp: Option<u32>, res: u32) -> u64 {
+pub(crate) fn grid_key(
+    volumes: &[Arc<VolumeMesh>],
+    image_volumes: &[Arc<ImageVolume>],
+    name: &str,
+    by_cells: bool,
+    comp: Option<u32>,
+    res: u32,
+) -> u64 {
     let mut bytes: Vec<u8> = Vec::new();
     for v in volumes {
         bytes.extend((Arc::as_ptr(v) as usize as u64).to_le_bytes());
@@ -157,6 +186,23 @@ pub(crate) fn grid_key(volumes: &[Arc<VolumeMesh>], name: &str, by_cells: bool, 
         bytes.extend((v.positions.len() as u64).to_le_bytes());
         bytes.extend((v.tets.len() as u64).to_le_bytes());
         for o in v.origin {
+            bytes.extend(o.to_le_bytes());
+        }
+        for a in v.scalars.iter().filter(|a| a.name == name) {
+            bytes.extend((a.values.as_ptr() as usize as u64).to_le_bytes());
+            bytes.extend((a.values.len() as u64).to_le_bytes());
+            let step = (a.values.len() / 32).max(1);
+            for x in a.values.iter().step_by(step) {
+                bytes.extend(x.to_bits().to_le_bytes());
+            }
+        }
+    }
+    for v in image_volumes {
+        bytes.extend((Arc::as_ptr(v) as usize as u64).to_le_bytes());
+        for d in v.dims {
+            bytes.extend(d.to_le_bytes());
+        }
+        for o in v.origin.into_iter().chain(v.spacing) {
             bytes.extend(o.to_le_bytes());
         }
         for a in v.scalars.iter().filter(|a| a.name == name) {
@@ -256,6 +302,7 @@ impl VolumeRenderer {
                 bounds: Aabb::default(),
                 data_range: (0.0, 1.0),
                 array_range: None,
+                direct_image: false,
             });
             return;
         };
@@ -289,6 +336,7 @@ impl VolumeRenderer {
             bounds: data.bounds,
             data_range: data.data_range,
             array_range: data.array_range,
+            direct_image: data.direct_image,
         });
     }
 
@@ -306,10 +354,18 @@ impl VolumeRenderer {
         resolution: u32,
     ) -> Option<&GridGpu> {
         let res = resolution.clamp(volume_render::MIN_RESOLUTION, volume_render::MAX_RESOLUTION);
-        let key = grid_key(&scene.volumes, name, by_cells, comp, res);
+        let key = grid_key(&scene.volumes, &scene.image_volumes, name, by_cells, comp, res);
         if !self.has_grid(key) {
             self.grid = None;
-            let req = VolumeResampleRequest::new(key, scene.volumes.clone(), name.to_string(), by_cells, comp, res);
+            let req = VolumeResampleRequest::new(
+                key,
+                scene.volumes.clone(),
+                scene.image_volumes.clone(),
+                name.to_string(),
+                by_cells,
+                comp,
+                res,
+            );
             let prepared = req.run();
             self.install_grid(device, queue, prepared);
         }
@@ -509,12 +565,12 @@ mod tests {
             units: None,
         });
         let a = vec![Arc::new(v.clone())];
-        let k = grid_key(&a, "f", false, None, 64);
-        assert_eq!(k, grid_key(&a, "f", false, None, 64), "stable");
-        assert_ne!(k, grid_key(&a, "f", true, None, 64));
-        assert_ne!(k, grid_key(&a, "f", false, Some(0), 64));
-        assert_ne!(k, grid_key(&a, "f", false, None, 65));
-        assert_ne!(k, grid_key(&a, "g", false, None, 64));
-        assert_ne!(k, grid_key(&[Arc::new(v)], "f", false, None, 64), "another snapshot");
+        let k = grid_key(&a, &[], "f", false, None, 64);
+        assert_eq!(k, grid_key(&a, &[], "f", false, None, 64), "stable");
+        assert_ne!(k, grid_key(&a, &[], "f", true, None, 64));
+        assert_ne!(k, grid_key(&a, &[], "f", false, Some(0), 64));
+        assert_ne!(k, grid_key(&a, &[], "f", false, None, 65));
+        assert_ne!(k, grid_key(&a, &[], "g", false, None, 64));
+        assert_ne!(k, grid_key(&[Arc::new(v)], &[], "f", false, None, 64), "another snapshot");
     }
 }

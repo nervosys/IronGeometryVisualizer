@@ -13,6 +13,7 @@
 
 use crate::scene::{Aabb, ScalarArray, ScalarLocation};
 use crate::volume::VolumeMesh;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Entries of [`opacity_table`].
@@ -21,6 +22,182 @@ pub const OPACITY_TABLE_SIZE: usize = 256;
 /// Default (and smallest useful) grid resolution bounds.
 pub const MIN_RESOLUTION: u32 = 8;
 pub const MAX_RESOLUTION: u32 = 512;
+
+/// A regular 3D image volume (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`), uploaded directly to GPU volume
+/// rendering without tetrahedralisation or resampling.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageVolume {
+    pub name: String,
+    /// Grid node counts along x, y and z (each at least 2 for a 3D volume).
+    pub dims: [u32; 3],
+    /// World-space coordinates of node `(0, 0, 0)`.
+    pub origin: [f64; 3],
+    /// Distance between adjacent nodes along x, y and z (positive).
+    pub spacing: [f64; 3],
+    /// Point (`nx * ny * nz`) or cell (`(nx - 1) * (ny - 1) * (nz - 1)`) scalar/vector arrays.
+    pub scalars: Vec<ScalarArray>,
+    /// Optional index into [`crate::Scene::meshes`] for the auto-generated outer boundary shell (hidden while
+    /// direct volume rendering is active so the interior is visible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_mesh: Option<usize>,
+}
+
+impl ImageVolume {
+    pub fn is_empty(&self) -> bool {
+        self.dims.iter().any(|&d| d < 2)
+            || self.spacing.iter().any(|&s| !s.is_finite() || s <= 0.0)
+            || self.origin.iter().any(|&o| !o.is_finite())
+    }
+
+    pub fn point_count(&self) -> usize {
+        (self.dims[0] as usize).saturating_mul(self.dims[1] as usize).saturating_mul(self.dims[2] as usize)
+    }
+
+    pub fn cell_count(&self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        ((self.dims[0] - 1) as usize)
+            .saturating_mul((self.dims[1] - 1) as usize)
+            .saturating_mul((self.dims[2] - 1) as usize)
+    }
+
+    pub fn bounds(&self) -> Aabb {
+        if self.is_empty() {
+            return Aabb::EMPTY;
+        }
+        Aabb {
+            min: self.origin,
+            max: std::array::from_fn(|a| self.origin[a] + self.spacing[a] * f64::from(self.dims[a] - 1)),
+        }
+    }
+}
+
+/// The array `name` of an [`ImageVolume`]: the requested field first, then the other one.
+fn image_volume_array<'a>(v: &'a ImageVolume, name: &str, by_cells: bool) -> Option<&'a ScalarArray> {
+    if v.is_empty() {
+        return None;
+    }
+    let want = if by_cells { ScalarLocation::Cell } else { ScalarLocation::Point };
+    let ok = |a: &&ScalarArray| {
+        let tuples = match a.location {
+            ScalarLocation::Point => v.point_count(),
+            ScalarLocation::Cell => v.cell_count(),
+        };
+        a.name == name && a.values.len() == tuples.saturating_mul(a.components.max(1) as usize)
+    };
+    v.scalars
+        .iter()
+        .filter(ok)
+        .find(|a| a.location == want)
+        .or_else(|| v.scalars.iter().filter(ok).find(|a| a.location != want))
+}
+
+/// Union of the ranges of `name` over the regular image volumes that carry it.
+pub fn image_volume_range(
+    volumes: &[Arc<ImageVolume>],
+    name: &str,
+    by_cells: bool,
+    component: Option<u32>,
+) -> Option<(f32, f32)> {
+    volumes
+        .iter()
+        .filter_map(|v| image_volume_array(v, name, by_cells)?.range(component))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Combined colouring range across both tetrahedral [`VolumeMesh`]es and regular [`ImageVolume`]s.
+pub fn volume_range_all(
+    volumes: &[Arc<VolumeMesh>],
+    image_volumes: &[Arc<ImageVolume>],
+    name: &str,
+    by_cells: bool,
+    component: Option<u32>,
+) -> Option<(f32, f32)> {
+    match (
+        volume_range(volumes, name, by_cells, component),
+        image_volume_range(image_volumes, name, by_cells, component),
+    ) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
+/// Convert regular [`ImageVolume`] data directly into a [`VolumeGrid`] for GPU ray marching without tetrahedralisation.
+///
+/// When a single matching [`ImageVolume`] fits within `max_dim` on every axis, its samples are transferred directly
+/// without resampling; larger volumes are trilinearly downsampled to fit `max_dim`.
+pub fn image_volume_grid(
+    volumes: &[Arc<ImageVolume>],
+    name: &str,
+    by_cells: bool,
+    component: Option<u32>,
+    max_dim: u32,
+) -> Option<VolumeGrid> {
+    let max_dim = max_dim.clamp(2, MAX_RESOLUTION);
+    let (vol, arr) = volumes.iter().find_map(|v| image_volume_array(v, name, by_cells).map(|a| (v, a)))?;
+    let bounds = vol.bounds();
+    if bounds.is_empty() {
+        return None;
+    }
+    let src_dims = match arr.location {
+        ScalarLocation::Point => vol.dims,
+        ScalarLocation::Cell => [vol.dims[0] - 1, vol.dims[1] - 1, vol.dims[2] - 1],
+    };
+    if src_dims.contains(&0) {
+        return None;
+    }
+    let src = tuple_values(arr, component);
+
+    // Ensure at least 2 nodes along each axis (a 1-cell-thick slab duplicates to 2 nodes).
+    let needs_resample = src_dims.iter().any(|&d| d > max_dim || d < 2);
+    let (dims, values) = if !needs_resample {
+        (src_dims, src)
+    } else {
+        let longest = src_dims.iter().copied().max().unwrap_or(2);
+        let scale = if longest > max_dim { f64::from(max_dim) / f64::from(longest) } else { 1.0 };
+        let dst_dims: [u32; 3] =
+            std::array::from_fn(|a| ((f64::from(src_dims[a]) * scale).round() as u32).clamp(2, max_dim));
+        let (sx, sy, sz) = (src_dims[0] as usize, src_dims[1] as usize, src_dims[2] as usize);
+        let (dx, dy, dz) = (dst_dims[0] as usize, dst_dims[1] as usize, dst_dims[2] as usize);
+        let mut out = vec![f32::NAN; dx * dy * dz];
+        let at = |x: usize, y: usize, z: usize| src[x + sx * (y + sy * z)];
+        for k in 0..dz {
+            let fz = if sz > 1 { k as f64 * (sz - 1) as f64 / (dz - 1) as f64 } else { 0.0 };
+            let z0 = (fz.floor() as usize).min(sz - 1);
+            let z1 = (z0 + 1).min(sz - 1);
+            let wz = (fz - z0 as f64) as f32;
+            for j in 0..dy {
+                let fy = if sy > 1 { j as f64 * (sy - 1) as f64 / (dy - 1) as f64 } else { 0.0 };
+                let y0 = (fy.floor() as usize).min(sy - 1);
+                let y1 = (y0 + 1).min(sy - 1);
+                let wy = (fy - y0 as f64) as f32;
+                let row = (k * dy + j) * dx;
+                for i in 0..dx {
+                    let fx = if sx > 1 { i as f64 * (sx - 1) as f64 / (dx - 1) as f64 } else { 0.0 };
+                    let x0 = (fx.floor() as usize).min(sx - 1);
+                    let x1 = (x0 + 1).min(sx - 1);
+                    let wx = (fx - x0 as f64) as f32;
+                    let c00 = at(x0, y0, z0) * (1.0 - wx) + at(x1, y0, z0) * wx;
+                    let c10 = at(x0, y1, z0) * (1.0 - wx) + at(x1, y1, z0) * wx;
+                    let c01 = at(x0, y0, z1) * (1.0 - wx) + at(x1, y0, z1) * wx;
+                    let c11 = at(x0, y1, z1) * (1.0 - wx) + at(x1, y1, z1) * wx;
+                    let c0 = c00 * (1.0 - wy) + c10 * wy;
+                    let c1 = c01 * (1.0 - wy) + c11 * wy;
+                    out[row + i] = c0 * (1.0 - wz) + c1 * wz;
+                }
+            }
+        }
+        (dst_dims, out)
+    };
+
+    let range = values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold(None, |r: Option<(f32, f32)>, &v| Some(r.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v)))));
+    Some(VolumeGrid { dims, min: bounds.min, max: bounds.max, values, range })
+}
 
 /// A scalar field sampled at the nodes of a regular grid.
 #[derive(Debug, Clone, PartialEq)]

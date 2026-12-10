@@ -17,6 +17,7 @@ image.workspace = true
 rayon.workspace = true
 memmap2 = "0.9"
 roxmltree = "0.21"
+flate2 = "1.1"
 serde_json.workspace = true
 glam.workspace = true
 log.workspace = true

@@ -224,3 +224,64 @@ fn resample_speed() {
         );
     }
 }
+
+#[test]
+fn image_volume_direct_grid_downsampling_and_merge() {
+    let mut vals = Vec::new();
+    for k in 0..4u32 {
+        for j in 0..5u32 {
+            for i in 0..6u32 {
+                vals.push((i + 2 * j + 3 * k) as f32);
+            }
+        }
+    }
+    let iv = ImageVolume {
+        name: "scan".into(),
+        dims: [6, 5, 4],
+        origin: [1.0, 2.0, 3.0],
+        spacing: [0.5, 0.5, 1.0],
+        scalars: vec![
+            ScalarArray { name: "I".into(), location: ScalarLocation::Point, components: 1, values: vals, units: None },
+            ScalarArray {
+                name: "C".into(),
+                location: ScalarLocation::Cell,
+                components: 1,
+                values: (0..5 * 4 * 3).map(|x| x as f32).collect(),
+                units: None,
+            },
+        ],
+        shell_mesh: Some(0),
+    };
+    let b = iv.bounds();
+    assert!((b.min[0] - 1.0).abs() < 1e-9 && (b.max[0] - 3.5).abs() < 1e-9 && (b.max[2] - 6.0).abs() < 1e-9);
+    let arc = Arc::new(iv);
+
+    // Direct upload without resampling when max_dim >= dims.
+    let g = image_volume_grid(std::slice::from_ref(&arc), "I", false, None, 16).unwrap();
+    assert_eq!(g.dims, [6, 5, 4]);
+    assert_eq!(g.range, Some((0.0, 5.0 + 8.0 + 9.0)));
+    assert_eq!(g.values[g.index(3, 2, 1)], 10.0);
+
+    // Trilinear downsampling when max_dim < longest dim preserves linear field endpoints.
+    let ds = image_volume_grid(std::slice::from_ref(&arc), "I", false, None, 3).unwrap();
+    assert_eq!(ds.dims, [3, 3, 2]);
+    assert!((ds.values[ds.index(0, 0, 0)] - 0.0).abs() < 1e-5);
+    assert!((ds.values[ds.index(2, 2, 1)] - 22.0).abs() < 1e-5);
+
+    // Cell data uses (dims - 1).
+    let cg = image_volume_grid(std::slice::from_ref(&arc), "C", true, None, 16).unwrap();
+    assert_eq!(cg.dims, [5, 4, 3]);
+    assert_eq!(cg.range, Some((0.0, 59.0)));
+
+    // Scene bounds, arrays, and merge shell_mesh rebasing.
+    let mut s0 = crate::Scene::new("base");
+    s0.add_mesh(crate::MeshData::default(), None);
+    let mut s1 = crate::Scene::new("vol");
+    s1.add_mesh(crate::MeshData::default(), None);
+    s1.add_image_volume((*arc).clone());
+    assert!(s1.has_volumes());
+    assert_eq!(crate::coloring::collect_arrays_with(&s1, true).len(), 2);
+    s0.merge(s1);
+    assert_eq!(s0.image_volumes.len(), 1);
+    assert_eq!(s0.image_volumes[0].shell_mesh, Some(1));
+}

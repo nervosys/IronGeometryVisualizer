@@ -577,7 +577,12 @@ mod tests {
             Ok(s)
         }
         fn formats(&self) -> Vec<FormatInfo> {
-            vec![FormatInfo { name: "VTU".into(), extensions: vec!["vtu".into()], carries: "volume".into() }]
+            vec![FormatInfo {
+                name: "VTU".into(),
+                extensions: vec!["vtu".into()],
+                carries: "volume".into(),
+                animation_support: igv_scene::AnimationSupport::None,
+            }]
         }
     }
 

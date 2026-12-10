@@ -9,15 +9,22 @@ mod gltf_extra;
 pub mod img;
 mod material;
 mod mesh;
+mod metaimage;
+mod nrrd;
 mod physicality;
 mod splats;
 mod stl;
+mod vol_common;
+mod vti;
 mod vtk;
 mod vtm;
 mod weld;
 
 use glam::DMat4;
-use igv_scene::{FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, Scene};
+use igv_scene::{
+    AnimationSupport, FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, Scene,
+    animation_support_for_extension,
+};
 use iron_core::Vec3;
 use iron_core::{IronError, LengthUnit};
 use iron_formats::gltf::{EmbeddedImage, GltfImporter};
@@ -31,6 +38,44 @@ use std::path::Path;
 
 const SURFACE_SAMPLES: usize = 24;
 const CURVE_SAMPLES: usize = 64;
+
+/// Canonical extension for a `--force-reader` hint naming an `igv-load` native volume reader (`.vti`, `.mhd`, `.mha`,
+/// `.nrrd`, `.nhdr`, `.vtm`).
+pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
+    if vti::is_vti_hint(hint) {
+        return Some("vti");
+    }
+    if metaimage::is_metaimage_hint(hint) {
+        let h = hint.trim().trim_start_matches('.');
+        return Some(if h.eq_ignore_ascii_case("mha") { "mha" } else { "mhd" });
+    }
+    if nrrd::is_nrrd_hint(hint) {
+        let h = hint.trim().trim_start_matches('.');
+        return Some(if h.eq_ignore_ascii_case("nhdr") { "nhdr" } else { "nrrd" });
+    }
+    if hint.trim().trim_start_matches('.').eq_ignore_ascii_case("vtm") {
+        return Some("vtm");
+    }
+    None
+}
+
+/// Sniff a native volume format (`.nrrd`, `.vti`, `.mha`) from leading bytes for stdin piping (`igv -`).
+pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"NRRD") {
+        return Some("nrrd");
+    }
+    // Use lossy UTF-8 so inline binary `<AppendedData>` (VTI) or `LOCAL` binary payloads (MHA) after a short ASCII
+    // header do not prevent sniffing.
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+    if head.contains("<VTKFile") && head.contains("ImageData") {
+        return Some("vti");
+    }
+    let lower = head.to_ascii_lowercase();
+    if lower.contains("objecttype") && lower.contains("dimsize") && lower.contains("elementdatafile") {
+        return Some("mha");
+    }
+    None
+}
 
 /// Parsed per-reader options (`set_reader_option` / `-D Reader.option=value`) applied during load.
 #[derive(Debug, Clone)]
@@ -164,6 +209,19 @@ impl ConverterLoader {
         {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
+        }
+        if forced.is_some_and(vti::is_vti_hint) || (forced.is_none() && vti::is_vti_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return vti::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(metaimage::is_metaimage_hint) || (forced.is_none() && metaimage::is_metaimage_path(path))
+        {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return metaimage::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(nrrd::is_nrrd_hint) || (forced.is_none() && nrrd::is_nrrd_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return nrrd::load(path, &bytes, forced);
         }
         if let Some(hint) = forced {
             if let Some((fmt_name, fmt)) = img::format_for_hint(hint) {
@@ -329,18 +387,45 @@ impl Loader for ConverterLoader {
             if extensions.is_empty() {
                 extensions.push(f.extension().to_string());
             }
-            out.push(FormatInfo { name: f.name().to_string(), extensions, carries: f.carries().name().to_string() });
+            let anim_support =
+                extensions.first().map_or(AnimationSupport::None, |e| animation_support_for_extension(e));
+            out.push(FormatInfo {
+                name: f.name().to_string(),
+                extensions,
+                carries: f.carries().name().to_string(),
+                animation_support: anim_support,
+            });
         }
         out.extend([
             FormatInfo {
                 name: "VTK MultiBlock".into(),
                 extensions: vec!["vtm".into()],
                 carries: "Named VTK blocks, including surfaces and volumes".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "VTK ImageData".into(),
+                extensions: vec!["vti".into()],
+                carries: "Regular 2D/3D image volumes with point and cell arrays".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "MetaImage".into(),
+                extensions: vec!["mhd".into(), "mha".into()],
+                carries: "Regular 2D/3D MetaIO image volumes".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "NRRD".into(),
+                extensions: vec!["nrrd".into(), "nhdr".into()],
+                carries: "Regular 2D/3D raster images and volumes".into(),
+                animation_support: AnimationSupport::None,
             },
             FormatInfo {
                 name: "FluidX3D binary VTK".into(),
                 extensions: vec!["vtk".into()],
                 carries: "Structured flow fields".into(),
+                animation_support: AnimationSupport::None,
             },
         ]);
         out.extend(img::format_infos());
@@ -1047,5 +1132,108 @@ mod f3d_parity_tests {
             "tube_254bones rest pose must deform skinned tube"
         );
         assert!(tube.meshes[sm].positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
+    }
+
+    #[test]
+    fn image_volume_loaders_metaimage_nrrd_and_vti_fixtures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data");
+        if !root.is_dir() {
+            return;
+        }
+        let loader = ConverterLoader::new();
+
+        // 1. HeadMRVolume.mhd: 48x62x42 MET_UCHAR 3D MRI volume + sibling .raw file.
+        let mhd = loader.load(&root.join("HeadMRVolume.mhd")).unwrap();
+        assert_eq!(mhd.image_volumes.len(), 1);
+        assert_eq!(mhd.image_volumes[0].dims, [48, 62, 42]);
+        assert_eq!(mhd.image_volumes[0].shell_mesh, Some(0));
+        assert_eq!(mhd.image_volumes[0].scalars[0].values.len(), 48 * 62 * 42);
+        let g_mhd = igv_scene::image_volume_grid(&mhd.image_volumes, "MetaImage", false, None, 192).unwrap();
+        assert_eq!(g_mhd.dims, [48, 62, 42]);
+        assert!(g_mhd.range.unwrap().1 > 100.0);
+
+        // 2. beach.nrrd: 3x100x100 RGB 2D NRRD image -> textured quad + 3-component point scalar array.
+        let nrrd = loader.load(&root.join("beach.nrrd")).unwrap();
+        assert!(nrrd.image_volumes.is_empty());
+        assert_eq!(nrrd.meshes.len(), 1);
+        assert_eq!(nrrd.textures.len(), 1);
+        assert_eq!((nrrd.textures[0].width, nrrd.textures[0].height), (100, 100));
+        assert_eq!(nrrd.meshes[0].scalars[0].components, 3);
+
+        // 3. vase_4comp.vti: 115x101x75 4-component UInt8 zlib-compressed binary VTI volume.
+        let vase = loader.load(&root.join("vase_4comp.vti")).unwrap();
+        assert_eq!(vase.image_volumes.len(), 1);
+        assert_eq!(vase.image_volumes[0].dims, [115, 101, 75]);
+        assert_eq!(vase.image_volumes[0].scalars[0].name, "Scalars_");
+        assert_eq!(vase.image_volumes[0].scalars[0].components, 4);
+        let g_vase = igv_scene::image_volume_grid(&vase.image_volumes, "Scalars_", false, None, 192).unwrap();
+        assert_eq!(g_vase.dims, [115, 101, 75]);
+        let (lo, hi) = g_vase.range.unwrap();
+        assert!(lo == 0.0 && hi > 400.0, "vase magnitude range: ({lo}, {hi})");
+
+        // 4. tensors.vti: 10x10x10 UInt64 raw appended Float32 VTI volume, active Scalars="scalars" first.
+        let tens = loader.load(&root.join("tensors.vti")).unwrap();
+        assert_eq!(tens.image_volumes.len(), 1);
+        assert_eq!(tens.image_volumes[0].dims, [10, 10, 10]);
+        assert_eq!(tens.image_volumes[0].scalars[0].name, "scalars");
+
+        // 5. waveletArrays.vti: -10..10 extent UInt64 raw appended Float64 VTI volume.
+        let wav = loader.load(&root.join("waveletArrays.vti")).unwrap();
+        assert_eq!(wav.image_volumes.len(), 1);
+        assert_eq!(wav.image_volumes[0].dims, [21, 21, 21]);
+        assert_eq!(wav.image_volumes[0].origin, [-10.0, -10.0, -10.0]);
+        assert_eq!(wav.image_volumes[0].scalars[0].name, "Result");
+
+        // 6. waveletMaterial.vti: -10..10 extent ASCII CellData VTI volume.
+        let mat = loader.load(&root.join("waveletMaterial.vti")).unwrap();
+        assert_eq!(mat.image_volumes.len(), 1);
+        assert_eq!(mat.image_volumes[0].dims, [21, 21, 21]);
+        assert_eq!(mat.image_volumes[0].scalars[0].name, "Material");
+        assert_eq!(mat.image_volumes[0].scalars[0].location, igv_scene::ScalarLocation::Cell);
+        assert_eq!(mat.image_volumes[0].scalars[0].values.len(), 20 * 20 * 20);
+        // Outer shell carries cell scalars aligned with its triangles.
+        assert_eq!(mat.meshes[0].scalars[0].values.len(), mat.meshes[0].triangle_count());
+    }
+
+    #[test]
+    fn synthetic_compressed_mha_and_gzip_nrrd_volumes_load() {
+        use flate2::Compression;
+        use flate2::write::{GzEncoder, ZlibEncoder};
+        use std::io::Write;
+
+        let dir = std::env::temp_dir().join(format!("igv-vol-synth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let loader = ConverterLoader::new();
+
+        // Compressed .mha (ElementDataFile = LOCAL + zlib).
+        let raw_u16: Vec<u8> = (0u16..27).flat_map(|v| (v * 100).to_le_bytes()).collect();
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(&raw_u16).unwrap();
+        let mut mha = b"NDims = 3\nDimSize = 3 3 3\nElementSpacing = 0.5 0.5 0.5\nElementType = MET_USHORT\nCompressedData = True\nElementDataFile = LOCAL\n".to_vec();
+        mha.extend_from_slice(&z.finish().unwrap());
+        let mha_path = dir.join("tiny.mha");
+        std::fs::write(&mha_path, &mha).unwrap();
+        let s = loader.load(&mha_path).unwrap();
+        assert_eq!(s.image_volumes.len(), 1);
+        assert_eq!(s.image_volumes[0].dims, [3, 3, 3]);
+        assert_eq!(s.image_volumes[0].scalars[0].values[26], 2600.0);
+
+        // Gzip 3D .nrrd volume.
+        let raw_f32: Vec<u8> = (0..8).flat_map(|i| (i as f32 * 2.5).to_le_bytes()).collect();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&raw_f32).unwrap();
+        let mut nrrd =
+            b"NRRD0004\ntype: float\ndimension: 3\nsizes: 2 2 2\nspacings: 1 2 3\nendian: little\nencoding: gzip\n\n"
+                .to_vec();
+        nrrd.extend_from_slice(&gz.finish().unwrap());
+        let nrrd_path = dir.join("tiny.nrrd");
+        std::fs::write(&nrrd_path, &nrrd).unwrap();
+        let s2 = loader.load(&nrrd_path).unwrap();
+        assert_eq!(s2.image_volumes.len(), 1);
+        assert_eq!(s2.image_volumes[0].dims, [2, 2, 2]);
+        assert_eq!(s2.image_volumes[0].spacing, [1.0, 2.0, 3.0]);
+        assert_eq!(s2.image_volumes[0].scalars[0].values[7], 17.5);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -600,6 +600,9 @@ pub struct Scene {
     /// Volume cells (CFD and FE results). Not rendered; slices, clips and iso-surfaces turn them into meshes.
     #[serde(default)]
     pub volumes: Vec<Arc<crate::volume::VolumeMesh>>,
+    /// Regular 3D image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`), uploaded directly for volume rendering.
+    #[serde(default)]
+    pub image_volumes: Vec<Arc<crate::volume_render::ImageVolume>>,
     pub materials: Vec<PbrMaterial>,
     pub textures: Vec<Texture>,
     pub instances: Vec<Instance>,
@@ -644,6 +647,7 @@ impl Default for Scene {
             points: Vec::new(),
             splats: Vec::new(),
             volumes: Vec::new(),
+            image_volumes: Vec::new(),
             materials: Vec::new(),
             textures: Vec::new(),
             instances: Vec::new(),
@@ -679,6 +683,17 @@ impl Scene {
         self.touch();
     }
 
+    /// Store a regular 3D image volume for direct GPU volume rendering without tetrahedralisation.
+    pub fn add_image_volume(&mut self, volume: crate::volume_render::ImageVolume) {
+        self.image_volumes.push(Arc::new(volume));
+        self.touch();
+    }
+
+    /// True when the scene has any tetrahedral or regular image volume.
+    pub fn has_volumes(&self) -> bool {
+        !self.volumes.is_empty() || !self.image_volumes.is_empty()
+    }
+
     /// World-space bounds of all visible instances.
     pub fn bounds(&self) -> Aabb {
         let mut out = Aabb::EMPTY;
@@ -695,10 +710,13 @@ impl Scene {
         out
     }
 
-    /// World-space bounds of the volumes (they have no instances and are never hidden).
+    /// World-space bounds of the volumes (tetrahedral and regular image volumes).
     pub fn volume_bounds(&self) -> Aabb {
         let mut out = Aabb::EMPTY;
         for v in &self.volumes {
+            out.union(&v.bounds());
+        }
+        for v in &self.image_volumes {
             out.union(&v.bounds());
         }
         out
@@ -770,6 +788,11 @@ impl Scene {
         self.points.extend(other.points);
         self.splats.extend(other.splats);
         self.volumes.extend(other.volumes);
+        for iv in other.image_volumes {
+            let mut iv = (*iv).clone();
+            iv.shell_mesh = iv.shell_mesh.map(|m| m + m0);
+            self.image_volumes.push(Arc::new(iv));
+        }
         self.textures.extend(other.textures);
         for mut m in other.materials {
             for t in [
@@ -877,6 +900,10 @@ impl Scene {
         if !self.volumes.is_empty() {
             out["volumes"] = serde_json::json!(self.volumes.len());
             out["volume_cells"] = serde_json::json!(self.volumes.iter().map(|v| v.tets.len()).sum::<usize>());
+        }
+        if !self.image_volumes.is_empty() {
+            out["image_volumes"] = serde_json::json!(self.image_volumes.len());
+            out["voxels"] = serde_json::json!(self.image_volumes.iter().map(|v| v.point_count()).sum::<usize>());
         }
         if !self.cameras.is_empty() {
             out["cameras"] = serde_json::json!(self.cameras.len());

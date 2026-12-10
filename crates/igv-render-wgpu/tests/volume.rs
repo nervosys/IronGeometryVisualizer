@@ -226,3 +226,53 @@ fn background_resample_matches_sync_and_caches_key() {
         );
     });
 }
+
+#[test]
+fn image_volume_renders_directly_and_hides_shell_mesh() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("image-vol");
+        // Synthetic opaque shell mesh covering [-1..1]^3 (tagged as the ImageVolume's shell_mesh).
+        scene.materials.push(matte([0.9, 0.05, 0.05, 1.0]));
+        scene.add_mesh(quad(-1.0, 1.0, 1.0), Some(0));
+
+        // 8x8x8 regular image grid with an x-ramp from 0 (transparent left) to 1 (bright right).
+        let mut vals = Vec::with_capacity(8 * 8 * 8);
+        for _k in 0..8 {
+            for _j in 0..8 {
+                for i in 0..8 {
+                    vals.push(i as f32 / 7.0);
+                }
+            }
+        }
+        scene.add_image_volume(igv_scene::ImageVolume {
+            name: "scan".into(),
+            dims: [8, 8, 8],
+            origin: [-1.0, -1.0, -1.0],
+            spacing: [2.0 / 7.0; 3],
+            scalars: vec![ScalarArray {
+                name: "intensity".into(),
+                location: ScalarLocation::Point,
+                components: 1,
+                values: vals,
+                units: None,
+            }],
+            shell_mesh: Some(0),
+        });
+        let cam = camera_at([0.0; 3], 5.0);
+        // Without volume rendering, the opaque red shell mesh is visible across both left and right.
+        let surf = render(r, &scene, &cam, &vol_opts(false));
+        let sl = pixel(&surf.image, 36, 64);
+        assert!(sl[0] > 80 && sl[2] < 40, "red shell mesh expected when volume off: {sl:?}");
+
+        // With volume rendering enabled, the shell is hidden and the direct regular image grid is ray-marched.
+        let vol = render(r, &scene, &cam, &vol_opts(true));
+        assert!(
+            vol.meta.approximations.iter().any(|a| a.contains("8x8x8 regular image grid")),
+            "expected direct regular image grid note: {:?}",
+            vol.meta.approximations
+        );
+        let (vl, vr) = (pixel(&vol.image, 30, 64), pixel(&vol.image, 98, 64));
+        assert!(luma(vr) > 3 * luma(vl).max(1), "volume ramp left {vl:?} right {vr:?}");
+        assert!(vr[0] > 120 && vr[1] > 120, "yellow end of viridis on right: {vr:?}");
+    });
+}

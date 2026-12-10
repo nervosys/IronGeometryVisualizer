@@ -147,12 +147,14 @@ pub fn collect_arrays(scene: &Scene) -> Vec<ColorArray> {
 pub fn collect_arrays_with(scene: &Scene, volumes: bool) -> Vec<ColorArray> {
     let mut v: Vec<ColorArray> = Vec::new();
     let volume_arrays = scene.volumes.iter().filter(|_| volumes).flat_map(|m| m.scalars.iter());
+    let image_volume_arrays = scene.image_volumes.iter().filter(|_| volumes).flat_map(|m| m.scalars.iter());
     let arrays = scene
         .meshes
         .iter()
         .flat_map(|m| m.scalars.iter())
         .chain(scene.points.iter().flat_map(|p| p.scalars.iter()))
-        .chain(volume_arrays);
+        .chain(volume_arrays)
+        .chain(image_volume_arrays);
     for s in arrays {
         let cells = s.location == ScalarLocation::Cell;
         if !v.iter().any(|a| a.name == s.name && a.cells == cells) {

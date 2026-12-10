@@ -930,13 +930,14 @@ impl WgpuRenderer {
         let res = opts
             .volume_resolution
             .clamp(igv_scene::volume_render::MIN_RESOLUTION, igv_scene::volume_render::MAX_RESOLUTION);
-        let key = volume::grid_key(&scene.volumes, &resolved.name, resolved.cells, vcomp, res);
+        let key = volume::grid_key(&scene.volumes, &scene.image_volumes, &resolved.name, resolved.cells, vcomp, res);
         if self.volumes.has_grid(key) {
             return None;
         }
         Some(volume::VolumeResampleRequest::new(
             key,
             scene.volumes.clone(),
+            scene.image_volumes.clone(),
             resolved.name.clone(),
             resolved.cells,
             vcomp,
@@ -1288,7 +1289,13 @@ impl WgpuRenderer {
             // Volume rendering colours the volumes with the same scale: their range joins the automatic one.
             if with_volumes {
                 let vcomp = if direct { None } else { comp.index() };
-                merge(igv_scene::volume_render::volume_range(&scene.volumes, name, by_cells, vcomp));
+                merge(igv_scene::volume_render::volume_range_all(
+                    &scene.volumes,
+                    &scene.image_volumes,
+                    name,
+                    by_cells,
+                    vcomp,
+                ));
             }
             self.scalar_cache = Some((key, range));
             range
@@ -1334,7 +1341,7 @@ impl WgpuRenderer {
             approx.push(format!("volume rendering: no volume carries the array '{name}'; no volume drawn"));
             return None;
         };
-        let (dims, bounds, array_range) = (grid.dims, grid.bounds, grid.array_range);
+        let (dims, bounds, array_range, direct_image) = (grid.dims, grid.bounds, grid.array_range, grid.direct_image);
         if self.volumes.drawable().is_none() {
             approx.push("volume rendering: the resampled grid is empty; no volume drawn".into());
             return None;
@@ -1353,10 +1360,17 @@ impl WgpuRenderer {
         if !igv_scene::volume_render::opacity_map_valid(&map) {
             approx.push("opacity map empty or with an odd number of elements; the linear opacity ramp was used".into());
         }
-        approx.push(format!(
-            "volume rendering: '{name}' resampled onto a {}x{}x{} grid (barycentric per tetrahedron), emission-absorption ray marching at half the node spacing, unshaded",
-            dims[0], dims[1], dims[2]
-        ));
+        if direct_image {
+            approx.push(format!(
+                "volume rendering: '{name}' on a {}x{}x{} regular image grid, emission-absorption ray marching at half the node spacing, unshaded",
+                dims[0], dims[1], dims[2]
+            ));
+        } else {
+            approx.push(format!(
+                "volume rendering: '{name}' resampled onto a {}x{}x{} grid (barycentric per tetrahedron), emission-absorption ray marching at half the node spacing, unshaded",
+                dims[0], dims[1], dims[2]
+            ));
+        }
         Some(VolumeFrame { bounds, color_range, opacity: igv_scene::opacity_table(&map, options.volume_inverse) })
     }
 
@@ -1943,6 +1957,11 @@ impl WgpuRenderer {
             }
             match inst.geometry {
                 Geometry::Mesh(mi) => {
+                    // Auto-hide the synthetic outer boundary shell of a regular image volume while direct volume
+                    // ray marching is active so the interior is visible (user meshes and derived slices stay visible).
+                    if volume_frame.is_some() && scene.image_volumes.iter().any(|v| v.shell_mesh == Some(mi)) {
+                        continue;
+                    }
                     let (Some(mesh), Some(Some(g))) = (scene.meshes.get(mi), sg.meshes.get_mut(mi)) else { continue };
                     let model = m_world * DMat4::from_translation(DVec3::from(mesh.origin));
                     let mv = view_m * model;
@@ -3552,7 +3571,7 @@ type ResolvedScalars = ((f32, f32), String);
 
 /// Whether the frame draws volumes: `--volume` and a scene with volume cells.
 fn volume_on(scene: &Scene, options: &RenderOptions) -> bool {
-    options.volume && !scene.volumes.is_empty()
+    options.volume && scene.has_volumes()
 }
 
 /// F3D: volume rendering forces colouring, with the first array when none is chosen.

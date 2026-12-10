@@ -1727,6 +1727,7 @@ dependencies = [
 name = "igv-load"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "glam",
  "igv-scene",
  "image",

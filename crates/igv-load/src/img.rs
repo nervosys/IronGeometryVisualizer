@@ -1,7 +1,7 @@
 //! Load 2D image files (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`) directly as unlit textured
 //! quad scenes (PLAN.md M10).
 
-use igv_scene::{AlphaMode, FormatInfo, LoadError, MeshData, PbrMaterial, Scene, Texture};
+use igv_scene::{AlphaMode, AnimationSupport, FormatInfo, LoadError, MeshData, PbrMaterial, Scene, Texture};
 use image::{DynamicImage, ImageFormat};
 use std::path::Path;
 
@@ -34,6 +34,7 @@ pub fn format_infos() -> Vec<FormatInfo> {
             name: e.name.to_string(),
             extensions: e.extensions.iter().map(|s| (*s).to_string()).collect(),
             carries: if e.hdr { "2D high-dynamic-range image quad".into() } else { "2D image quad".into() },
+            animation_support: AnimationSupport::None,
         })
         .collect()
 }
