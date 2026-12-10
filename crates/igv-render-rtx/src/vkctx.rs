@@ -60,6 +60,8 @@ unsafe extern "system" fn debug_callback(
 #[derive(Debug, Clone)]
 pub struct DeviceInfo {
     pub name: String,
+    pub vendor_id: u32,
+    pub device_id: u32,
     #[allow(dead_code)]
     pub api_version: u32,
     pub handle_size: u32,
@@ -355,6 +357,8 @@ impl DevShared {
         let lim = p2.properties.limits;
         let info = DeviceInfo {
             name: cand.name.clone(),
+            vendor_id: p2.properties.vendor_id,
+            device_id: p2.properties.device_id,
             api_version: cand.api,
             handle_size: rt_props.shader_group_handle_size,
             handle_alignment: rt_props.shader_group_handle_alignment,

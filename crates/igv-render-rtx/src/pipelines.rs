@@ -5,12 +5,99 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use igv_scene::RenderError;
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 macro_rules! spv {
     ($n:literal) => {
         include_bytes!(concat!(env!("OUT_DIR"), "/", $n))
     };
+}
+
+const RTX_CACHE_MAGIC: &[u8; 8] = b"IGVRPC01";
+
+/// Base cache directory for IGV on-disk caches (`%LOCALAPPDATA%\igv`, `$XDG_CACHE_HOME/igv`, `~/Library/Caches/igv`).
+fn cache_root() -> Option<PathBuf> {
+    let env_dir = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        env_dir("LOCALAPPDATA").map(|d| d.join("igv"))
+    } else if cfg!(target_os = "macos") {
+        env_dir("HOME").map(|d| d.join("Library").join("Caches").join("igv"))
+    } else {
+        env_dir("XDG_CACHE_HOME").or_else(|| env_dir("HOME").map(|h| h.join(".cache"))).map(|d| d.join("igv"))
+    }
+}
+
+fn pipeline_cache_path(vendor_id: u32, device_id: u32) -> Option<PathBuf> {
+    if std::env::var_os("IGV_NO_PIPELINE_CACHE").is_some() {
+        return None;
+    }
+    cache_root().map(|d| d.join(format!("rtx_pipeline_cache_{vendor_id:04x}_{device_id:04x}_v1.bin")))
+}
+
+fn spv_fingerprint(blobs: &[&[u8]]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for blob in blobs {
+        h = (h ^ (blob.len() as u64)).wrapping_mul(0x0000_0100_0000_01b3);
+        for &b in *blob {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn encode_rtx_pipeline_cache(spv_hash: u64, raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + 8 + 4 + raw.len());
+    out.extend_from_slice(RTX_CACHE_MAGIC);
+    out.extend_from_slice(&spv_hash.to_le_bytes());
+    out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+    out.extend_from_slice(raw);
+    out
+}
+
+fn decode_rtx_pipeline_cache(data: &[u8], expected_spv_hash: u64) -> Option<Vec<u8>> {
+    if data.len() < 20 || &data[0..8] != RTX_CACHE_MAGIC {
+        return None;
+    }
+    let spv_hash = u64::from_le_bytes(data[8..16].try_into().ok()?);
+    if spv_hash != expected_spv_hash {
+        return None;
+    }
+    let len = u32::from_le_bytes(data[16..20].try_into().ok()?) as usize;
+    if data.len() != 20 + len || len == 0 {
+        return None;
+    }
+    Some(data[20..].to_vec())
+}
+
+fn save_rtx_pipeline_cache(path: &Path, spv_hash: u64, raw: &[u8]) {
+    if raw.is_empty() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let encoded = encode_rtx_pipeline_cache(spv_hash, raw);
+    if std::fs::write(&tmp, &encoded).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+struct PipeCacheGuard<'a> {
+    dev: &'a DevShared,
+    handle: vk::PipelineCache,
+}
+
+impl Drop for PipeCacheGuard<'_> {
+    fn drop(&mut self) {
+        if self.handle != vk::PipelineCache::null() {
+            unsafe { self.dev.device.destroy_pipeline_cache(self.handle, None) };
+        }
+    }
 }
 
 /// Upper bound on the texture array in the ray tracing descriptor set.
@@ -207,20 +294,69 @@ impl Pipelines {
         }
         .map_err(|e| vk_err("vkCreateDescriptorPool (rt)", e))?;
 
+        // On-disk Vulkan pipeline cache keyed on (vendor_id, device_id) + hash of all embedded SPIR-V blobs.
+        let spv_raygen: &[u8] = spv!("raygen.spv");
+        let spv_miss: &[u8] = spv!("miss.spv");
+        let spv_smiss: &[u8] = spv!("shadow_miss.spv");
+        let spv_chit: &[u8] = spv!("closest.spv");
+        let spv_ahit: &[u8] = spv!("any.spv");
+        let spv_sahit: &[u8] = spv!("shadow_any.spv");
+        let spv_pint: &[u8] = spv!("points_int.spv");
+        let spv_pchit: &[u8] = spv!("points_chit.spv");
+        let spv_sint: &[u8] = spv!("splats_int.spv");
+        let spv_sahit_s: &[u8] = spv!("splats_any.spv");
+        let spv_ssahit: &[u8] = spv!("splats_shadow.spv");
+        let spv_schit: &[u8] = spv!("splats_chit.spv");
+        let spv_pre: &[u8] = spv!("denoise_pre.spv");
+        let spv_atrous: &[u8] = spv!("denoise_atrous.spv");
+        let spv_tone: &[u8] = spv!("tonemap.spv");
+        let spv_hash = spv_fingerprint(&[
+            spv_raygen,
+            spv_miss,
+            spv_smiss,
+            spv_chit,
+            spv_ahit,
+            spv_sahit,
+            spv_pint,
+            spv_pchit,
+            spv_sint,
+            spv_sahit_s,
+            spv_ssahit,
+            spv_schit,
+            spv_pre,
+            spv_atrous,
+            spv_tone,
+        ]);
+        let cache_path = pipeline_cache_path(dev.info.vendor_id, dev.info.device_id);
+        let initial_cache = cache_path
+            .as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| decode_rtx_pipeline_cache(&b, spv_hash));
+        let pipe_cache_handle = if cache_path.is_some() {
+            let mut ci = vk::PipelineCacheCreateInfo::default();
+            if let Some(ref data) = initial_cache {
+                ci = ci.initial_data(data);
+            }
+            unsafe { d.create_pipeline_cache(&ci, None) }.unwrap_or(vk::PipelineCache::null())
+        } else {
+            vk::PipelineCache::null()
+        };
+        let pipe_cache = PipeCacheGuard { dev, handle: pipe_cache_handle };
+
         // Ray tracing pipeline.
         {
-            let raygen = Module::new(dev, spv!("raygen.spv"), "raygen")?;
-            let miss = Module::new(dev, spv!("miss.spv"), "miss")?;
-            let smiss = Module::new(dev, spv!("shadow_miss.spv"), "shadow miss")?;
-            let chit = Module::new(dev, spv!("closest.spv"), "closest hit")?;
-            let ahit = Module::new(dev, spv!("any.spv"), "any hit")?;
-            let sahit = Module::new(dev, spv!("shadow_any.spv"), "shadow any hit")?;
-            let pint = Module::new(dev, spv!("points_int.spv"), "points intersection")?;
-            let pchit = Module::new(dev, spv!("points_chit.spv"), "points closest hit")?;
-            let sint = Module::new(dev, spv!("splats_int.spv"), "splats intersection")?;
-            let sahit_s = Module::new(dev, spv!("splats_any.spv"), "splats any hit")?;
-            let ssahit = Module::new(dev, spv!("splats_shadow.spv"), "splats shadow any hit")?;
-            let schit = Module::new(dev, spv!("splats_chit.spv"), "splats closest hit")?;
+            let raygen = Module::new(dev, spv_raygen, "raygen")?;
+            let miss = Module::new(dev, spv_miss, "miss")?;
+            let smiss = Module::new(dev, spv_smiss, "shadow miss")?;
+            let chit = Module::new(dev, spv_chit, "closest hit")?;
+            let ahit = Module::new(dev, spv_ahit, "any hit")?;
+            let sahit = Module::new(dev, spv_sahit, "shadow any hit")?;
+            let pint = Module::new(dev, spv_pint, "points intersection")?;
+            let pchit = Module::new(dev, spv_pchit, "points closest hit")?;
+            let sint = Module::new(dev, spv_sint, "splats intersection")?;
+            let sahit_s = Module::new(dev, spv_sahit_s, "splats any hit")?;
+            let ssahit = Module::new(dev, spv_ssahit, "splats shadow any hit")?;
+            let schit = Module::new(dev, spv_schit, "splats closest hit")?;
             let stage = |s: vk::ShaderStageFlags, m: &Module<'_>| {
                 vk::PipelineShaderStageCreateInfo::default().stage(s).module(m.m).name(c"main")
             };
@@ -259,12 +395,7 @@ impl Pipelines {
                 .max_pipeline_ray_recursion_depth(1)
                 .layout(p.rt_layout)];
             let pipes = unsafe {
-                dev.rt_fn.create_ray_tracing_pipelines(
-                    vk::DeferredOperationKHR::null(),
-                    vk::PipelineCache::null(),
-                    &ci,
-                    None,
-                )
+                dev.rt_fn.create_ray_tracing_pipelines(vk::DeferredOperationKHR::null(), pipe_cache.handle, &ci, None)
             }
             .map_err(|(_, e)| vk_err("vkCreateRayTracingPipelinesKHR", e))?;
             p.rt_pipeline = pipes[0];
@@ -365,17 +496,46 @@ impl Pipelines {
                         .name(c"main"),
                 )
                 .layout(layout)];
-            let r = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &ci, None) }
+            let r = unsafe { d.create_compute_pipelines(pipe_cache.handle, &ci, None) }
                 .map_err(|(_, e)| vk_err(&format!("vkCreateComputePipelines {what}"), e))?;
             Ok(r[0])
         };
-        p.pre_pipe = mk(spv!("denoise_pre.spv"), "denoise prefilter", p.cs_layout)?;
-        p.atrous_pipe = mk(spv!("denoise_atrous.spv"), "denoise a-trous", p.cs_layout)?;
-        p.tone_pipe = mk(spv!("tonemap.spv"), "tonemap", p.cs_layout)?;
+        p.pre_pipe = mk(spv_pre, "denoise prefilter", p.cs_layout)?;
+        p.atrous_pipe = mk(spv_atrous, "denoise a-trous", p.cs_layout)?;
+        p.tone_pipe = mk(spv_tone, "tonemap", p.cs_layout)?;
+        if pipe_cache.handle != vk::PipelineCache::null() {
+            if let Some(ref path) = cache_path {
+                if let Ok(raw) = unsafe { d.get_pipeline_cache_data(pipe_cache.handle) } {
+                    if initial_cache.as_deref() != Some(raw.as_slice()) {
+                        save_rtx_pipeline_cache(path, spv_hash, &raw);
+                    }
+                }
+            }
+        }
         Ok(p)
     }
 
     pub fn max_textures(&self) -> u32 {
         MAX_TEXTURES.min(self.dev.info.max_sampled_images.saturating_sub(8)).max(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rtx_pipeline_cache_blob_roundtrip_and_rejection() {
+        let spv_hash = spv_fingerprint(&[b"raygen-v1", b"tonemap-v1"]);
+        let raw = vec![0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4];
+        let encoded = encode_rtx_pipeline_cache(spv_hash, &raw);
+        assert_eq!(decode_rtx_pipeline_cache(&encoded, spv_hash).as_deref(), Some(raw.as_slice()));
+        // Wrong SPIR-V hash must reject stale cache.
+        assert!(decode_rtx_pipeline_cache(&encoded, spv_hash ^ 1).is_none());
+        // Corrupt header or truncated payload must reject cleanly.
+        assert!(decode_rtx_pipeline_cache(b"BADMAGIC", spv_hash).is_none());
+        assert!(decode_rtx_pipeline_cache(&encoded[..encoded.len() - 1], spv_hash).is_none());
+        // Empty blob is rejected.
+        assert!(decode_rtx_pipeline_cache(&encode_rtx_pipeline_cache(spv_hash, &[]), spv_hash).is_none());
     }
 }

@@ -142,6 +142,80 @@ struct Targets {
     readback: Buffer,
 }
 
+/// Cached accumulation state of `Targets::{accum, albedo, normal}` so progressive sample increases
+/// (`2 -> 4 -> 8 -> ...`) trace only the delta samples and post-process toggles (denoise, tone mapping,
+/// exposure) trace zero rays.
+#[derive(Clone, Copy)]
+struct AccumState {
+    key: u64,
+    spp: u32,
+    seed: u64,
+}
+
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+struct AccumKeyInput<'a> {
+    gkey: &'a GeomKey,
+    env_key: Option<&'a (String, u64, u64)>,
+    params_no_seed: &'a GpuParams,
+    deterministic: bool,
+    det_seed: u64,
+    gmats: &'a [GpuMaterial],
+    infos: &'a [GpuInstInfo],
+    tl_insts: &'a [vk::AccelerationStructureInstanceKHR],
+    em: &'a [GpuEmTri],
+}
+
+fn compute_accum_key(input: &AccumKeyInput<'_>) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix_u64 = |h: u64, v: u64| fnv1a_update(h, &v.to_le_bytes());
+    let gkey = input.gkey;
+    h = mix_u64(h, gkey.revision);
+    h = mix_u64(h, gkey.meshes as u64);
+    h = mix_u64(h, gkey.points as u64);
+    h = mix_u64(h, gkey.splats as u64);
+    h = mix_u64(h, gkey.textures as u64);
+    h = mix_u64(h, gkey.vertices as u64);
+    h = mix_u64(h, gkey.indices as u64);
+    h = mix_u64(h, gkey.point_count as u64);
+    h = mix_u64(h, gkey.splat_count as u64);
+    h = mix_u64(h, gkey.checksum);
+    h = mix_u64(h, u64::from(gkey.point_size_bits));
+    match input.env_key {
+        Some((path, len, mtime)) => {
+            h = mix_u64(h, 1);
+            h = fnv1a_update(h, path.as_bytes());
+            h = mix_u64(h, *len);
+            h = mix_u64(h, *mtime);
+        }
+        None => h = mix_u64(h, 0),
+    }
+    h = fnv1a_update(h, bytemuck::bytes_of(input.params_no_seed));
+    h = mix_u64(h, u64::from(input.deterministic));
+    h = mix_u64(h, input.det_seed);
+    h = mix_u64(h, input.gmats.len() as u64);
+    h = fnv1a_update(h, bytemuck::cast_slice(input.gmats));
+    h = mix_u64(h, input.infos.len() as u64);
+    h = fnv1a_update(h, bytemuck::cast_slice(input.infos));
+    h = mix_u64(h, input.tl_insts.len() as u64);
+    if !input.tl_insts.is_empty() {
+        // SAFETY: `vk::AccelerationStructureInstanceKHR` is a packed 64-byte C struct (48B matrix + 4B + 4B + 8B handle)
+        // with no padding bytes; `accel::Tlas::record_build` uploads the same byte slice directly to the GPU.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(input.tl_insts.as_ptr() as *const u8, std::mem::size_of_val(input.tl_insts))
+        };
+        h = fnv1a_update(h, bytes);
+    }
+    h = mix_u64(h, input.em.len() as u64);
+    h = fnv1a_update(h, bytemuck::cast_slice(input.em));
+    h
+}
+
 /// The RTX path-tracing renderer.
 ///
 /// Approximations (all reported in `FrameMeta::approximations` when they apply): energy-conserving single-lobe rough
@@ -158,6 +232,8 @@ pub struct RtxRenderer {
     dummy_env: EnvMap,
     dfg_lut: Image,
     targets: Option<Targets>,
+    accum: Option<AccumState>,
+    last_ms_per_spp: Option<f64>,
     insts_buf: DynBuffer,
     mats_buf: DynBuffer,
     em_buf: DynBuffer,
@@ -209,6 +285,8 @@ impl RtxRenderer {
             dummy_env,
             dfg_lut,
             targets: None,
+            accum: None,
+            last_ms_per_spp: None,
             insts_buf: DynBuffer::new(vk::BufferUsageFlags::STORAGE_BUFFER, "instance info"),
             mats_buf: DynBuffer::new(vk::BufferUsageFlags::STORAGE_BUFFER, "materials"),
             em_buf: DynBuffer::new(vk::BufferUsageFlags::STORAGE_BUFFER, "emissive triangles"),
@@ -238,12 +316,15 @@ impl RtxRenderer {
     /// Register a plug-in denoiser (for example Intel OIDN) that replaces the built-in a-trous filter.
     pub fn set_external_denoiser(&mut self, d: Option<Box<dyn ExternalDenoiser>>) {
         self.external = d;
+        self.accum = None;
     }
 
     fn ensure_targets(&mut self, w: u32, h: u32, denoise_images: bool) -> Result<(), RenderError> {
         let rebuild = self.targets.as_ref().map(|t| t.width != w || t.height != h).unwrap_or(true);
         if rebuild {
             self.targets = None;
+            self.accum = None;
+            self.last_ms_per_spp = None;
             let usage =
                 vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
             let f = vk::Format::R32G32B32A32_SFLOAT;
@@ -453,6 +534,8 @@ impl RtxRenderer {
             let t = Instant::now();
             self.geom = None;
             self.tlas = None;
+            self.accum = None;
+            self.last_ms_per_spp = None;
             self.geom = Some(GpuGeometry::build(&self.dev, scene, opts.point_size)?);
             stats.geometry_build_ms = t.elapsed().as_secs_f64() * 1e3;
             stats.rebuilt_geometry = true;
@@ -727,10 +810,12 @@ impl RtxRenderer {
         if let Some(path) = want_hdri {
             if !self.env.as_ref().map(|e| e.is_current(path)).unwrap_or(false) {
                 self.env = None;
+                self.accum = None;
                 self.env = Some(EnvMap::load(&self.dev, path)?);
             }
-        } else {
+        } else if self.env.is_some() {
             self.env = None;
+            self.accum = None;
         }
         let hdri = want_hdri.is_some();
         let env_ref = self.env.as_ref().unwrap_or(&self.dummy_env);
@@ -775,19 +860,22 @@ impl RtxRenderer {
         }
 
         // ---- parameters ----
-        let seed = if opts.deterministic {
-            opts.seed
-        } else {
-            let t = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-            opts.seed ^ t.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        };
-        let diag = scene.bounds().diagonal();
+        // Reuse cached per-geometry AABBs from `GpuGeometry` so cached frames avoid scanning millions of vertices.
+        let mut scene_bounds = igv_scene::Aabb::EMPTY;
+        for inst in scene.instances.iter().filter(|i| i.visible) {
+            let local = match inst.geometry {
+                Geometry::Mesh(i) => geom.meshes.get(i).map(|g| g.bounds),
+                Geometry::Points(i) => geom.points.get(i).map(|g| g.bounds),
+                Geometry::Splats(i) => geom.splats.get(i).map(|g| g.bounds),
+            };
+            if let Some(b) = local {
+                scene_bounds.union(&b.transformed(&inst.matrix()));
+            }
+        }
+        let diag = scene_bounds.diagonal();
         let diag = if diag.is_finite() && diag > 0.0 { diag } else { 1.0 };
         let key_dir = (-fwd + up * 0.8 - right * 0.6).normalize();
-        let params = GpuParams {
+        let mut params = GpuParams {
             cam_fwd: [fwd.x as f32, fwd.y as f32, fwd.z as f32, tan_or_h as f32],
             cam_right: [right.x as f32, right.y as f32, right.z as f32, w as f32 / h as f32],
             cam_up: [up.x as f32, up.y as f32, up.z as f32, ortho],
@@ -798,7 +886,7 @@ impl RtxRenderer {
                 opts.max_bounces.min(64),
                 u32::from(skybox) | u32::from(env_light_on) << 1 | u32::from(hdri) << 2,
             ],
-            cfg2: [seed as u32, (seed >> 32) as u32, em_count, nl as u32],
+            cfg2: [0, 0, em_count, nl as u32],
             sel: [p_env, p_emis, diag as f32, INDIRECT_CLAMP],
             env_dims: [env_ref.width as f32, env_ref.height as f32, light_scale, 0.0],
             rot_x: v4(rot[0], 0.0),
@@ -817,32 +905,55 @@ impl RtxRenderer {
             ],
             lights,
         };
+        let det_seed = if opts.deterministic { opts.seed } else { 0 };
+        let accum_key = compute_accum_key(&AccumKeyInput {
+            gkey: &self.geom.as_ref().unwrap().key,
+            env_key: self.env.as_ref().and_then(|e| e.key.as_ref()),
+            params_no_seed: &params,
+            deterministic: opts.deterministic,
+            det_seed,
+            gmats: &gmats,
+            infos: &infos,
+            tl_insts: &tl_insts,
+            em: &em,
+        });
 
-        // ---- upload per-frame buffers ----
-        let info_bytes: &[u8] = bytemuck::cast_slice(&infos);
-        let insts_b = self.insts_buf.set(&self.dev, info_bytes, 16)?.descriptor();
-        let mats_b = self.mats_buf.set(&self.dev, bytemuck::cast_slice(&gmats), 16)?.descriptor();
-        let em_dummy = [GpuEmTri::zeroed()];
-        let em_slice: &[GpuEmTri] = if em.is_empty() { &em_dummy } else { &em };
-        let em_b = self.em_buf.set(&self.dev, bytemuck::cast_slice(em_slice), 16)?.descriptor();
-        let ubo_b = {
-            let b = self.ubo_buf.set(&self.dev, bytemuck::bytes_of(&params), 16)?;
-            vk::DescriptorBufferInfo { buffer: b.buf, offset: 0, range: std::mem::size_of::<GpuParams>() as u64 }
-        };
-
-        // ---- TLAS ----
+        // ---- TLAS & targets ----
         let need = tl_insts.len() as u32;
         if self.tlas.as_ref().map(|t| t.capacity() < need).unwrap_or(true) {
             self.tlas = None;
+            self.accum = None;
             self.tlas = Some(Tlas::new(&self.dev, need.max(16))?);
         }
-
-        // ---- targets ----
-        let use_builtin_denoise = opts.raytracing_denoise && self.external.is_none();
+        let use_external_denoiser = opts.raytracing_denoise && self.external.is_some();
+        let use_builtin_denoise = opts.raytracing_denoise && !use_external_denoiser;
         self.ensure_targets(w, h, use_builtin_denoise)?;
+
+        let accum_hit =
+            self.accum.filter(|a| a.key == accum_key && spp >= a.spp && self.tlas.is_some() && self.targets.is_some());
+        let (mut done, seed, need_clear_and_tlas) = match accum_hit {
+            Some(prev) => (prev.spp, prev.seed, false),
+            None => {
+                let seed = if opts.deterministic {
+                    opts.seed
+                } else {
+                    let t = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(0);
+                    opts.seed ^ t.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                };
+                (0, seed, true)
+            }
+        };
+        params.cfg2[0] = seed as u32;
+        params.cfg2[1] = (seed >> 32) as u32;
+
+        // If we are about to trace new samples, clear `self.accum` first so an error mid-trace never leaves stale state.
+        if done < spp {
+            self.accum = None;
+        }
         let geom = self.geom.as_ref().unwrap();
-        let tg = self.targets.as_ref().unwrap();
-        let env_ref = self.env.as_ref().unwrap_or(&self.dummy_env);
         if geom.textures.len() as u32 > self.pipes.max_textures() {
             return Err(RenderError::Unsupported(format!(
                 "scene has {} textures; the device supports at most {} in one descriptor array",
@@ -851,26 +962,38 @@ impl RtxRenderer {
             )));
         }
 
-        // ---- descriptors ----
+        // ---- upload per-frame buffers & RT descriptors (skipped when 0 new rays are needed) ----
         let dev = &self.dev;
         let d = &dev.device;
-        let rt_set = unsafe {
-            d.reset_descriptor_pool(self.pipes.rt_pool, vk::DescriptorPoolResetFlags::empty())
-                .map_err(|e| vk_err("vkResetDescriptorPool", e))?;
-            d.reset_descriptor_pool(self.pipes.cs_pool, vk::DescriptorPoolResetFlags::empty())
-                .map_err(|e| vk_err("vkResetDescriptorPool", e))?;
-            let counts = [geom.textures.len() as u32];
-            let mut var = vk::DescriptorSetVariableDescriptorCountAllocateInfo::default().descriptor_counts(&counts);
-            let layouts = [self.pipes.rt_set_layout];
-            d.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(self.pipes.rt_pool)
-                    .set_layouts(&layouts)
-                    .push_next(&mut var),
-            )
-            .map_err(|e| vk_err("vkAllocateDescriptorSets (rt)", e))?[0]
-        };
-        {
+        let rt_set = if done < spp {
+            let info_bytes: &[u8] = bytemuck::cast_slice(&infos);
+            let insts_b = self.insts_buf.set(dev, info_bytes, 16)?.descriptor();
+            let mats_b = self.mats_buf.set(dev, bytemuck::cast_slice(&gmats), 16)?.descriptor();
+            let em_dummy = [GpuEmTri::zeroed()];
+            let em_slice: &[GpuEmTri] = if em.is_empty() { &em_dummy } else { &em };
+            let em_b = self.em_buf.set(dev, bytemuck::cast_slice(em_slice), 16)?.descriptor();
+            let ubo_b = {
+                let b = self.ubo_buf.set(dev, bytemuck::bytes_of(&params), 16)?;
+                vk::DescriptorBufferInfo { buffer: b.buf, offset: 0, range: std::mem::size_of::<GpuParams>() as u64 }
+            };
+            let geom = self.geom.as_ref().unwrap();
+            let tg = self.targets.as_ref().unwrap();
+            let env_ref = self.env.as_ref().unwrap_or(&self.dummy_env);
+            let set = unsafe {
+                d.reset_descriptor_pool(self.pipes.rt_pool, vk::DescriptorPoolResetFlags::empty())
+                    .map_err(|e| vk_err("vkResetDescriptorPool", e))?;
+                let counts = [geom.textures.len() as u32];
+                let mut var =
+                    vk::DescriptorSetVariableDescriptorCountAllocateInfo::default().descriptor_counts(&counts);
+                let layouts = [self.pipes.rt_set_layout];
+                d.allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(self.pipes.rt_pool)
+                        .set_layouts(&layouts)
+                        .push_next(&mut var),
+                )
+                .map_err(|e| vk_err("vkAllocateDescriptorSets (rt)", e))?[0]
+            };
             let tlas_h = [self.tlas.as_ref().unwrap().accel.handle];
             let mut as_write =
                 vk::WriteDescriptorSetAccelerationStructureKHR::default().acceleration_structures(&tlas_h);
@@ -912,8 +1035,7 @@ impl RtxRenderer {
                 })
                 .collect();
             use vk::DescriptorType as DT;
-            let wr =
-                |b: u32, ty: DT| vk::WriteDescriptorSet::default().dst_set(rt_set).dst_binding(b).descriptor_type(ty);
+            let wr = |b: u32, ty: DT| vk::WriteDescriptorSet::default().dst_set(set).dst_binding(b).descriptor_type(ty);
             let mut as_w = wr(0, DT::ACCELERATION_STRUCTURE_KHR).push_next(&mut as_write);
             as_w.descriptor_count = 1;
             let writes = [
@@ -936,27 +1058,165 @@ impl RtxRenderer {
                 wr(pipelines::RT_BINDING_TEXTURES, DT::COMBINED_IMAGE_SAMPLER).image_info(&tex_infos),
             ];
             unsafe { d.update_descriptor_sets(&writes, &[]) };
-        }
+            Some(set)
+        } else {
+            None
+        };
 
-        // ---- trace ----
-        let t_trace = Instant::now();
+        // ---- post-processing descriptors (prepared up front so the final trace submit can fuse post + copy) ----
+        let tg = self.targets.as_ref().unwrap();
+        let (img_a, img_b) = match &tg.denoise {
+            Some((a, b)) if use_builtin_denoise => (a, b),
+            _ => (&tg.accum, &tg.accum),
+        };
+        let cs_sets = unsafe {
+            d.reset_descriptor_pool(self.pipes.cs_pool, vk::DescriptorPoolResetFlags::empty())
+                .map_err(|e| vk_err("vkResetDescriptorPool", e))?;
+            let layouts = [self.pipes.cs_set_layout; 2];
+            d.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pipes.cs_pool).set_layouts(&layouts),
+            )
+            .map_err(|e| vk_err("vkAllocateDescriptorSets (cs)", e))?
+        };
+        {
+            let img = |i: &Image| {
+                [vk::DescriptorImageInfo {
+                    sampler: vk::Sampler::null(),
+                    image_view: i.view,
+                    image_layout: vk::ImageLayout::GENERAL,
+                }]
+            };
+            let (i_acc, i_alb, i_nrm, i_a, i_b) =
+                (img(&tg.accum), img(&tg.albedo), img(&tg.normal), img(img_a), img(img_b));
+            let out_info = [tg.out.descriptor()];
+            use vk::DescriptorType as DT;
+            let mut writes = Vec::new();
+            for (si, (src, dst)) in [(&i_a, &i_b), (&i_b, &i_a)].into_iter().enumerate() {
+                let set = cs_sets[si];
+                let wr =
+                    |b: u32, ty: DT| vk::WriteDescriptorSet::default().dst_set(set).dst_binding(b).descriptor_type(ty);
+                writes.push(wr(0, DT::STORAGE_IMAGE).image_info(&i_acc));
+                writes.push(wr(1, DT::STORAGE_IMAGE).image_info(&i_alb));
+                writes.push(wr(2, DT::STORAGE_IMAGE).image_info(&i_nrm));
+                writes.push(wr(3, DT::STORAGE_IMAGE).image_info(src));
+                writes.push(wr(4, DT::STORAGE_IMAGE).image_info(dst));
+                writes.push(wr(5, DT::STORAGE_BUFFER).buffer_info(&out_info));
+            }
+            unsafe { d.update_descriptor_sets(&writes, &[]) };
+        }
         let group_x = w.div_ceil(8);
         let group_y = h.div_ceil(8);
-        let mut done = 0u32;
-        let mut batch = 1u32;
+        let tone_mode = match opts.tone_mapping {
+            ToneMapping::None => 0u32,
+            ToneMapping::Aces => 1,
+            ToneMapping::Khronos => 2,
+        };
+        const ATROUS_ITERATIONS: u32 = 5;
+        let record_post = |cb: vk::CommandBuffer, src_stage: vk::PipelineStageFlags, src_access: vk::AccessFlags| {
+            let sync = |cb: vk::CommandBuffer, from: vk::PipelineStageFlags, from_access: vk::AccessFlags| unsafe {
+                d.cmd_pipeline_barrier(
+                    cb,
+                    from,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(from_access)
+                        .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)],
+                    &[],
+                    &[],
+                );
+            };
+            let push = |cb: vk::CommandBuffer, step: u32, flags: u32, sigma: f32| {
+                let pc = ComputePush { a: [w, h, step, flags], b: [1.0 / spp as f32, opts.exposure, sigma, 0.0] };
+                unsafe {
+                    d.cmd_push_constants(
+                        cb,
+                        self.pipes.cs_layout,
+                        vk::ShaderStageFlags::COMPUTE,
+                        0,
+                        bytemuck::bytes_of(&pc),
+                    )
+                };
+            };
+            let bind = |cb: vk::CommandBuffer, pipe: vk::Pipeline, set: vk::DescriptorSet| unsafe {
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pipe);
+                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.cs_layout, 0, &[set], &[]);
+            };
+            let dispatch = |cb: vk::CommandBuffer| unsafe { d.cmd_dispatch(cb, group_x, group_y, 1) };
+            sync(cb, src_stage, src_access);
+            let mut final_set = cs_sets[0];
+            let mut denoise_flag = 0u32;
+            if use_builtin_denoise {
+                // Prefilter writes A through S1 (src B, dst A).
+                bind(cb, self.pipes.pre_pipe, cs_sets[1]);
+                push(cb, 0, 0, 0.0);
+                dispatch(cb);
+                for it in 0..ATROUS_ITERATIONS {
+                    sync(cb, vk::PipelineStageFlags::COMPUTE_SHADER, vk::AccessFlags::SHADER_WRITE);
+                    let set = if it % 2 == 0 { cs_sets[0] } else { cs_sets[1] };
+                    bind(cb, self.pipes.atrous_pipe, set);
+                    push(cb, 1 << it, 0, 3.0);
+                    dispatch(cb);
+                }
+                final_set = if ATROUS_ITERATIONS % 2 == 1 { cs_sets[1] } else { cs_sets[0] };
+                denoise_flag = 1;
+                sync(cb, vk::PipelineStageFlags::COMPUTE_SHADER, vk::AccessFlags::SHADER_WRITE);
+            }
+            bind(cb, self.pipes.tone_pipe, final_set);
+            push(cb, 0, denoise_flag | (tone_mode << 8), 0.0);
+            dispatch(cb);
+            unsafe {
+                d.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    &[],
+                    &[],
+                );
+                d.cmd_copy_buffer(
+                    cb,
+                    tg.out.buf,
+                    tg.readback.buf,
+                    &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: u64::from(w) * u64::from(h) * 8 }],
+                );
+                d.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                    &[],
+                    &[],
+                );
+            }
+        };
+
+        // ---- trace (with fused post-processing + readback copy on the final batch when no external denoiser runs) ----
+        let t_trace = Instant::now();
+        let mut next_ms_per_spp = self.last_ms_per_spp;
+        let mut batch = next_ms_per_spp.map(|per| ((150.0 / per.max(0.05)) as u32).clamp(1, 256)).unwrap_or(1);
         let mut dispatches = 0u32;
+        let mut first_fresh = need_clear_and_tlas;
+        let mut post_ran = false;
         let barrier = vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::SHADER_WRITE)
             .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
         let callable = vk::StridedDeviceAddressRegionKHR::default();
         while done < spp {
             let n = batch.min(spp - done);
+            let fuse_post = done + n == spp && !use_external_denoiser;
+            let rt_set = rt_set.expect("rt_set allocated when done < spp");
             let t_batch = Instant::now();
-            let first = done == 0;
             let tlas = self.tlas.as_mut().unwrap();
             dev.one_shot(|cb| {
                 unsafe {
-                    if first {
+                    if first_fresh {
                         let clear = vk::ClearColorValue { float32: [0.0; 4] };
                         let range = [vkctx::color_range()];
                         for i in [&tg.accum, &tg.albedo, &tg.normal] {
@@ -997,168 +1257,58 @@ impl RtxRenderer {
                             h,
                             1,
                         );
-                        d.cmd_pipeline_barrier(
-                            cb,
-                            vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR,
-                            vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR,
-                            vk::DependencyFlags::empty(),
-                            &[barrier],
-                            &[],
-                            &[],
-                        );
+                        if s + 1 < n {
+                            d.cmd_pipeline_barrier(
+                                cb,
+                                vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR,
+                                vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR,
+                                vk::DependencyFlags::empty(),
+                                &[barrier],
+                                &[],
+                                &[],
+                            );
+                        }
                     }
+                }
+                if fuse_post {
+                    record_post(cb, vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR, vk::AccessFlags::SHADER_WRITE);
                 }
                 Ok(())
             })?;
+            first_fresh = false;
             dispatches += n;
             let per = t_batch.elapsed().as_secs_f64() * 1e3 / f64::from(n);
+            next_ms_per_spp = Some(per);
             batch = ((150.0 / per.max(0.05)) as u32).clamp(1, 256);
             done += n;
+            if fuse_post {
+                post_ran = true;
+            }
         }
-        stats.trace_ms = t_trace.elapsed().as_secs_f64() * 1e3;
+        stats.trace_ms = if dispatches > 0 { t_trace.elapsed().as_secs_f64() * 1e3 } else { 0.0 };
         stats.dispatches = dispatches;
 
-        // ---- post: denoise, tone map, readback ----
+        // ---- post: external denoiser (if any), unfused compute post-pass, CPU readback ----
         let t_post = Instant::now();
         let mut denoised = false;
         let mut external_name: Option<String> = None;
-        if opts.raytracing_denoise {
+        if use_external_denoiser {
             if let Some(ext) = self.external.as_mut() {
                 external_name = Some(ext.name().to_string());
                 run_external_denoiser(dev, tg, ext.as_mut(), w, h, spp)?;
                 denoised = true;
             }
         }
-        // Compute descriptor sets: S0 reads A writes B, S1 reads B writes A. Without denoising both alias the accumulation image.
-        let (img_a, img_b) = match &tg.denoise {
-            Some((a, b)) if use_builtin_denoise => (a, b),
-            _ => (&tg.accum, &tg.accum),
-        };
-        let cs_sets = unsafe {
-            let layouts = [self.pipes.cs_set_layout; 2];
-            d.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pipes.cs_pool).set_layouts(&layouts),
-            )
-            .map_err(|e| vk_err("vkAllocateDescriptorSets (cs)", e))?
-        };
-        {
-            let img = |i: &Image| {
-                [vk::DescriptorImageInfo {
-                    sampler: vk::Sampler::null(),
-                    image_view: i.view,
-                    image_layout: vk::ImageLayout::GENERAL,
-                }]
-            };
-            let (i_acc, i_alb, i_nrm, i_a, i_b) =
-                (img(&tg.accum), img(&tg.albedo), img(&tg.normal), img(img_a), img(img_b));
-            let out_info = [tg.out.descriptor()];
-            use vk::DescriptorType as DT;
-            let mut writes = Vec::new();
-            for (si, (src, dst)) in [(&i_a, &i_b), (&i_b, &i_a)].into_iter().enumerate() {
-                let set = cs_sets[si];
-                let wr =
-                    |b: u32, ty: DT| vk::WriteDescriptorSet::default().dst_set(set).dst_binding(b).descriptor_type(ty);
-                writes.push(wr(0, DT::STORAGE_IMAGE).image_info(&i_acc));
-                writes.push(wr(1, DT::STORAGE_IMAGE).image_info(&i_alb));
-                writes.push(wr(2, DT::STORAGE_IMAGE).image_info(&i_nrm));
-                writes.push(wr(3, DT::STORAGE_IMAGE).image_info(src));
-                writes.push(wr(4, DT::STORAGE_IMAGE).image_info(dst));
-                writes.push(wr(5, DT::STORAGE_BUFFER).buffer_info(&out_info));
-            }
-            unsafe { d.update_descriptor_sets(&writes, &[]) };
+        if !post_ran {
+            dev.one_shot(|cb| {
+                record_post(
+                    cb,
+                    vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR | vk::PipelineStageFlags::TRANSFER,
+                    vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE,
+                );
+                Ok(())
+            })?;
         }
-        let tone_mode = match opts.tone_mapping {
-            ToneMapping::None => 0u32,
-            ToneMapping::Aces => 1,
-            ToneMapping::Khronos => 2,
-        };
-        const ATROUS_ITERATIONS: u32 = 5;
-        dev.one_shot(|cb| {
-            let cs_barrier = vk::MemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::SHADER_WRITE)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
-            let sync = |cb: vk::CommandBuffer, from: vk::PipelineStageFlags| unsafe {
-                d.cmd_pipeline_barrier(
-                    cb,
-                    from,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[cs_barrier],
-                    &[],
-                    &[],
-                );
-            };
-            let push = |cb: vk::CommandBuffer, step: u32, flags: u32, sigma: f32| {
-                let pc = ComputePush { a: [w, h, step, flags], b: [1.0 / spp as f32, opts.exposure, sigma, 0.0] };
-                unsafe {
-                    d.cmd_push_constants(
-                        cb,
-                        self.pipes.cs_layout,
-                        vk::ShaderStageFlags::COMPUTE,
-                        0,
-                        bytemuck::bytes_of(&pc),
-                    )
-                };
-            };
-            let bind = |cb: vk::CommandBuffer, pipe: vk::Pipeline, set: vk::DescriptorSet| unsafe {
-                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pipe);
-                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.pipes.cs_layout, 0, &[set], &[]);
-            };
-            let dispatch = |cb: vk::CommandBuffer| unsafe { d.cmd_dispatch(cb, group_x, group_y, 1) };
-            sync(cb, vk::PipelineStageFlags::RAY_TRACING_SHADER_KHR);
-            let mut final_set = cs_sets[0];
-            let mut denoise_flag = 0u32;
-            if use_builtin_denoise {
-                // Prefilter writes A through S1 (src B, dst A).
-                bind(cb, self.pipes.pre_pipe, cs_sets[1]);
-                push(cb, 0, 0, 0.0);
-                dispatch(cb);
-                for it in 0..ATROUS_ITERATIONS {
-                    sync(cb, vk::PipelineStageFlags::COMPUTE_SHADER);
-                    let set = if it % 2 == 0 { cs_sets[0] } else { cs_sets[1] };
-                    bind(cb, self.pipes.atrous_pipe, set);
-                    push(cb, 1 << it, 0, 3.0);
-                    dispatch(cb);
-                }
-                final_set = if ATROUS_ITERATIONS % 2 == 1 { cs_sets[1] } else { cs_sets[0] };
-                denoise_flag = 1;
-                sync(cb, vk::PipelineStageFlags::COMPUTE_SHADER);
-            }
-            bind(cb, self.pipes.tone_pipe, final_set);
-            push(cb, 0, denoise_flag | (tone_mode << 8), 0.0);
-            dispatch(cb);
-            unsafe {
-                d.cmd_pipeline_barrier(
-                    cb,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
-                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
-                    &[],
-                    &[],
-                );
-                d.cmd_copy_buffer(
-                    cb,
-                    tg.out.buf,
-                    tg.readback.buf,
-                    &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: u64::from(w) * u64::from(h) * 8 }],
-                );
-                d.cmd_pipeline_barrier(
-                    cb,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
-                    &[],
-                    &[],
-                );
-            }
-            Ok(())
-        })?;
         if use_builtin_denoise {
             denoised = true;
             approx.push("edge-avoiding à-trous denoiser (spatial)".into());
@@ -1192,6 +1342,9 @@ impl RtxRenderer {
         }
         stats.post_ms = t_post.elapsed().as_secs_f64() * 1e3;
         stats.total_ms = t_total.elapsed().as_secs_f64() * 1e3;
+        self.last_ms_per_spp = next_ms_per_spp;
+        // `run_external_denoiser` overwrites `tg.accum` in-place, so invalidate the raw accumulation cache when it ran.
+        self.accum = if use_external_denoiser { None } else { Some(AccumState { key: accum_key, spp, seed }) };
         let meta = FrameMeta {
             backend: "rtx-pathtracer".into(),
             samples: spp,

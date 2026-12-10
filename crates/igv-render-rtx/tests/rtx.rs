@@ -443,3 +443,148 @@ fn khr_texture_transform_remaps_uvs() {
     drop(r);
     assert_no_validation_errors();
 }
+
+#[test]
+fn progressive_accumulation_matches_oneshot_and_skips_retrace_on_post_change() {
+    let Some((_g, mut r)) = renderer() else { return };
+    let scene = cornell_box();
+    let cam = cornell_camera();
+
+    // Progressive 2 -> 4 -> 8 must trace only the delta samples (2, 2, 4) and match a fresh 8 spp render bit-for-bit.
+    let mut o = opts(96, 96, 2);
+    let _ = r.render(&scene, &cam, &o).expect("spp 2");
+    assert_eq!(r.last_stats().dispatches, 2);
+
+    o.raytracing_samples = 4;
+    let _ = r.render(&scene, &cam, &o).expect("spp 4");
+    assert_eq!(r.last_stats().dispatches, 2, "4 spp after 2 spp must trace only 2 new samples");
+
+    o.raytracing_samples = 8;
+    let prog = r.render(&scene, &cam, &o).expect("spp 8 progressive");
+    assert_eq!(r.last_stats().dispatches, 4, "8 spp after 4 spp must trace only 4 new samples");
+
+    // Toggling denoise, tone mapping, or exposure at the same sample count must trace 0 rays.
+    let mut o_den = o.clone();
+    o_den.raytracing_denoise = true;
+    let den = r.render(&scene, &cam, &o_den).expect("spp 8 denoised");
+    assert_eq!(r.last_stats().dispatches, 0, "enabling denoise must reuse cached accumulation");
+    assert!(den.meta.denoised);
+    assert_ne!(den.image.hash(), prog.image.hash());
+
+    let mut o_exp = o.clone();
+    o_exp.exposure = 1.0;
+    let exp = r.render(&scene, &cam, &o_exp).expect("spp 8 exposure");
+    assert_eq!(r.last_stats().dispatches, 0, "changing exposure must reuse cached accumulation");
+    assert_ne!(exp.image.hash(), prog.image.hash());
+
+    // Moving the camera must invalidate accumulation and trace all 8 samples again.
+    let mut cam_moved = cam;
+    cam_moved.eye[0] += 0.25;
+    let _ = r.render(&scene, &cam_moved, &o).expect("moved camera");
+    assert_eq!(r.last_stats().dispatches, 8, "moving camera must reset accumulation");
+
+    // Compare progressive 8 spp against a fresh one-shot 8 spp renderer: must be bit-identical.
+    drop(r);
+    let (_g2, mut r2) = renderer_again();
+    let oneshot = r2.render(&scene, &cam, &o).expect("spp 8 oneshot");
+    assert_eq!(r2.last_stats().dispatches, 8);
+    assert_eq!(
+        prog.image.hash(),
+        oneshot.image.hash(),
+        "progressive 2->4->8 accumulation must be bit-identical to one-shot 8 spp"
+    );
+    drop(r2);
+    assert_no_validation_errors();
+}
+
+/// Release-mode benchmark for RTX interactive orbit (2 spp), progressive accumulation (2->4->8->16->32->64 spp),
+/// and 0-ray post-process toggles at 1920x1080. Run with:
+/// `cargo test -p igv-render-rtx --release --test rtx rtx_interactive_and_progressive_bench -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn rtx_interactive_and_progressive_bench() {
+    let Some((_g, mut r)) = renderer() else { return };
+    println!("RTX benchmark on {} (validation: {})", r.device_name(), r.validation_enabled());
+    println!(
+        "| Scenario | BLAS ms | Orbit 2spp+den ms (FPS) | Prog 2->64spp ms (64 rays) | 1-shot 64spp ms | 0-ray toggle ms |"
+    );
+    println!("|---|---|---|---|---|---|");
+
+    let run_case = |r: &mut igv_render_rtx::RtxRenderer, label: &str, scene: &Scene, base_cam: &Camera| {
+        let mut o = opts(1920, 1080, 2);
+        o.raytracing_denoise = true;
+        o.max_bounces = 4;
+
+        // Cold geometry build + warmup.
+        let _ = r.render(scene, base_cam, &o).expect("warmup");
+        let blas_ms = r.last_stats().geometry_build_ms;
+
+        // Interactive orbit (10 camera positions, 2 spp denoised each -> fresh TLAS + 2 spp + denoise + readback).
+        let mut orbit_ms = Vec::new();
+        for i in 0..10u32 {
+            let mut cam = *base_cam;
+            let ang = f64::from(i + 1) * 0.08;
+            let rel = glam::DVec3::from(base_cam.eye) - glam::DVec3::from(base_cam.target);
+            let rot = glam::DQuat::from_rotation_y(ang).mul_vec3(rel);
+            cam.eye = (glam::DVec3::from(base_cam.target) + rot).to_array();
+            let t = std::time::Instant::now();
+            let _ = r.render(scene, &cam, &o).expect("orbit");
+            orbit_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        orbit_ms.sort_by(f64::total_cmp);
+        let orbit_med = orbit_ms[orbit_ms.len() / 2];
+
+        // Progressive refinement 2 -> 4 -> 8 -> 16 -> 32 -> 64 on base_cam.
+        let mut total_dispatches = 0u32;
+        let t_prog = std::time::Instant::now();
+        for spp in [2u32, 4, 8, 16, 32, 64] {
+            o.raytracing_samples = spp;
+            let _ = r.render(scene, base_cam, &o).expect("prog");
+            total_dispatches += r.last_stats().dispatches;
+        }
+        let prog_ms = t_prog.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(total_dispatches, 64, "progressive 2->64 must trace exactly 64 samples total");
+
+        // 0-ray post-process toggle (denoise off / exposure change at 64 spp).
+        o.raytracing_samples = 64;
+        o.exposure = 0.5;
+        let t_toggle = std::time::Instant::now();
+        let _ = r.render(scene, base_cam, &o).expect("toggle");
+        let toggle_ms = t_toggle.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(r.last_stats().dispatches, 0);
+
+        // Compare against one-shot 64 spp on a shifted camera (forces clean trace from 0..64).
+        let mut cam_os = *base_cam;
+        cam_os.eye[0] += 0.01;
+        o.exposure = 0.0;
+        let t_os = std::time::Instant::now();
+        let _ = r.render(scene, &cam_os, &o).expect("oneshot 64");
+        let os_ms = t_os.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(r.last_stats().dispatches, 64);
+
+        println!(
+            "| {label} | {blas_ms:.1} | {orbit_med:.2} ({:.0} FPS) | {prog_ms:.1} | {os_ms:.1} | {toggle_ms:.2} |",
+            1000.0 / orbit_med
+        );
+    };
+
+    let cb = cornell_box();
+    let cb_cam = cornell_camera();
+    run_case(&mut r, "cornell_box_gi", &cb, &cb_cam);
+
+    let mut s1m = Scene::new("million");
+    s1m.materials.push(mat([0.7, 0.75, 0.8], 0.5, 0.0));
+    s1m.add_mesh(grid_mesh(1_000_000), Some(0));
+    let b = s1m.bounds();
+    let cam1m = Camera::default_for(&b, [0.0, 1.0, 0.0]);
+    run_case(&mut r, "grid_1M_tris", &s1m, &cam1m);
+
+    // Measure warm-cache pipeline init time on a fresh RtxRenderer.
+    drop(r);
+    let t_init = std::time::Instant::now();
+    let (_g2, r2) = renderer_again();
+    let init_ms = t_init.elapsed().as_secs_f64() * 1e3;
+    println!("Warm-cache RtxRenderer::new(): {init_ms:.1} ms");
+    drop(r2);
+    assert_no_validation_errors();
+}

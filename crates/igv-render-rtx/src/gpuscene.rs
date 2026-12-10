@@ -6,7 +6,7 @@ use crate::env::upload_to_image;
 use crate::vkctx::Buffer;
 use crate::vkctx::{DevShared, Image, upload_buffer};
 use ash::vk;
-use igv_scene::{RenderError, Scene};
+use igv_scene::{Aabb, RenderError, Scene};
 use std::sync::Arc;
 
 pub const MF_HAS_NORMALS: u32 = 1;
@@ -20,6 +20,7 @@ pub struct MeshGpu {
     pub index_base: u32,
     pub flags: u32,
     pub tris: u32,
+    pub bounds: Aabb,
     pub blas: Option<Accel>,
 }
 
@@ -27,12 +28,14 @@ pub struct PointsGpu {
     pub aabb_base: u32,
     pub count: u32,
     pub has_colors: bool,
+    pub bounds: Aabb,
     pub blas: Option<Accel>,
 }
 
 pub struct SplatsGpu {
     pub base: u32,
     pub count: u32,
+    pub bounds: Aabb,
     pub blas: Option<Accel>,
 }
 
@@ -197,6 +200,7 @@ impl GpuGeometry {
                 index_base: ib as u32,
                 flags,
                 tris: if usable { (m.indices.len() / 3) as u32 } else { 0 },
+                bounds: m.bounds(),
                 blas: None,
             });
         }
@@ -283,6 +287,7 @@ impl GpuGeometry {
                 aabb_base: total_p as u32,
                 count: p.positions.len() as u32,
                 has_colors,
+                bounds: p.bounds(),
                 blas: None,
             });
             total_p += p.positions.len() as u64;
@@ -364,7 +369,7 @@ impl GpuGeometry {
                 .min(sp.rotations.len())
                 .min(sp.opacities.len())
                 .min(sp.colors.len());
-            splats.push(SplatsGpu { base: total_sp as u32, count: n as u32, blas: None });
+            splats.push(SplatsGpu { base: total_sp as u32, count: n as u32, bounds: sp.bounds(), blas: None });
             total_sp += n as u64;
         }
         let splat_data = upload_buffer(
