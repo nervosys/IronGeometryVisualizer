@@ -5,6 +5,7 @@
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
 mod fluidx3d;
+pub mod img;
 mod material;
 mod mesh;
 mod physicality;
@@ -84,6 +85,15 @@ impl ConverterLoader {
         {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
+        }
+        if let Some(hint) = forced {
+            if let Some((fmt_name, fmt)) = img::format_for_hint(hint) {
+                let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+                return img::load(path, &bytes, fmt_name, fmt, Some(hint));
+            }
+        } else if let Some((fmt_name, fmt)) = img::format_for_path(path) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return img::load(path, &bytes, fmt_name, fmt, None);
         }
         if forced.is_none() {
             if let Some(scene) = load_binary_stl(path) {
@@ -235,6 +245,7 @@ impl Loader for ConverterLoader {
                 carries: "Structured flow fields".into(),
             },
         ]);
+        out.extend(img::format_infos());
         out
     }
 }

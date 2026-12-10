@@ -74,7 +74,7 @@ fn pick_files_platform() -> Result<Vec<String>, String> {
         fn CommDlgExtendedError() -> u32;
     }
 
-    let filter: Vec<u16> = "3D Models & Data\0*.stl;*.obj;*.ply;*.gltf;*.glb;*.step;*.stp;*.iges;*.igs;*.brep;*.vtk;*.vtp;*.vtu;*.vtm;*.usd;*.usda;*.usdc;*.usdz;*.fbx;*.dae;*.3ds;*.3mf;*.dxf;*.off;*.pcd;*.splat;*.spz;*.hdr;*.exr\0All Files (*.*)\0*.*\0\0"
+    let filter: Vec<u16> = "3D Models, Data & Images\0*.stl;*.obj;*.ply;*.gltf;*.glb;*.step;*.stp;*.iges;*.igs;*.brep;*.vtk;*.vtp;*.vtu;*.vtm;*.usd;*.usda;*.usdc;*.usdz;*.fbx;*.dae;*.3ds;*.3mf;*.dxf;*.off;*.pcd;*.splat;*.spz;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.webp;*.tif;*.tiff;*.hdr;*.exr\0All Files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
     let title: Vec<u16> = "Open 3D File\0".encode_utf16().collect();

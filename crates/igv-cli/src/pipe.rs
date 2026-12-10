@@ -20,12 +20,20 @@ pub fn extension_for(bytes: &[u8], hint: Option<&str>) -> Result<String, String>
         if !Format::candidates_for_extension(&h.to_ascii_lowercase()).is_empty() {
             return Ok(h.to_ascii_lowercase());
         }
+        if let Some(ext) = igv_load::img::extension_for_hint(h) {
+            return Ok(ext.to_string());
+        }
         return Err(format!("--force-reader: unknown reader '{h}' (see --list-formats)"));
     }
     let head = &bytes[..bytes.len().min(SNIFF_BYTES)];
     match iron_formats::detect(head, None) {
         Ok(d) => Ok(d.format.extension().to_string()),
-        Err(e) => Err(format!("cannot tell the format of the data on stdin ({e}); give --force-reader=<format>")),
+        Err(e) => {
+            if let Some(ext) = igv_load::img::sniff_extension(bytes) {
+                return Ok(ext.to_string());
+            }
+            Err(format!("cannot tell the format of the data on stdin ({e}); give --force-reader=<format>"))
+        }
     }
 }
 
@@ -90,6 +98,8 @@ mod tests {
         assert_eq!(extension_for(b"x", Some("glb")).unwrap(), "glb");
         assert_eq!(extension_for(b"x", Some(".OBJ")).unwrap(), "obj");
         assert_eq!(extension_for(b"x", Some("step")).unwrap(), "step");
+        assert_eq!(extension_for(b"x", Some("png")).unwrap(), "png");
+        assert_eq!(extension_for(b"x", Some("exr")).unwrap(), "exr");
         assert!(extension_for(b"x", Some("nonsense")).is_err());
     }
 
@@ -99,6 +109,8 @@ mod tests {
         assert_eq!(ext, "stl");
         let glb = b"glTF\x02\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00JSON\x00\x00\x00\x00";
         assert_eq!(extension_for(glb, None).unwrap(), "glb");
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00";
+        assert_eq!(extension_for(png, None).unwrap(), "png");
         // A hint overrides the content.
         assert_eq!(extension_for(ASCII_STL, Some("obj")).unwrap(), "obj");
     }
