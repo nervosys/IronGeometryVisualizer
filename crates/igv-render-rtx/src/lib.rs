@@ -127,6 +127,8 @@ pub struct RenderStats {
     pub triangles: u64,
     pub instances: u32,
     pub rebuilt_geometry: bool,
+    /// True when mesh BLASes were refit in place (`UPDATE` mode) instead of rebuilt from scratch.
+    pub refit_blas: bool,
     /// Splats drawn by the compositing pass (after culling).
     pub splats: u64,
 }
@@ -528,17 +530,25 @@ impl RtxRenderer {
             ));
         }
 
-        // ---- geometry cache ----
+        // ---- geometry cache (full build or fast in-place BLAS refit when only mesh vertices deformed) ----
         let key = GeomKey::of(scene, opts.point_size);
         if self.geom.as_ref().map(|g| g.key != key).unwrap_or(true) {
             let t = Instant::now();
-            self.geom = None;
-            self.tlas = None;
-            self.accum = None;
-            self.last_ms_per_spp = None;
-            self.geom = Some(GpuGeometry::build(&self.dev, scene, opts.point_size)?);
-            stats.geometry_build_ms = t.elapsed().as_secs_f64() * 1e3;
-            stats.rebuilt_geometry = true;
+            let same_topo = self.geom.as_ref().is_some_and(|g| g.matches_mesh_topology(scene, opts.point_size));
+            if same_topo && self.geom.as_ref().is_some_and(|g| g.updatable) {
+                self.accum = None;
+                self.geom.as_mut().unwrap().refit_meshes(&self.dev, scene, key)?;
+                stats.geometry_build_ms = t.elapsed().as_secs_f64() * 1e3;
+                stats.refit_blas = true;
+            } else {
+                self.geom = None;
+                self.tlas = None;
+                self.accum = None;
+                self.last_ms_per_spp = None;
+                self.geom = Some(GpuGeometry::build_with_update(&self.dev, scene, opts.point_size, same_topo)?);
+                stats.geometry_build_ms = t.elapsed().as_secs_f64() * 1e3;
+                stats.rebuilt_geometry = true;
+            }
         }
         let geom = self.geom.as_ref().unwrap();
         approx.extend(geom.notes.iter().cloned());

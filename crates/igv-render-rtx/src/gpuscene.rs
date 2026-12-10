@@ -1,11 +1,12 @@
 //! Static GPU representation of a scene: packed vertex/index buffers, textures, point AABBs and BLAS per geometry.
 //! Rebuilt only when the scene's geometry cache key changes.
 
-use crate::accel::{Accel, BlasGeom, build_blas_batch};
+use crate::accel::{Accel, BlasGeom, build_blas_batch_with_options, record_refit_blas_batch};
 use crate::env::upload_to_image;
 use crate::vkctx::Buffer;
 use crate::vkctx::{DevShared, Image, upload_buffer};
 use ash::vk;
+use gpu_allocator::MemoryLocation;
 use igv_scene::{Aabb, RenderError, Scene};
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ pub const VERTEX_STRIDE: u64 = 64;
 
 pub struct MeshGpu {
     pub vertex_base: u32,
+    pub vertex_count: u32,
     pub index_base: u32,
     pub flags: u32,
     pub tris: u32,
@@ -156,15 +158,122 @@ pub struct GpuGeometry {
     pub textures: Vec<Image>,
     /// Human-readable notes about data that had to be repaired or skipped.
     pub notes: Vec<String>,
+    /// True when mesh BLASes were built with `ALLOW_UPDATE` so deformed vertex frames can refit in place.
+    pub updatable: bool,
+    topology_hash: u64,
+    update_scratch: Option<Buffer>,
+    verts_staging: Option<Buffer>,
+}
+
+fn mesh_flags(m: &igv_scene::MeshData) -> u32 {
+    let has = |n: Option<usize>| n == Some(m.positions.len());
+    let mut flags = 0;
+    if has(m.normals.as_ref().map(Vec::len)) {
+        flags |= MF_HAS_NORMALS;
+    }
+    if has(m.uvs.as_ref().map(Vec::len)) {
+        flags |= MF_HAS_UV;
+    }
+    if has(m.colors.as_ref().map(Vec::len)) {
+        flags |= MF_HAS_COLORS;
+    }
+    if has(m.tangents.as_ref().map(Vec::len)) {
+        flags |= MF_HAS_TANGENTS;
+    }
+    flags
+}
+
+/// Fingerprint of everything that must stay identical for an in-place mesh BLAS refit (`UPDATE` mode):
+/// mesh counts, per-mesh vertex/index counts, attribute presence flags, index buffers, points, splats, textures, and `point_size`.
+fn mesh_topology_hash(scene: &Scene, point_size: f32) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    h = fnv_step(h, scene.meshes.len() as u64);
+    for m in &scene.meshes {
+        h = fnv_step(h, m.positions.len() as u64);
+        h = fnv_step(h, m.indices.len() as u64);
+        h = fnv_step(h, u64::from(mesh_flags(m)));
+        for &idx in &m.indices {
+            h = fnv_step(h, u64::from(idx));
+        }
+    }
+    h = fnv_step(h, scene.points.len() as u64);
+    for p in &scene.points {
+        h = fnv_step(h, p.positions.len() as u64);
+        let stride = (p.positions.len() / 128).max(1);
+        for q in p.positions.iter().step_by(stride) {
+            for c in q {
+                h = fnv_step(h, u64::from(c.to_bits()));
+            }
+        }
+        h = fnv_step(h, u64::from(p.colors.is_some()));
+    }
+    h = fnv_step(h, scene.splats.len() as u64);
+    for sp in &scene.splats {
+        let n = sp
+            .positions
+            .len()
+            .min(sp.scales.len())
+            .min(sp.rotations.len())
+            .min(sp.opacities.len())
+            .min(sp.colors.len());
+        h = fnv_step(h, n as u64);
+        let stride = (n / 128).max(1);
+        for i in (0..n).step_by(stride) {
+            for c in sp.positions[i].into_iter().chain(sp.scales[i]).chain(sp.rotations[i]).chain(sp.colors[i]) {
+                h = fnv_step(h, u64::from(c.to_bits()));
+            }
+            h = fnv_step(h, u64::from(sp.opacities[i].to_bits()));
+        }
+        for c in sp.origin {
+            h = fnv_step(h, c.to_bits());
+        }
+    }
+    h = fnv_step(h, scene.textures.len() as u64);
+    for t in &scene.textures {
+        h = fnv_step(h, u64::from(t.width) << 32 | u64::from(t.height));
+        h = fnv_step(h, t.rgba8.len() as u64);
+        let stride = (t.rgba8.len() / 256).max(1);
+        for b in t.rgba8.iter().step_by(stride) {
+            h = fnv_step(h, u64::from(*b));
+        }
+        h = fnv_step(h, u64::from(t.srgb));
+    }
+    fnv_step(h, u64::from(point_size.to_bits()))
 }
 
 fn pack_vertex(out: &mut [u8], v: [f32; 16]) {
     out.copy_from_slice(bytemuck::cast_slice(&v));
 }
 
+fn pack_all_mesh_vertices(scene: &Scene, meshes: &[MeshGpu], dst: &mut [u8]) {
+    for (m, g) in scene.meshes.iter().zip(meshes) {
+        if g.tris == 0 {
+            continue;
+        }
+        let base = g.vertex_base as usize * VERTEX_STRIDE as usize;
+        for (i, p) in m.positions.iter().enumerate() {
+            let n = if g.flags & MF_HAS_NORMALS != 0 { m.normals.as_ref().unwrap()[i] } else { [0.0; 3] };
+            let uv = if g.flags & MF_HAS_UV != 0 { m.uvs.as_ref().unwrap()[i] } else { [0.0; 2] };
+            let t = if g.flags & MF_HAS_TANGENTS != 0 { m.tangents.as_ref().unwrap()[i] } else { [0.0; 4] };
+            let c = if g.flags & MF_HAS_COLORS != 0 { m.colors.as_ref().unwrap()[i] } else { [1.0; 4] };
+            let o = base + i * VERTEX_STRIDE as usize;
+            pack_vertex(
+                &mut dst[o..o + 64],
+                [p[0], p[1], p[2], uv[0], n[0], n[1], n[2], uv[1], t[0], t[1], t[2], t[3], c[0], c[1], c[2], c[3]],
+            );
+        }
+    }
+}
+
 impl GpuGeometry {
-    pub fn build(dev: &Arc<DevShared>, scene: &Scene, point_size: f32) -> Result<GpuGeometry, RenderError> {
+    pub fn build_with_update(
+        dev: &Arc<DevShared>,
+        scene: &Scene,
+        point_size: f32,
+        allow_update: bool,
+    ) -> Result<GpuGeometry, RenderError> {
         let key = GeomKey::of(scene, point_size);
+        let topology_hash = mesh_topology_hash(scene, point_size);
         let mut notes = Vec::new();
 
         // ---- meshes ----
@@ -181,22 +290,10 @@ impl GpuGeometry {
             if total_v > u64::from(u32::MAX) / 2 || total_i > u64::from(u32::MAX) / 2 {
                 return Err(RenderError::Unsupported("scene exceeds 2^31 vertices or indices".into()));
             }
-            let has = |n: Option<usize>| n == Some(m.positions.len());
-            let mut flags = 0;
-            if has(m.normals.as_ref().map(Vec::len)) {
-                flags |= MF_HAS_NORMALS;
-            }
-            if has(m.uvs.as_ref().map(Vec::len)) {
-                flags |= MF_HAS_UV;
-            }
-            if has(m.colors.as_ref().map(Vec::len)) {
-                flags |= MF_HAS_COLORS;
-            }
-            if has(m.tangents.as_ref().map(Vec::len)) {
-                flags |= MF_HAS_TANGENTS;
-            }
+            let flags = mesh_flags(m);
             meshes.push(MeshGpu {
                 vertex_base: vb as u32,
+                vertex_count: if usable { m.positions.len() as u32 } else { 0 },
                 index_base: ib as u32,
                 flags,
                 tris: if usable { (m.indices.len() / 3) as u32 } else { 0 },
@@ -223,28 +320,7 @@ impl GpuGeometry {
                 | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
             "vertices",
             16,
-            |dst| {
-                for (m, g) in scene.meshes.iter().zip(&meshes) {
-                    if g.tris == 0 {
-                        continue;
-                    }
-                    let base = g.vertex_base as usize * VERTEX_STRIDE as usize;
-                    for (i, p) in m.positions.iter().enumerate() {
-                        let n = if g.flags & MF_HAS_NORMALS != 0 { m.normals.as_ref().unwrap()[i] } else { [0.0; 3] };
-                        let uv = if g.flags & MF_HAS_UV != 0 { m.uvs.as_ref().unwrap()[i] } else { [0.0; 2] };
-                        let t = if g.flags & MF_HAS_TANGENTS != 0 { m.tangents.as_ref().unwrap()[i] } else { [0.0; 4] };
-                        let c = if g.flags & MF_HAS_COLORS != 0 { m.colors.as_ref().unwrap()[i] } else { [1.0; 4] };
-                        let o = base + i * VERTEX_STRIDE as usize;
-                        pack_vertex(
-                            &mut dst[o..o + 64],
-                            [
-                                p[0], p[1], p[2], uv[0], n[0], n[1], n[2], uv[1], t[0], t[1], t[2], t[3], c[0], c[1],
-                                c[2], c[3],
-                            ],
-                        );
-                    }
-                }
-            },
+            |dst| pack_all_mesh_vertices(scene, &meshes, dst),
         )?;
         let indices = upload_buffer(
             dev,
@@ -510,7 +586,7 @@ impl GpuGeometry {
                 slots.push(Slot::Splats(i));
             }
         }
-        let built = build_blas_batch(dev, &inputs)?;
+        let (built, update_scratch) = build_blas_batch_with_options(dev, &inputs, allow_update)?;
         for (slot, a) in slots.into_iter().zip(built) {
             match slot {
                 Slot::Mesh(i) => meshes[i].blas = Some(a),
@@ -518,6 +594,104 @@ impl GpuGeometry {
                 Slot::Splats(i) => splats[i].blas = Some(a),
             }
         }
-        Ok(GpuGeometry { key, verts, indices, aabbs, pcolors, splat_data, meshes, points, splats, textures, notes })
+        let verts_staging = if allow_update && vbytes > 0 {
+            Some(Buffer::new(
+                dev,
+                vbytes.max(16),
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryLocation::CpuToGpu,
+                "vertices refit staging",
+                16,
+            )?)
+        } else {
+            None
+        };
+        Ok(GpuGeometry {
+            key,
+            verts,
+            indices,
+            aabbs,
+            pcolors,
+            splat_data,
+            meshes,
+            points,
+            splats,
+            textures,
+            notes,
+            updatable: allow_update,
+            topology_hash,
+            update_scratch,
+            verts_staging,
+        })
+    }
+
+    /// True when `scene` has at least one triangle mesh and the exact same mesh topology, point/splat/texture layout,
+    /// and `point_size` as this cached geometry (only mesh vertex positions/normals/attributes changed).
+    pub fn matches_mesh_topology(&self, scene: &Scene, point_size: f32) -> bool {
+        if scene.meshes.is_empty() || self.meshes.len() != scene.meshes.len() {
+            return false;
+        }
+        if !self.meshes.iter().any(|m| m.tris > 0) {
+            return false;
+        }
+        mesh_topology_hash(scene, point_size) == self.topology_hash
+    }
+
+    /// Upload deformed mesh vertices and refit all mesh BLASes in place (`UPDATE` mode) in one GPU submission with
+    /// zero buffer allocations.
+    pub fn refit_meshes(&mut self, dev: &Arc<DevShared>, scene: &Scene, new_key: GeomKey) -> Result<(), RenderError> {
+        let staging = self.verts_staging.as_mut().expect("verts_staging allocated when updatable");
+        let scratch = self.update_scratch.as_ref().expect("update_scratch allocated when updatable");
+        {
+            let dst = staging.mapped_mut()?;
+            pack_all_mesh_vertices(scene, &self.meshes, dst);
+        }
+        let mut items: Vec<(vk::AccelerationStructureKHR, BlasGeom)> = Vec::new();
+        for (m, g) in scene.meshes.iter().zip(self.meshes.iter_mut()) {
+            g.bounds = m.bounds();
+            if g.tris > 0
+                && let Some(blas) = &g.blas
+            {
+                items.push((
+                    blas.handle,
+                    BlasGeom::Triangles {
+                        vertex_addr: self.verts.addr + u64::from(g.vertex_base) * VERTEX_STRIDE,
+                        vertex_count: g.vertex_count,
+                        vertex_stride: VERTEX_STRIDE,
+                        index_addr: self.indices.addr + u64::from(g.index_base) * 4,
+                        tri_count: g.tris,
+                    },
+                ));
+            }
+        }
+        let copy_size = staging.size.min(self.verts.size);
+        let staging_buf = staging.buf;
+        let verts_buf = self.verts.buf;
+        dev.one_shot(|cb| {
+            unsafe {
+                dev.device.cmd_copy_buffer(
+                    cb,
+                    staging_buf,
+                    verts_buf,
+                    &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: copy_size }],
+                );
+                let b = vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ);
+                dev.device.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
+                    vk::DependencyFlags::empty(),
+                    &[b],
+                    &[],
+                    &[],
+                );
+            }
+            record_refit_blas_batch(dev, cb, &items, scratch);
+            Ok(())
+        })?;
+        self.key = new_key;
+        Ok(())
     }
 }
