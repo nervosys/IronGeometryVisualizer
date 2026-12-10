@@ -274,8 +274,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 ### M6: animation (phase 5)
 
 - [x] Transform animation tracks & glTF 2.0 / GLB extraction (`igv-scene/src/animation.rs`, `igv-load/src/gltf_extra.rs`): `STEP`, `LINEAR` (shortest-arc quaternion slerp), and `CUBICSPLINE` Hermite TRS channels driving `Scene::nodes`, `Scene::instances`, and animated `Scene::cameras` on both `wgpu` and `rtx` (verified on `BoxAnimated.gltf`, `InterpolationTest.glb` 9 clips, `CameraAnimated.glb`, `BoxAnimated_invalid_animation.gltf`).
-- [ ] Load glTF skinning and morph targets, starting with the static pose (a phase 3 gap). RiggedSimple.usdz posing
-      is in the converter's queue.
+- [x] Load glTF skinning and morph targets, starting with the static pose (a phase 3 gap): `igv-scene` (`SkinBinding`, `MorphBinding`, `MorphTarget`, `ChannelPath::Weights`) and `igv-load` (`gltf_extra.rs` with sparse accessor support, vertex-remap preservation, shared-mesh de-aliasing, and rest-pose evaluation) implement glTF 2.0 linear blend skinning (arbitrary bone counts, verified up to 254 bones / depth 255 in `tube_254bones.glb`), morph targets (rest weights + animated `weights` clips in `SimpleMorph.gltf`), and animated rigs (`SimpleSkin.gltf`, `RiggedFigure.glb`) on both `wgpu` and `rtx` (immediate Frame-2 BLAS refit). RiggedSimple.usdz posing remains in the converter's queue.
 - [x] Playback: play, pause, backward, seek, cycle, and speed (`--animation-autoplay`, `--animation-indices`, `--animation-speed-factor`, `--animation-time`,
       `--frame-rate`, `--animation-progress`), plus Space, Ctrl + Shift + Space, and W (`cycle_animation`), covering both snapshot groups (M8 4D) and glTF/GLB document animation clips.
 - [x] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames: `jump_to_frame`, `jump_to_keyframe`, and `{frame}` / `{frame:W}` in `--output` work across both snapshot/file-group sequences and glTF/GLB document animation clips starting at `--animation-time`.
@@ -283,7 +282,7 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
       `build_blas_batch_with_options` + `record_refit_blas_batch` in-place `UPDATE` mode with reusable scratch/staging
       buffers when mesh topology is unchanged and vertices deform; `self.accum = None` resets accumulation cleanly;
       verified with Vulkan sync validation in `blas_refit_updates_deforming_mesh_and_resets_accumulation`).
-- [ ] `--armature` and Shift + A.
+- [x] `--armature` and Shift + A (`RenderOptions.armature`, `render.armature.enable`, unoccluded white bone overlay in `igv-render-wgpu` via `PipeKey::LinesOverlay`, honest approximation note in `igv-render-rtx`).
 - [ ] COLLADA lights (animatedLights.dae, dE 8.6): converter document model first, then igv.
 - [x] Colouring range across time steps: the `coloring_range` command and `--coloring-range-mode` (per snapshot,
       fixed, or the union over the snapshots of a series, grown as they load as F3D does, or computed at once with

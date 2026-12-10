@@ -22,8 +22,8 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Partial | Todo |
 |---|---:|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 130 | 123 | 1 | 6 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 75 | 0 | 1 |
+| 1. Options (`03-OPTIONS.md`) | 130 | 124 | 1 | 5 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 76 | 0 | 0 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 29 supported (`yes`: 21 converter + 8 image via `igv-load`) | — | 24 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 22 | 1 | 1 |
@@ -31,7 +31,7 @@ Sources (read-only):
 
 Counts are the number of table rows in this file, verified by script after writing (`Mapped + Partial + Todo = Total rows`).
 
-Of the 6 todo options, 3 are plugin options marked `n/a`.
+Of the 5 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -86,7 +86,7 @@ Of the 6 todo options, 3 are plugin options marked `n/a`.
 | `--grid-absolute` | bool, false | `--grid-absolute` (`grid_absolute`) | 1 | mapped |
 | `--axes-grid` | bool, false | `--axes-grid` (`axes_grid`): five-division gridlines on the three back faces of the model's bounds, depth tested, with tick values and X/Y/Z axis names on silhouette edges at the gridline ends; the window draws the text with egui, offscreen frames with the built-in bitmap font, both from the same anchors and box placement (`--font-color`, `--font-scale`, `--backdrop-color`, `--backdrop-opacity`; see note 24) | 1 | mapped |
 | `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
-| `--armature` | bool, false | — | 3 | todo |
+| `--armature` | bool, false | `--armature` (`RenderOptions.armature`, `render.armature.enable`, Shift + A): draws unoccluded white skeleton bone overlays on skinned glTF/GLB meshes in wgpu (RTX records an omission note in `FrameMeta.approximations`) | 3 | mapped |
 | `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key, `scene.camera.index`, and `Scene::cameras` from glTF/GLB perspective & orthographic cameras, including animated camera nodes) | 3 | mapped |
 | `-k`, `--interaction-style=<default/trackball/2d>` | string, `default` | `RenderOptions.interaction_style` (`InteractionStyle`; CLI `-k` / `--interaction-style`, config key `interaction-style`, `cycle_interactor_style`) | 5 | mapped |
 | `--invert-zoom` | bool, false | `RenderOptions.invert_zoom` (`interactor.invert_zoom`; inverts the right-button drag, `input.rs` `PointerMode`) | 5 | mapped |
@@ -270,7 +270,7 @@ Of the 6 todo options, 3 are plugin options marked `n/a`.
 | Shift + L | Decrease light intensity | `decrease_light_intensity` (key Shift+L) | 1 | mapped |
 | Ctrl + P | Increase opacity | `increase_opacity` (key Ctrl + P; the screenshot moved to F12 only) | 3 | mapped |
 | Shift + P | Decrease opacity | `decrease_opacity` (key Shift + P) | 3 | mapped |
-| Shift + A | Toggle armature | — | 3 | todo |
+| Shift + A | Toggle armature | `set_options` `armature` toggle (key Shift + A) | 3 | mapped |
 | Ctrl + Y | Scene up direction to +Y (also under Scene Hotkeys) | `set_options` `up` `+y` (camera resets on change) | 1 | mapped |
 | Ctrl + Z | Scene up direction to +Z (also under Scene Hotkeys) | `set_options` `up` `+z` (camera resets on change) | 1 | mapped |
 
