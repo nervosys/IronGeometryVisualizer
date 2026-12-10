@@ -100,7 +100,7 @@ at once).
 The desktop loads the initial dataset, dropped files, and timestep changes on a background Rust thread.
 On Windows, the GPU device and render pipelines start on a worker while the native window processes events.
 You can continue using the viewport while a new dataset loads. Add `--loading-progress` to show the loading indicator.
-CFD filters, probes, line plots, boundary profiles, and patch reports submitted through the desktop console also run in the background.
+CFD filters, probes, line plots, boundary profiles, patch reports, and direct-volume resampling in the desktop viewer also run on background worker threads so the viewport stays responsive.
 
 FluidX3D displays the six lattice faces for 3D snapshots and uses the origin and spacing stored in the file.
 The current volume passes expand each lattice hexahedron into six tetrahedra. The lattice faces describe the

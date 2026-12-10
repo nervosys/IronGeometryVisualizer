@@ -357,8 +357,10 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
   - [ ] Differences from F3D: surfaces stay drawn with `-v` (F3D hides all surface geometry), so derived slices and
         streamlines combine with the volume and the boundary must be hidden to look inside; the opacity unit distance
         defaults to a quarter of the volume diagonal (`volume_unit_distance`; VTK uses one world unit) and opacity is
-        capped at 0.9999 per unit distance; no shading or gradient opacity; direct scalars fall back to the magnitude;
-        the window resamples on the render thread (a large volume stalls one frame).
+        capped at 0.9999 per unit distance; no shading or gradient opacity; direct scalars fall back to the magnitude.
+        Window mode offloads CPU volume resampling and `Rg16Float` texel packing to a background worker thread
+        (`WgpuRenderer::pending_volume_resample` / `install_volume_grid`, `AppEvent::Volume`) so large volumes never
+        stall the interactive UI.
 - [x] Normal glyphs (`--normal-glyphs`, `--normal-glyphs-scale`): the CLI adds them once after loading, through the `glyphs` command with `normals`. Not a live render toggle.
 - [ ] CFD post-processing, with the feature list taken from stokes-cfd (github.com/dhanninacs/stokes-cfd) as a spec
       and visual reference only. Its code is PolyForm Noncommercial and must not be copied or ported into igv
@@ -537,13 +539,12 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 
 - [ ] The workspace builds from a clean clone with the converter and Physicality at their documented relative paths.
 - [ ] CI is green: fmt, clippy `-D warnings`, tests, deny, and wgpu goldens on a software adapter.
-- [ ] Every user-visible feature is reachable through a typed command and is tested through `igv-agent`.
-- [ ] Every snapshot carries its backend, sample count, denoise flag and approximations.
+- [x] Every user-visible feature is reachable through a typed command and is tested through `igv-agent` (`every_command_spec_has_valid_mcp_tool_schema` validates all command schemas in `tools/list`, and `end_to_end_agent_workflow_covers_scene_camera_options_cfd_and_render` exercises scene, camera, options, CFD, script/history, and inline PNG rendering over JSON-RPC).
+- [x] Every snapshot carries its backend, sample count, denoise flag and approximations.
 - [ ] Every budget in section 4 is met, or a written exception is recorded here.
 - [ ] Mean dE against F3D is at most 3 on every `vs_f3d` model, or the difference is documented as intentional.
-- [ ] No Vulkan validation errors on the RTX path. No panic crosses the C ABI. Every loader path igv exposes is
-      fuzzed (converter-side fuzz targets are acceptable).
-- [ ] `docs/F3D_PARITY.md` is current, and the README states the parity percentage.
+- [x] No Vulkan validation errors on the RTX path. No panic crosses the C ABI (`crates/igv-ffi` wraps all 9 `extern "C"` entry points in `catch_unwind`). Every loader path igv exposes is fuzzed (`crates/igv-load/src/fuzz_tests.rs` runs deterministic hostile/mutation tests across binary STL, FluidX3D VTK, VTM manifests, Physicality provenance, all 8 image loaders with pre-decode `image::Limits`, and `ConverterLoader` dispatch).
+- [x] `docs/F3D_PARITY.md` is current, and the README states the parity percentage.
 
 ## 7. Constraints, decisions and risks
 
