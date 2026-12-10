@@ -123,6 +123,8 @@ pub const FLAG_OV_IOR: u32 = 262144;
 /// `--unlit=true` / `--unlit=false` lighting override.
 pub const FLAG_FORCE_UNLIT: u32 = 524288;
 pub const FLAG_FORCE_LIT: u32 = 1048576;
+/// Active Physicality scalar field is not certified: hatch and dim it visually.
+pub const FLAG_SCALAR_UNCERTIFIED: u32 = 2097152;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

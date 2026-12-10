@@ -2261,3 +2261,114 @@ fn frustum_culling_skips_offscreen_instances_and_keeps_shadows() {
         assert!(pixel(&shadowed, 64, 64)[0] + 10 < pixel(&lit, 64, 64)[0], "culled caster must still cast shadow");
     });
 }
+
+#[test]
+fn uncertified_physicality_field_is_hatched_and_dimmed_and_banners_stamp() {
+    with_renderer(|r| {
+        let mut s_cert = Scene::new("field_status");
+        let mut mesh = plane(1.6, 0.0);
+        mesh.scalars.push(ScalarArray {
+            name: "stress".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: vec![1.0, 2.0, 3.0, 4.0],
+            units: Some("Pa".into()),
+        });
+        s_cert.add_mesh(mesh, None);
+        s_cert.metadata.insert("field.stress.status".into(), "certified".into());
+        s_cert.touch();
+
+        let mut s_uncert = s_cert.clone();
+        s_uncert.metadata.insert("field.stress.status".into(), "predicted".into());
+        s_uncert.banners.push("PREDICTED: not a verified solve".into());
+        s_uncert.annotations.push(igv_scene::Annotation {
+            id: "f1".into(),
+            label: "peak 4 Pa".into(),
+            position: [0.0, 0.0, 0.0],
+            color: [1.0, 0.25, 0.15, 1.0],
+            caveat: None,
+        });
+        s_uncert.touch();
+
+        let cam = Camera {
+            eye: [0.0, 3.5, 0.01],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 0.0, -1.0],
+            projection: igv_scene::Projection::Perspective { fov_y_deg: 35.0 },
+        };
+        let mut o = opts(160, 120);
+        o.scalar_coloring = Some("stress".into());
+        o.colormap = "plasma".into();
+        o.anti_aliasing = AntiAliasing::None;
+
+        let cert = render(r, &s_cert, &cam, &o);
+        let uncert = render(r, &s_uncert, &cam, &o);
+        assert!(
+            !cert.meta.approximations.iter().any(|a| a.contains("hatched")),
+            "certified field must not be hatched: {:?}",
+            cert.meta.approximations
+        );
+        assert!(
+            uncert.meta.approximations.iter().any(|a| a.contains("hatched and dimmed")),
+            "uncertified field must report hatching: {:?}",
+            uncert.meta.approximations
+        );
+        // Comparing only the mesh region (away from the top banner and centre annotation) proves hatching changes pixels.
+        let mut hatch_diffs = 0u32;
+        for y in 45..80 {
+            for x in 45..70 {
+                if pixel(&cert.image, x, y) != pixel(&uncert.image, x, y) {
+                    hatch_diffs += 1;
+                }
+            }
+        }
+        assert!(hatch_diffs > 200, "expected diagonal hatching/dimming across mesh interior, got {hatch_diffs}");
+    });
+}
+
+#[test]
+fn volume_rendering_overrides_point_sprites_precedence() {
+    with_renderer(|r| {
+        let mut s = Scene::new("vol_prec");
+        let mut vol = igv_scene::VolumeMesh {
+            name: "cube".into(),
+            origin: [0.0; 3],
+            positions: vec![
+                [-0.5, -0.5, -0.5],
+                [0.5, -0.5, -0.5],
+                [0.5, 0.5, -0.5],
+                [-0.5, 0.5, -0.5],
+                [-0.5, -0.5, 0.5],
+                [0.5, -0.5, 0.5],
+                [0.5, 0.5, 0.5],
+                [-0.5, 0.5, 0.5],
+            ],
+            tets: Vec::new(),
+            scalars: vec![ScalarArray {
+                name: "rho".into(),
+                location: ScalarLocation::Point,
+                components: 1,
+                values: vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+                units: None,
+            }],
+            ..Default::default()
+        };
+        vol.add_cell(12, &[0, 1, 2, 3, 4, 5, 6, 7]);
+        s.add_volume(vol);
+        s.add_mesh(uv_sphere(0.4, 12, 8, [0.0; 3]), None);
+        let cam = camera_at([0.0; 3], 4.0);
+        let mut o_vol = opts(96, 96);
+        o_vol.volume = true;
+        o_vol.volume_resolution = 16;
+        let a = render(r, &s, &cam, &o_vol);
+        let mut o_both = o_vol.clone();
+        o_both.point_sprites = igv_scene::PointSprites::Sphere;
+        let b = render(r, &s, &cam, &o_both);
+        assert!(
+            b.meta.approximations.iter().any(|m| m.contains("volume rendering overrides point sprites")),
+            "expected precedence note: {:?}",
+            b.meta.approximations
+        );
+        assert_eq!(a.image.hash(), b.image.hash(), "volume must override point sprites identically");
+    });
+}

@@ -253,6 +253,16 @@ fn shade(in: VOut, front: bool, fragpos: vec4<f32>) -> vec4<f32> {
         // follows the texture's display value, 0.3 for black to 1.2 for white, so a mid-grey texture keeps most of
         // the colour.
         if (mat.emissive.w != 0.0 && has_base) { albedo = albedo * (0.3 + 0.9 * srgb_encode(base_s.rgb)); }
+        // Non-certified Physicality field status: desaturate slightly and overlay 45-degree screen-space hatching.
+        if (has_flag(FLAG_SCALAR_UNCERTIFIED)) {
+            let diag = floor(fragpos.x + fragpos.y);
+            let stripe = diag - 8.0 * floor(diag / 8.0);
+            let lum = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+            albedo = mix(albedo, vec3<f32>(lum), 0.35);
+            if (stripe < 2.0) {
+                albedo = albedo * 0.55;
+            }
+        }
         metallic = 0.0;
     }
     // KHR_materials_unlit or --unlit: plain colour, no lighting / IBL / shadows / AO.

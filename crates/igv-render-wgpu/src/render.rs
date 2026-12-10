@@ -1300,6 +1300,13 @@ impl WgpuRenderer {
         self.ensure_override_textures(options, &mut approx);
         let resolved = self.prepare_scalars(scene, options, &mut approx)?;
         let scalar_range = resolved.as_ref().map(|(r, _)| *r);
+        let uncertified_field = resolved.as_ref().and_then(|(_, name)| {
+            let status = scene.metadata.get(&format!("field.{name}.status"))?;
+            (!status.eq_ignore_ascii_case("certified")).then_some((name.as_str(), status.as_str()))
+        });
+        if let Some((name, status)) = uncertified_field {
+            approx.push(format!("scalar field '{name}' has status '{status}' (hatched and dimmed)"));
+        }
         let volume_frame = self.prepare_volume(scene, options, resolved.as_ref(), &mut approx);
         let (default_env, hdri_env) = self.get_env(options)?;
         tm("environment", t0);
@@ -1349,7 +1356,14 @@ impl WgpuRenderer {
         let diag = if bounds.is_empty() { 1.0 } else { bounds.diagonal().max(1e-9) };
         // Point sprites (F3D `--point-sprites`): any non-`none` type implies drawing mesh vertices as points. Sprite
         // radius follows vtkF3DRenderer::ConfigurePointSprites: size * diagonal * 0.001, or `size` if absolute.
-        let sprites = options.point_sprites;
+        // Rendering precedence (F3D): ray tracing overrides volume, which overrides point sprites.
+        let volume_overrides_sprites = volume_frame.is_some() && options.point_sprites != PointSprites::None;
+        let sprites = if volume_overrides_sprites { PointSprites::None } else { options.point_sprites };
+        if volume_overrides_sprites {
+            approx.push(
+                "volume rendering overrides point sprites (--volume takes precedence over --point-sprites)".into(),
+            );
+        }
         let points_mode = options.points_mode || sprites != PointSprites::None;
         let point_variant = match sprites {
             PointSprites::Sphere => PointVariant::Sphere,
@@ -1808,7 +1822,7 @@ impl WgpuRenderer {
             approx.push("edges drawn as screen-space lines with a depth bias".into());
         }
         if points_mode || !scene.points.is_empty() {
-            approx.push(match options.point_sprites {
+            approx.push(match sprites {
                 PointSprites::None => "points drawn as unlit round sprites".to_string(),
                 PointSprites::Sphere => "point sprites: sphere shaded like F3D (colour scaled by 1 - r), spherical depth impostor, no scene lighting".to_string(),
                 PointSprites::Gaussian => "point sprites: gaussian drawn with premultiplied alpha blending in draw order (F3D sorts or peels), depth tested, not depth writing".to_string(),
@@ -2001,6 +2015,9 @@ impl WgpuRenderer {
         }
         if scalar_direct {
             flags |= FLAG_SCALAR_DIRECT;
+        }
+        if uncertified_field.is_some() {
+            flags |= FLAG_SCALAR_UNCERTIFIED;
         }
         if options.override_color.is_some() {
             flags |= FLAG_OVERRIDE_COLOR;
@@ -3266,6 +3283,9 @@ impl RenderBackend for WgpuRenderer {
                 out.image.height,
             );
             axes_grid::stamp_labels(&mut out.image, &labels, options);
+        }
+        if !scene.banners.is_empty() || !scene.annotations.is_empty() {
+            igv_scene::text::stamp_scene_overlays(&mut out.image, scene, camera, options);
         }
         Ok(out)
     }

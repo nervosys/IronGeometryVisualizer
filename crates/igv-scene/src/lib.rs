@@ -39,7 +39,7 @@ pub use probe::{
 };
 pub use report::{FieldReport, PatchReport, mean_difference, patch_report};
 pub use scene::{
-    Aabb, AlphaMode, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
+    Aabb, AlphaMode, Annotation, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
     ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform, mul_affine2, parse_transform2d,
 };
 pub use streamlines::{

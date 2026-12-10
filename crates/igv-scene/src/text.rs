@@ -4,7 +4,8 @@
 //!
 //! The glyph table was drawn for igv (MIT OR Apache-2.0); it is not derived from any existing font.
 
-use crate::Image;
+use crate::{Camera, Image, RenderOptions, Scene};
+use glam::DVec4;
 
 /// Glyph columns.
 pub const W: u32 = 5;
@@ -242,6 +243,143 @@ pub fn stamp(image: &mut Image, text: &str, left: i64, cap_top: i64, scale: u32,
     }
 }
 
+/// A world-space [`crate::Annotation`] projected onto screen pixels (origin top-left).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectedAnnotation {
+    pub id: String,
+    pub label: String,
+    pub screen_pos: [f32; 2],
+    pub color: [u8; 3],
+    pub caveat: Option<String>,
+}
+
+/// Project every [`crate::Annotation`] in `scene` that falls inside the camera frustum into pixel coordinates.
+pub fn project_annotations(scene: &Scene, camera: &Camera, width: u32, height: u32) -> Vec<ProjectedAnnotation> {
+    if scene.annotations.is_empty() || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let mut bounds = scene.bounds();
+    for a in &scene.annotations {
+        bounds.grow(a.position);
+    }
+    let (near, far) = camera.clip_planes(&bounds);
+    let aspect = f64::from(width) / f64::from(height);
+    let vp = camera.proj(aspect, near, far) * camera.view();
+    let mut out = Vec::with_capacity(scene.annotations.len());
+    for a in &scene.annotations {
+        let p = vp * DVec4::new(a.position[0], a.position[1], a.position[2], 1.0);
+        if !p.is_finite() || p.w <= 1e-9 {
+            continue;
+        }
+        let ndc = p.truncate() / p.w;
+        // Reverse-Z maps near -> 1 and far -> 0.
+        if !(-1.05..=1.05).contains(&ndc.x) || !(-1.05..=1.05).contains(&ndc.y) || !(0.0..=1.0).contains(&ndc.z) {
+            continue;
+        }
+        let sx = ((ndc.x * 0.5 + 0.5) * f64::from(width)) as f32;
+        let sy = ((0.5 - ndc.y * 0.5) * f64::from(height)) as f32;
+        out.push(ProjectedAnnotation {
+            id: a.id.clone(),
+            label: a.label.clone(),
+            screen_pos: [sx, sy],
+            color: srgb8([a.color[0], a.color[1], a.color[2]]),
+            caveat: a.caveat.clone(),
+        });
+    }
+    out
+}
+
+/// Draw a small filled marker dot with a 1-pixel dark border at `(cx, cy)`.
+fn stamp_marker(image: &mut Image, cx: i64, cy: i64, radius: i64, rgb: [u8; 3]) {
+    let (iw, ih) = (i64::from(image.width), i64::from(image.height));
+    if image.rgba8.len() as i64 != iw * ih * 4 {
+        return;
+    }
+    let r_out = radius + 1;
+    for dy in -r_out..=r_out {
+        let y = cy + dy;
+        if y < 0 || y >= ih {
+            continue;
+        }
+        for dx in -r_out..=r_out {
+            let x = cx + dx;
+            if x < 0 || x >= iw {
+                continue;
+            }
+            let d2 = dx * dx + dy * dy;
+            let i = ((y * iw + x) * 4) as usize;
+            if d2 <= radius * radius {
+                blend(&mut image.rgba8[i..i + 4], rgb, 1.0);
+            } else if d2 <= r_out * r_out {
+                blend(&mut image.rgba8[i..i + 4], [15, 15, 18], 0.92);
+            }
+        }
+    }
+}
+
+/// Truncate `text` with `...` so its pixel width at `scale` fits inside `max_w`.
+fn fit_text(text: &str, scale: u32, max_w: u32) -> String {
+    if text_width(text, scale) <= max_w {
+        return text.to_string();
+    }
+    let adv = (ADVANCE * scale).max(1);
+    let max_chars = (max_w / adv) as usize;
+    if max_chars <= 3 {
+        return text.chars().take(max_chars.max(1)).collect();
+    }
+    let mut s: String = text.chars().take(max_chars - 3).collect();
+    s.push_str("...");
+    s
+}
+
+/// Burn `scene.annotations` (at their projected 3D positions) and `scene.banners` (warning banners at top)
+/// into an offscreen [`Image`]. No-op when both lists are empty.
+pub fn stamp_scene_overlays(image: &mut Image, scene: &Scene, camera: &Camera, options: &RenderOptions) {
+    if scene.banners.is_empty() && scene.annotations.is_empty() {
+        return;
+    }
+    let k = text_scale(image.width, image.height, options.font_scale);
+    let pad = 2 * k + 1;
+    let iw = i64::from(image.width);
+    let ih = i64::from(image.height);
+    let avail_w = image.width.saturating_sub(2 * pad + 8).max(ADVANCE * k);
+
+    // 1. World-space 3D annotations (e.g. Physicality findings).
+    for ann in project_annotations(scene, camera, image.width, image.height) {
+        let cx = ann.screen_pos[0].round() as i64;
+        let cy = ann.screen_pos[1].round() as i64;
+        let radius = i64::from((2 * k).max(2));
+        stamp_marker(image, cx, cy, radius, ann.color);
+        let text = fit_text(&ann.label, k, avail_w);
+        let tw = i64::from(text_width(&text, k));
+        let left = (cx + radius + i64::from(pad) + 2).min(iw - i64::from(pad) - tw).max(i64::from(pad));
+        let top = (cy - i64::from(CAP * k) / 2).min(ih - i64::from(H * k + pad)).max(i64::from(pad));
+        stamp(image, &text, left, top, k, ann.color, Backing::Box([18, 20, 26, 224], pad));
+        if let Some(cav) = &ann.caveat {
+            let ct = fit_text(cav, k, avail_w);
+            let ctop = top + i64::from(H * k + 2 * pad + 1);
+            if ctop + i64::from(CAP * k) < ih {
+                let ctw = i64::from(text_width(&ct, k));
+                let cleft = left.min(iw - i64::from(pad) - ctw).max(i64::from(pad));
+                stamp(image, &ct, cleft, ctop, k, [255, 220, 102], Backing::Box([48, 32, 8, 224], pad));
+            }
+        }
+    }
+
+    // 2. Caveat / warning banners stacked near the top of the frame.
+    let mut y = if options.filename { i64::from(4 * k + pad + H * k + 2 * pad + 2) } else { i64::from(4 * k + pad) };
+    for banner in &scene.banners {
+        if y + i64::from(CAP * k) >= ih {
+            break;
+        }
+        let line = fit_text(banner, k, avail_w);
+        let tw = i64::from(text_width(&line, k));
+        let left = ((iw - tw) / 2).min(iw - i64::from(pad) - tw).max(i64::from(pad));
+        stamp(image, &line, left, y, k, [255, 224, 102], Backing::Box([48, 32, 8, 232], pad));
+        y += i64::from(H * k + 2 * pad + 2);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +468,47 @@ mod tests {
         assert_eq!(text_width("", 2), 0);
         assert_eq!(text_width("ab", 1), 11);
         assert_eq!(text_width("ab", 3), 33);
+    }
+
+    #[test]
+    fn scene_overlays_stamp_banners_and_projected_annotations() {
+        let mut scene = Scene::new("ann");
+        scene.annotations.push(crate::Annotation {
+            id: "f1".into(),
+            label: "stress 42 MPa".into(),
+            position: [0.0, 0.0, 0.0],
+            color: [1.0, 0.25, 0.15, 1.0],
+            caveat: Some("MESH-DEPENDENT".into()),
+        });
+        // Behind the camera: must not project.
+        scene.annotations.push(crate::Annotation {
+            id: "f_behind".into(),
+            label: "behind".into(),
+            position: [0.0, 0.0, 10.0],
+            color: [0.2, 0.8, 1.0, 1.0],
+            caveat: None,
+        });
+        scene.banners.push("PREDICTED: not a verified solve".into());
+
+        let cam = Camera {
+            eye: [0.0, 0.0, 4.0],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            projection: crate::Projection::Perspective { fov_y_deg: 40.0 },
+        };
+        let projected = project_annotations(&scene, &cam, 320, 200);
+        assert_eq!(projected.len(), 1);
+        assert_eq!(projected[0].id, "f1");
+        assert!((projected[0].screen_pos[0] - 160.0).abs() < 1.0);
+        assert!((projected[0].screen_pos[1] - 100.0).abs() < 1.0);
+
+        let mut img = grey(320, 200);
+        let opts = RenderOptions::default();
+        stamp_scene_overlays(&mut img, &scene, &cam, &opts);
+        // Marker pixel right at the projected origin (160, 100) has the annotation accent colour.
+        assert_eq!(at(&img, 160, 100), srgb8([1.0, 0.25, 0.15]));
+        // Top band contains the amber banner text colour.
+        let top_has_banner = (0..30).any(|y| (0..320).any(|x| at(&img, x, y) == [255, 224, 102]));
+        assert!(top_has_banner, "expected amber banner pixels near top of frame");
     }
 }

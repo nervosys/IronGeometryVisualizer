@@ -563,6 +563,24 @@ pub struct Light {
     pub cone: f32,
 }
 
+fn default_annotation_color() -> [f32; 4] {
+    [1.0, 0.75, 0.15, 1.0]
+}
+
+/// A 3D callout pinned to a world-space point (for example a Physicality verifier `Finding`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: String,
+    pub label: String,
+    pub position: [f64; 3],
+    /// sRGB accent colour `[r, g, b, a]` for the marker and label highlight.
+    #[serde(default = "default_annotation_color")]
+    pub color: [f32; 4],
+    /// Optional caveat text carried alongside the callout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveat: Option<String>,
+}
+
 /// Process-wide source of scene revisions, so two independently built scenes never share a cache key.
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -592,6 +610,12 @@ pub struct Scene {
     pub metadata: BTreeMap<String, String>,
     /// Source files and processing steps, in order.
     pub provenance: Vec<String>,
+    /// World-space callout annotations drawn at their projected 3D locations in window and offscreen frames.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
+    /// Caveat or status banners drawn prominently on rendered frames as well as exposed to agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banners: Vec<String>,
     /// Changes whenever the scene does; unique across all scenes in the process (a new scene gets a fresh value).
     /// Backends key GPU caches on it. Call [`Scene::touch`] after mutating fields directly.
     pub revision: u64,
@@ -612,6 +636,8 @@ impl Default for Scene {
             units: None,
             metadata: BTreeMap::new(),
             provenance: Vec::new(),
+            annotations: Vec::new(),
+            banners: Vec::new(),
             revision: next_revision(),
         }
     }
@@ -752,6 +778,12 @@ impl Scene {
         self.lights.extend(other.lights);
         self.provenance.extend(other.provenance);
         self.metadata.extend(other.metadata);
+        self.annotations.extend(other.annotations);
+        for b in other.banners {
+            if !self.banners.contains(&b) {
+                self.banners.push(b);
+            }
+        }
         if self.units.is_none() {
             self.units = other.units;
         }

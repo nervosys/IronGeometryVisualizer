@@ -66,6 +66,7 @@ const FLAG_OV_NORMAL_SCALE: u32 = 131072u;
 const FLAG_OV_IOR: u32 = 262144u;
 const FLAG_FORCE_UNLIT: u32 = 524288u;
 const FLAG_FORCE_LIT: u32 = 1048576u;
+const FLAG_SCALAR_UNCERTIFIED: u32 = 2097152u;
 
 fn has_flag(f: u32) -> bool { return (frame.misc2.y & f) != 0u; }
 

@@ -1187,6 +1187,9 @@ impl RtxRenderer {
                 }
             }
         }
+        if !scene.banners.is_empty() || !scene.annotations.is_empty() {
+            igv_scene::text::stamp_scene_overlays(&mut image, scene, camera, opts);
+        }
         stats.post_ms = t_post.elapsed().as_secs_f64() * 1e3;
         stats.total_ms = t_total.elapsed().as_secs_f64() * 1e3;
         let meta = FrameMeta {

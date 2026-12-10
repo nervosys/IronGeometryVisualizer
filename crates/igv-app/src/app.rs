@@ -1189,6 +1189,15 @@ impl<'a> App<'a> {
                 g.config.height,
             );
         }
+        if !self.session.scene.annotations.is_empty() {
+            view.annotations = igv_scene::text::project_annotations(
+                &self.session.scene,
+                &self.session.camera,
+                g.config.width,
+                g.config.height,
+            );
+        }
+        view.banners = self.session.scene.banners.clone();
         if !self.session.options.raytracing {
             // The GPU draws the bar itself; its title and value labels are window text, laid out from the same
             // rectangle and colouring range as the frame.

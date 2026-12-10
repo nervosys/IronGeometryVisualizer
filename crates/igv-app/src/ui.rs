@@ -129,6 +129,10 @@ pub struct ViewInfo {
     pub scalar_bar: Option<igv_render_wgpu::scalar_bar::ScalarBarLayout>,
     /// `--scene-hierarchy`: scene instances shown with visibility checkboxes when `Some`.
     pub hierarchy: Option<(String, Vec<HierarchyItem>, Vec<String>)>,
+    /// Projected 3D scene callout annotations (e.g. Physicality findings).
+    pub annotations: Vec<igv_scene::text::ProjectedAnnotation>,
+    /// Caveat / warning banners attached to the scene.
+    pub banners: Vec<String>,
 }
 
 /// Draw the scalar bar title and value labels at the anchors the renderer laid out, in the overlay font colour with
@@ -190,6 +194,54 @@ fn draw_axes_labels(ctx: &egui::Context, v: &ViewInfo) {
     }
 }
 
+fn draw_scene_annotations(ctx: &egui::Context, v: &ViewInfo) {
+    if v.annotations.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point().max(0.1);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("scene_annotations")));
+    let screen = ctx.screen_rect();
+    for ann in &v.annotations {
+        let pos = egui::pos2(ann.screen_pos[0] / ppp, ann.screen_pos[1] / ppp);
+        let col = Color32::from_rgb(ann.color[0], ann.color[1], ann.color[2]);
+        painter.circle_filled(pos, 4.5, Color32::from_rgba_unmultiplied(15, 15, 18, 235));
+        painter.circle_filled(pos, 3.2, col);
+        let text = match &ann.caveat {
+            Some(c) => format!("{}\n{}", ann.label, c),
+            None => ann.label.clone(),
+        };
+        let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.0), col);
+        let mut min = egui::pos2(pos.x + 8.0, pos.y - galley.size().y * 0.5);
+        min.x = min.x.clamp(screen.left() + 4.0, (screen.right() - galley.size().x - 4.0).max(screen.left() + 4.0));
+        min.y = min.y.clamp(screen.top() + 4.0, (screen.bottom() - galley.size().y - 4.0).max(screen.top() + 4.0));
+        let rect = egui::Rect::from_min_size(min, galley.size()).expand(3.0);
+        painter.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(18, 20, 26, 224));
+        painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
+        painter.galley(min, galley, col);
+    }
+}
+
+fn draw_scene_banners(ctx: &egui::Context, v: &ViewInfo) {
+    if v.banners.is_empty() {
+        return;
+    }
+    egui::Area::new(egui::Id::new("scene_banners")).anchor(Align2::CENTER_TOP, [0.0, 8.0]).interactable(false).show(
+        ctx,
+        |ui| {
+            let frame = egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(48, 32, 8, 232))
+                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(255, 204, 77)))
+                .corner_radius(4.0)
+                .inner_margin(6.0);
+            frame.show(ui, |ui| {
+                for b in &v.banners {
+                    ui.label(RichText::new(b).monospace().color(Color32::from_rgb(255, 224, 102)));
+                }
+            });
+        },
+    );
+}
+
 fn panel_frame(style: &UiStyle) -> egui::Frame {
     egui::Frame::new().fill(style.backdrop).corner_radius(4.0).inner_margin(6.0)
 }
@@ -236,6 +288,8 @@ pub fn draw(ctx: &egui::Context, ui: &mut Ui, v: &ViewInfo) -> UiActions {
 
     draw_axes_labels(ctx, v);
     draw_scalar_bar_labels(ctx, v);
+    draw_scene_annotations(ctx, v);
+    draw_scene_banners(ctx, v);
 
     if !v.info_lines.is_empty() {
         egui::Area::new(egui::Id::new("info")).anchor(Align2::LEFT_TOP, [8.0, 8.0]).interactable(false).show(
