@@ -1711,6 +1711,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "igv-ffi"
+version = "0.1.0"
+dependencies = [
+ "igv-agent",
+ "igv-command",
+ "igv-load",
+ "igv-render-rtx",
+ "igv-render-wgpu",
+ "igv-scene",
+ "serde_json",
+]
+
+[[package]]
 name = "igv-load"
 version = "0.1.0"
 dependencies = [

@@ -12,6 +12,7 @@ members = [
     "crates/igv-physicality",
     "crates/igv-bench",
     "crates/igv-regress",
+    "crates/igv-ffi",
 ]
 # igv-physicality pulls the Physicality CAD/CAM stack; build it explicitly with -p.
 default-members = [
@@ -24,6 +25,7 @@ default-members = [
     "crates/igv-app",
     "crates/igv-cli",
     "crates/igv-bench",
+    "crates/igv-ffi",
 ]
 
 [workspace.package]
