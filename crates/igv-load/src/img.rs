@@ -134,7 +134,14 @@ pub(crate) fn load(
     format: ImageFormat,
     forced: Option<&str>,
 ) -> Result<Scene, LoadError> {
-    let img = image::load_from_memory_with_format(bytes, format)
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 16);
+    reader.limits(limits);
+    let img = reader
+        .decode()
         .map_err(|e| LoadError::Parse(format!("{}: cannot decode {format_name}: {e}", path.display())))?;
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {

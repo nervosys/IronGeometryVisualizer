@@ -737,6 +737,8 @@ fn convert_document_with_images(
 #[cfg(test)]
 mod cfd_tests;
 #[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

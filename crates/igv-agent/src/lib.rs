@@ -461,4 +461,306 @@ mod tests {
         assert_eq!(d_clear["instances_delta"], -1);
         assert_eq!(d_clear["removed_instances"], 1);
     }
+
+    #[test]
+    fn every_command_spec_has_valid_mcp_tool_schema() {
+        let r = run(&[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#]);
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let all_specs = specs();
+        assert_eq!(tools.len(), all_specs.len(), "every igv-command spec must be exposed via MCP tools/list");
+
+        let mut names = std::collections::BTreeSet::new();
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name string");
+            assert!(!name.is_empty());
+            assert!(names.insert(name.to_string()), "duplicate MCP tool name: {name}");
+
+            let desc = tool["description"].as_str().expect("tool description string");
+            assert!(!desc.trim().is_empty(), "tool `{name}` has empty description");
+
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["type"], "object", "tool `{name}` inputSchema must have type=object");
+            let props = schema["properties"].as_object().unwrap_or_else(|| panic!("tool `{name}` missing properties"));
+            if let Some(req) = schema.get("required") {
+                for key in req.as_array().unwrap_or_else(|| panic!("tool `{name}` required must be array")) {
+                    let k = key.as_str().unwrap_or_else(|| panic!("tool `{name}` required entry must be string"));
+                    assert!(props.contains_key(k), "tool `{name}` requires `{k}` which is absent from properties");
+                }
+            }
+        }
+    }
+
+    /// Procedural multi-patch CFD fixture (2x2x2 hexahedral channel split into tets, with `U` & `p` point arrays
+    /// plus named `inlet`, `outlet`, and `wall` boundary patches) for end-to-end MCP testing.
+    struct CfdLoader;
+    impl Loader for CfdLoader {
+        fn load(&self, _p: &Path) -> Result<Scene, LoadError> {
+            let mut s = Scene::new("channel");
+            let n = 2usize;
+            let mut vol = VolumeMesh { name: "fluid".into(), ..Default::default() };
+            let mut u_vals = Vec::new();
+            let mut p_vals = Vec::new();
+            for k in 0..=n {
+                for j in 0..=n {
+                    for i in 0..=n {
+                        let x = i as f32 / n as f32;
+                        let y = j as f32 / n as f32;
+                        let z = k as f32 / n as f32;
+                        vol.positions.push([x, y, z]);
+                        // Uniform flow in +x with a slight cross-stream tilt so wall-following & contours are rich.
+                        u_vals.extend_from_slice(&[1.0, 0.2, 0.0]);
+                        p_vals.push(10.0 - 4.0 * x + 0.5 * y);
+                    }
+                }
+            }
+            let id = |i: usize, j: usize, k: usize| (i + (n + 1) * (j + (n + 1) * k)) as u32;
+            for k in 0..n {
+                for j in 0..n {
+                    for i in 0..n {
+                        let c = [
+                            id(i, j, k),
+                            id(i + 1, j, k),
+                            id(i + 1, j + 1, k),
+                            id(i, j + 1, k),
+                            id(i, j, k + 1),
+                            id(i + 1, j, k + 1),
+                            id(i + 1, j + 1, k + 1),
+                            id(i, j + 1, k + 1),
+                        ];
+                        vol.add_cell(12, &c).unwrap();
+                    }
+                }
+            }
+            vol.scalars.push(ScalarArray {
+                name: "U".into(),
+                location: ScalarLocation::Point,
+                components: 3,
+                values: u_vals,
+                units: Some("m/s".into()),
+            });
+            vol.scalars.push(ScalarArray {
+                name: "p".into(),
+                location: ScalarLocation::Point,
+                components: 1,
+                values: p_vals,
+                units: Some("Pa".into()),
+            });
+            s.add_volume(vol);
+
+            let quad = |name: &str, pts: [[f32; 3]; 4], p0: f32| -> MeshData {
+                MeshData {
+                    name: name.into(),
+                    positions: pts.to_vec(),
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    scalars: vec![
+                        ScalarArray {
+                            name: "U".into(),
+                            location: ScalarLocation::Point,
+                            components: 3,
+                            values: [1.0, 0.2, 0.0].repeat(4),
+                            units: Some("m/s".into()),
+                        },
+                        ScalarArray {
+                            name: "p".into(),
+                            location: ScalarLocation::Point,
+                            components: 1,
+                            values: vec![p0; 4],
+                            units: Some("Pa".into()),
+                        },
+                    ],
+                    ..Default::default()
+                }
+            };
+            s.add_mesh(quad("inlet", [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]], 10.0), None);
+            s.add_mesh(quad("outlet", [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]], 6.0), None);
+            s.add_mesh(quad("wall", [[0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0]], 8.0), None);
+            Ok(s)
+        }
+        fn formats(&self) -> Vec<FormatInfo> {
+            vec![FormatInfo { name: "VTU".into(), extensions: vec!["vtu".into()], carries: "volume".into() }]
+        }
+    }
+
+    struct MetaBackend;
+    impl RenderBackend for MetaBackend {
+        fn name(&self) -> &str {
+            "meta-test"
+        }
+        fn render(&mut self, _s: &Scene, _c: &Camera, o: &RenderOptions) -> Result<RenderOutput, RenderError> {
+            Ok(RenderOutput {
+                image: Image::new(o.width, o.height),
+                meta: FrameMeta {
+                    backend: "meta-test".into(),
+                    samples: if o.raytracing { o.raytracing_samples } else { 1 },
+                    denoised: o.raytracing && o.raytracing_denoise,
+                    frame_ms: 1.25,
+                    approximations: vec!["stub-approx".into()],
+                    adapter: "test-adapter".into(),
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn end_to_end_agent_workflow_covers_scene_camera_options_cfd_and_render() {
+        let mut session = Session::new(Arc::new(CfdLoader));
+        session.add_backend("wgpu", Box::new(MetaBackend));
+
+        let mut id = 0u64;
+        let mut call = |session: &mut Session, name: &str, args: Value| -> Value {
+            id += 1;
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": args}
+            });
+            let mut out = Vec::new();
+            let line = format!("{req}\n");
+            serve(session, line.as_bytes(), &mut out).unwrap();
+            let resp: Value = serde_json::from_slice(&out).unwrap();
+            assert!(resp.get("error").is_none(), "JSON-RPC error on `{name}`: {resp}");
+            let res = &resp["result"];
+            assert_ne!(res.get("isError"), Some(&json!(true)), "tool `{name}` returned error: {res}");
+            res.clone()
+        };
+
+        // 1. Capabilities + load + inspection.
+        let desc = call(&mut session, "describe", json!({}));
+        assert!(!desc["structuredContent"]["commands"].as_array().unwrap().is_empty());
+
+        let opened = call(&mut session, "open", json!({"path": "channel.vtu"}));
+        assert_eq!(opened["structuredContent"]["scene_diff"]["volumes_delta"], 1);
+        assert_eq!(opened["structuredContent"]["scene_diff"]["meshes_delta"], 3);
+
+        let stats = call(&mut session, "stats", json!({}));
+        assert_eq!(stats["structuredContent"]["volumes"], 1);
+        let list = call(&mut session, "list_scene", json!({}));
+        assert_eq!(list["structuredContent"]["instances"].as_array().unwrap().len(), 3);
+        let _ = call(&mut session, "print_mesh_info", json!({}));
+        let _ = call(&mut session, "print_coloring_info", json!({}));
+        let _ = call(&mut session, "print_config_info", json!({}));
+
+        let vis = call(&mut session, "set_visibility", json!({"instances": [2], "visible": false}));
+        assert_eq!(vis["structuredContent"]["scene_diff"]["visibility_changed"][0]["visible"], false);
+        let _ = call(&mut session, "set_visibility", json!({"instances": [2], "visible": true}));
+
+        // 2. Options, F3D set/toggle/print/reset, and cycles.
+        let _ = call(&mut session, "get_options", json!({}));
+        let _ = call(&mut session, "set_options", json!({"options": {"grid": true, "edges": true}}));
+        let _ = call(&mut session, "set", json!({"option": "render.grid.enable", "value": "false"}));
+        let tog = call(&mut session, "toggle", json!({"option": "render.grid.enable"}));
+        assert_eq!(tog["structuredContent"]["value"], true);
+        let _ = call(&mut session, "print", json!({"option": "render.grid.enable"}));
+        let _ = call(&mut session, "reset", json!({"option": "render.grid.enable"}));
+        let _ = call(&mut session, "cycle_anti_aliasing", json!({}));
+        let _ = call(&mut session, "cycle_blending", json!({}));
+        let _ = call(&mut session, "cycle_coloring", json!({"target": "array"}));
+        let _ = call(&mut session, "cycle_point_sprites", json!({}));
+        let _ = call(&mut session, "cycle_interactor_style", json!({}));
+        // Return to default interaction style so camera orientation commands are enabled.
+        let _ = call(&mut session, "set_options", json!({"options": {"interaction_style": "default"}}));
+        let _ = call(&mut session, "toggle_volume_rendering", json!({}));
+        let _ = call(&mut session, "toggle_volume_rendering", json!({}));
+        let _ = call(&mut session, "increase_light_intensity", json!({}));
+        let _ = call(&mut session, "decrease_light_intensity", json!({}));
+        let _ = call(&mut session, "increase_opacity", json!({}));
+        let _ = call(&mut session, "decrease_opacity", json!({}));
+
+        // 3. Camera + pick + measure.
+        let _ = call(&mut session, "get_camera", json!({}));
+        let _ = call(&mut session, "set_camera", json!({"eye": [0.5, 0.5, 3.0], "target": [0.5, 0.5, 0.5]}));
+        let _ = call(&mut session, "orbit", json!({"yaw": 15.0, "pitch": 10.0}));
+        let _ = call(&mut session, "pan", json!({"dx": 0.1, "dy": -0.05}));
+        let _ = call(&mut session, "zoom", json!({"factor": 1.2}));
+        let _ = call(&mut session, "roll", json!({"angle": 5.0}));
+        let _ = call(&mut session, "elevation", json!({"angle": 10.0}));
+        let _ = call(&mut session, "azimuth", json!({"angle": -15.0}));
+        let _ = call(&mut session, "camera_view", json!({"view": "isometric"}));
+        let _ = call(&mut session, "fit", json!({}));
+        let _ = call(&mut session, "reset_camera", json!({}));
+        let _ = call(&mut session, "pick", json!({"u": 0.5, "v": 0.5}));
+        let dist = call(&mut session, "measure", json!({"a": [0.0, 0.0, 0.0], "b": [3.0, 4.0, 0.0]}));
+        assert!((dist["structuredContent"]["distance"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+
+        // 4. CFD pipeline + queries (including patch seeds + follow_walls + LIC + report).
+        let _ = call(&mut session, "calculate", json!({"expression": "mag(U)", "result_name": "speed"}));
+        let slice =
+            call(&mut session, "slice", json!({"origin": [0.5, 0.5, 0.5], "normal": [0.0, 0.0, 1.0], "name": "mid_z"}));
+        assert!(slice["structuredContent"]["triangles"].as_u64().unwrap() > 0);
+        let _ = call(&mut session, "clip", json!({"origin": [0.5, 0.5, 0.5], "normal": [1.0, 0.0, 0.0]}));
+        let _ = call(&mut session, "iso_surface", json!({"field": "p", "value": 8.0}));
+        let _ = call(&mut session, "contour", json!({"field": "p", "count": 2}));
+        let _ = call(&mut session, "glyphs", json!({"field": "U", "count": 8, "seed": 1}));
+        let sl = call(
+            &mut session,
+            "streamlines",
+            json!({
+                "field": "U",
+                "seeds": {"type": "patch", "patch": "inlet", "max_count": 4},
+                "follow_walls": true,
+                "name": "wall_lines"
+            }),
+        );
+        assert!(sl["structuredContent"]["curves"].as_u64().unwrap() > 0);
+        let _ = call(
+            &mut session,
+            "field_lines",
+            json!({"field": "U", "seeds": {"type": "points", "points": [[0.2, 0.5, 0.5]]}}),
+        );
+        let _ = call(
+            &mut session,
+            "lic",
+            json!({"mesh": "mid_z", "field": "U", "resolution": 32, "kernel_length": 6, "seed": 0}),
+        );
+        let probe = call(&mut session, "probe", json!({"point": [0.5, 0.5, 0.5]}));
+        assert_eq!(probe["structuredContent"]["found"], true);
+        assert_eq!(probe["structuredContent"]["inside"], true);
+        let lp = call(
+            &mut session,
+            "line_plot",
+            json!({"a": [0.05, 0.5, 0.5], "b": [0.95, 0.5, 0.5], "samples": 5, "field": "p"}),
+        );
+        assert_eq!(lp["structuredContent"]["samples"].as_array().unwrap().len(), 5);
+        let rep = call(
+            &mut session,
+            "report",
+            json!({"meshes": ["inlet", "outlet"], "fields": ["p", "U"], "difference": {"from": "inlet", "to": "outlet"}}),
+        );
+        let p_diff = rep["structuredContent"]["difference"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "p")
+            .unwrap()["difference"]
+            .as_f64()
+            .unwrap();
+        assert!((p_diff - 4.0).abs() < 1e-4, "expected inlet-outlet pressure drop 4.0, got {p_diff}");
+
+        let filters = call(&mut session, "list_filters", json!({}));
+        assert!(!filters["structuredContent"]["filters"].as_array().unwrap().is_empty());
+        let _ = call(&mut session, "remove_filter", json!({"index": 0, "rebuild": false}));
+        let _ = call(&mut session, "clear_filters", json!({"rebuild": false}));
+
+        // 5. History, aliases, scripts, replay, and inline PNG render with full FrameMeta.
+        let _ = call(&mut session, "alias", json!({"name": "showgrid", "command": "set render.grid.enable true"}));
+        let _ = call(&mut session, "run_script", json!({"text": "showgrid\nprint render.grid.enable"}));
+        let hist = call(&mut session, "history", json!({}));
+        assert!(!hist["structuredContent"]["commands"].as_array().unwrap().is_empty());
+        let _ = call(
+            &mut session,
+            "replay",
+            json!({"commands": [{"name": "set_options", "params": {"options": {"edges": false}}}]}),
+        );
+
+        let rendered = call(&mut session, "render", json!({"width": 16, "height": 12, "inline": true}));
+        let meta = &rendered["structuredContent"]["meta"];
+        assert_eq!(meta["backend"], "meta-test");
+        assert_eq!(meta["samples"], 1);
+        assert_eq!(meta["denoised"], false);
+        assert_eq!(meta["approximations"], json!(["stub-approx"]));
+        assert!(rendered["structuredContent"]["image_hash"].as_str().is_some_and(|h| h.len() == 16));
+        let png = b64_decode(rendered["content"][1]["data"].as_str().unwrap());
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    }
 }

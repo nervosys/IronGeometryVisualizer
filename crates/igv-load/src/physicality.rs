@@ -181,10 +181,13 @@ fn extract_glb(bytes: &[u8]) -> PhysicalityProvenance {
     }
     let chunk_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
     let chunk_type = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    if chunk_type != 0x4E4F_534A || 20 + chunk_len > bytes.len() {
+    if chunk_type != 0x4E4F_534A {
         return PhysicalityProvenance::default();
     }
-    extract_gltf_json(&bytes[20..20 + chunk_len])
+    let Some(json_bytes) = bytes.get(20..).and_then(|rest| rest.get(..chunk_len)) else {
+        return PhysicalityProvenance::default();
+    };
+    extract_gltf_json(json_bytes)
 }
 
 fn extract_gltf_json(bytes: &[u8]) -> PhysicalityProvenance {
