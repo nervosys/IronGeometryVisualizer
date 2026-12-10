@@ -132,11 +132,11 @@ SDK when present; precompiled SPIR-V is committed as a fallback.
 | `igv-load` | IronGeometryConverter adapter (meshes, scene graph, PBR materials, textures, point clouds, Gaussian splats, curves, NURBS) |
 | `igv-command` | Typed command layer, picking, history and replay |
 | `igv-render-wgpu` | Raster PBR: IBL, shadows, SSAO, FXAA/SSAA, OIT, edges, grid, axes, points, lines, scalar colouring, Gaussian splats (GPU radix sort) |
-| `igv-render-rtx` | RTX path tracer: ash, hardware BVH, NEE + MIS, HDRI importance sampling, à-trous denoiser; splats composited on the CPU after tracing |
+| `igv-render-rtx` | RTX path tracer: ash, hardware BVH, NEE + MIS, HDRI importance sampling, GGX rough transmission & Beer-Lambert volume absorption, à-trous denoiser; Gaussian splats composited analytically for primary rays and ray-traced via ellipsoid BLAS for reflections, refractions, GI, and soft shadows |
 | `igv-agent` | MCP and JSON-RPC server |
 | `igv-app` | Interactive window (F3D key and mouse bindings, overlays, console, drag and drop, watch mode) |
 | `igv-cli` | The `igv` binary |
-| `igv-physicality` | Physicality `Renderer` implementation and scene adapter (built with `-p igv-physicality`) |
+| `igv-physicality` | Physicality `Renderer` (including shared-device `wgpu` embedding), `viz.*` tool forwarding bridge, geometric findings/caveat overlays, and VTU/glTF provenance interchange (built with `-p igv-physicality`) |
 | `igv-bench` | Benchmarks against F3D on the same machine |
 
 ## Measured
@@ -169,7 +169,7 @@ See the end of PLAN.md ("Status") for the current list. The main gaps:
 
 ## Regression
 
-`crates/igv-regress` holds 35 wgpu (9 of them CFD and time-series views, 4 VTK volume filters, plus depth display, bokeh background blur, stochastic blending, TAA + stochastic, and axes-grid labels) and 4 RTX golden images (including rough glass with Beer-Lambert volume absorption), compared with a CIE76 dE metric. Mean dE against F3D per
+`crates/igv-regress` holds 35 wgpu (9 of them CFD and time-series views, 4 VTK volume filters, plus depth display, bokeh background blur, stochastic blending, TAA + stochastic, and axes-grid labels) and 5 RTX golden images (including rough glass with Beer-Lambert volume absorption and ray-traced Gaussian splat reflections & shadows), compared with a CIE76 dE metric. Mean dE against F3D per
 model is in docs/F3D_PARITY.md, section 6.
 
 ## Licence

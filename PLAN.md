@@ -81,11 +81,11 @@ the fallback.
 | 4 RTX | Mostly done | OIDN, OptiX and DLSS-RR |
 | 5 Animation and interaction | Interaction coded but never tested by hand; animation not started | M3, M5, M6 |
 | 6 Scientific | Colour maps, scalar colouring and 3DGS done | Volumes, glyphs, streamlines, cell colouring |
-| 7 Physicality | Renderer, adapter and provenance metadata done | Shared device, `viz.*` forwarding, interchange checks |
+| 7 Physicality | Done | — |
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 117/130 (+5 partial), interactions 72/76 (+2 partial), commands 41/47 (+3 partial), formats 21/53, other features 22/35 (+3 partial).
+Parity (`docs/F3D_PARITY.md`): options 117/130 (+5 partial), interactions 72/76 (+2 partial), commands 41/47 (+3 partial), formats 21/53, other features 24/35 (+3 partial).
 
 Latest numbers against F3D (`bench/out/results.md`, measured before the large-model optimisation):
 
@@ -458,16 +458,15 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         CFD cases: flow dashes and LIC are wgpu only. Not done: goldens of a real cavity series (needs the OpenFOAM
         import below), streaklines, timelines and tubes.
 - [ ] Native OpenFOAM case import (polyMesh and time directories) in the converter and render goldens for a cavity.
-- [ ] Rendering precedence: ray tracing over volume over point sprites.
-- [ ] Physicality field status: hatch or dim fields that are not certified.
+- [x] Rendering precedence: ray tracing over volume over point sprites (RTX skips volumes; active `--volume` suppresses `--point-sprites` in `igv-render-wgpu` and records it in `FrameMeta`).
+- [x] Physicality field status: non-certified fields (`field.<name>.status != "certified"`) are hatched and dimmed in `igv-render-wgpu` (`FLAG_SCALAR_UNCERTIFIED`) and noted in `FrameMeta`.
 
 ### M9: Physicality integration (phase 7)
 
-- [ ] Share the wgpu device with physicality-gui so the GUI can embed the viewer.
-- [ ] Forward Physicality's `viz.*` agent tools to `igv-command`, so one schema serves both.
-- [ ] Draw caveat banners and findings at their geometric locations, not only in metadata.
-- [ ] Interchange: VTU and glTF exported by `physicality-viz-core` open in igv with their provenance visible. Add a
-      test.
+- [x] Share the wgpu device with physicality-gui so the GUI can embed the viewer (`PhysicalityRenderer::from_wgpu_device`, `render_to_wgpu_view`, `render_igv_to_wgpu_view`).
+- [x] Forward Physicality's `viz.*` agent tools to `igv-command`, so one schema serves both (`igv_physicality::VizToolBridge`).
+- [x] Draw caveat banners and findings at their geometric locations, not only in metadata (`Scene::annotations`, `Scene::banners`, `add_findings_to_scene`, `stamp_scene_overlays`, and egui overlays in `igv-app`).
+- [x] Interchange: VTU and glTF exported by `physicality-viz-core` open in igv with their provenance visible (`igv-load/src/physicality.rs` + `interchange_vtu_and_gltf_preserve_physicality_provenance` test).
 
 ### M10: format breadth (phase 8, done in the converter)
 
