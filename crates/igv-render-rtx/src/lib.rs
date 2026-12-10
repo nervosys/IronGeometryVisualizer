@@ -545,13 +545,18 @@ impl RtxRenderer {
                 self.tlas = None;
                 self.accum = None;
                 self.last_ms_per_spp = None;
-                self.geom = Some(GpuGeometry::build_with_update(&self.dev, scene, opts.point_size, same_topo)?);
+                let allow_update =
+                    same_topo || (scene.has_animations() && (scene.has_skinning() || scene.has_morphs()));
+                self.geom = Some(GpuGeometry::build_with_update(&self.dev, scene, opts.point_size, allow_update)?);
                 stats.geometry_build_ms = t.elapsed().as_secs_f64() * 1e3;
                 stats.rebuilt_geometry = true;
             }
         }
         let geom = self.geom.as_ref().unwrap();
         approx.extend(geom.notes.iter().cloned());
+        if opts.armature && scene.has_skinning() {
+            approx.push("armature overlay is not drawn by the ray-tracing backend".into());
+        }
         let ntex = scene.textures.len();
 
         // ---- materials ----

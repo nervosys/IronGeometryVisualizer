@@ -67,6 +67,8 @@ const TABLE: &[(&str, &str, Conv)] = &[
     ("model.normal_glyphs.enable", "normal_glyphs", Conv::Plain),
     ("model.normal_glyphs.scale", "normal_glyphs_scale", Conv::Plain),
     ("render.show_edges", "edges", Conv::Plain),
+    ("render.armature.enable", "armature", Conv::Plain),
+    ("model.armature.enable", "armature", Conv::Plain),
     ("render.grid.enable", "grid", Conv::Plain),
     ("render.raytracing.enable", "raytracing", Conv::Plain),
     ("render.raytracing.samples", "raytracing_samples", Conv::Plain),

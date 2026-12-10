@@ -128,6 +128,7 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::Y => cmd("cycle_coloring", json!({"target": "component"})),
         Key::C => cmd("cycle_coloring", json!({"target": "field"})),
         Key::Q => set(json!({"ambient_occlusion": !o.ambient_occlusion})),
+        Key::A if mods.shift => set(json!({"armature": !o.armature})),
         Key::A => set(json!({"anti_aliasing": next_aa(o.anti_aliasing)})),
         Key::T => set(json!({"tone_mapping": toggle_tone(o.tone_mapping)})),
         Key::R => set(json!({"raytracing": !o.raytracing})),
@@ -315,7 +316,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("C", "Cycle point data / cell data colouring"),
     ("Y", "Cycle colouring component (magnitude, components, direct)"),
     ("Q", "Ambient occlusion"),
-    ("A", "Cycle anti-aliasing"),
+    ("A / Shift+A", "Cycle anti-aliasing / Toggle armature"),
     ("T", "Toggle tone mapping"),
     ("R", "Ray tracing"),
     ("D", "Denoise"),
@@ -365,6 +366,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Scene", "B", "Toggle the scalar bar"),
     ("Scene", "Q", "Toggle ambient occlusion"),
     ("Scene", "A", "Cycle anti-aliasing"),
+    ("Scene", "Shift+A", "Toggle armature"),
     ("Scene", "T", "Toggle tone mapping"),
     ("Scene", "E", "Toggle edges display"),
     ("Scene", "X", "Toggle axes display"),
@@ -466,6 +468,7 @@ mod tests {
         let o = RenderOptions::default();
         let n = Modifiers::NONE;
         assert_eq!(opts(act(Key::E, n, &o)), json!({"edges": true}));
+        assert_eq!(opts(act(Key::A, Modifiers { shift: true, ..n }, &o)), json!({"armature": true}));
         assert_eq!(opts(act(Key::G, n, &o)), json!({"grid": true}));
         assert_eq!(opts(act(Key::X, n, &o)), json!({"axes": true}));
         assert_eq!(opts(act(Key::Q, n, &o)), json!({"ambient_occlusion": true}));

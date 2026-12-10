@@ -2110,6 +2110,22 @@ impl WgpuRenderer {
         if any_transmission {
             approx.push("KHR_materials_transmission is not rendered (surface drawn with its base alpha mode)".into());
         }
+        // Skeleton bone overlay (`--armature`, F3D Shift+A): drawn unoccluded on top of geometry before tone mapping.
+        let armature_offset: Option<u32> = if options.armature && !display_depth && mirror.is_none() {
+            ensure_armature(&ctx, sg, scene).map(|arm| {
+                let offset = (uniforms.len() as u64 * stride) as u32;
+                let mv = view_m * DMat4::from_translation(DVec3::from(arm.origin));
+                uniforms.push(DrawUniform {
+                    mv: mat4_to_f32(&mv),
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    params: [(options.line_width.max(0.5) * 1.5) * ps, 0.0, 0.0, 0.0],
+                    misc: [0; 4],
+                });
+                offset
+            })
+        } else {
+            None
+        };
         // Splats are display-referred (3DGS colours are what the camera saw). When nothing else is drawn into the HDR
         // target the tone-mapping pass is switched to a plain clamp (exposure 1); otherwise they are tone mapped like
         // the rest of the frame.
@@ -2117,6 +2133,7 @@ impl WgpuRenderer {
         let splats_display = !splat_pending.is_empty()
             && entries.is_empty()
             && aux.is_empty()
+            && armature_offset.is_none()
             && sky_env.is_none()
             && !((options.grid || options.axes_grid) && !bounds.is_empty());
         if !splat_pending.is_empty() {
@@ -2428,6 +2445,9 @@ impl WgpuRenderer {
             }
             if options.axes_grid && !bounds.is_empty() {
                 p.ensure(d, l, PipeKey::AxesGrid);
+            }
+            if armature_offset.is_some() {
+                p.ensure(d, l, PipeKey::LinesOverlay);
             }
             if !splat_pending.is_empty() {
                 self.splats.ensure_pipeline(d, l);
@@ -3291,6 +3311,28 @@ impl WgpuRenderer {
             pass.set_pipeline(pipes.get(PipeKey::OitComposite));
             pass.set_bind_group(0, oit_bg.expect("oit bg"), &[]);
             pass.draw(0..3, 0..1);
+        }
+
+        // 4b. Skeleton armature overlay (`--armature`): crisp white bone lines drawn over opaque & translucent surfaces.
+        if let (Some(offset), Some(Some(arm))) = (armature_offset, sg.armature.as_ref()) {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("armature"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.hdr.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipes.get(PipeKey::LinesOverlay));
+            pass.set_bind_group(0, frame_bg, &[offset]);
+            pass.set_bind_group(1, &arm.bg, &[]);
+            pass.set_bind_group(2, cmap_bg, &[]);
+            pass.set_bind_group(3, &self.flow_dummy_bg, &[]);
+            pass.set_vertex_buffer(0, arm.segs.slice(..));
+            pass.draw(0..6, 0..arm.count);
         }
 
         // 5. Tone mapping (fused straight into `target` when no AA / overlay / final-shader follows, else via LDR).

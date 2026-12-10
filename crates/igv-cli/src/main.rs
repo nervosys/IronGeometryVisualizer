@@ -168,6 +168,9 @@ struct Cli {
     /// Show cell edges (F3D --edges).
     #[arg(long, short = 'e', num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
     edges: Option<bool>,
+    /// Show skeleton armature overlay on skinned glTF models (F3D --armature).
+    #[arg(long = "armature", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    armature: Option<bool>,
     /// Light intensity factor for the light kit and ambient light (F3D --light-intensity, default 1).
     #[arg(long = "light-intensity")]
     light_intensity: Option<f32>,
@@ -533,6 +536,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.grid, "grid"),
         (cli.axis, "axes"),
         (cli.edges, "edges"),
+        (cli.armature, "armature"),
         (cli.hdri_ambient, "hdri_ambient"),
         (cli.hdri_skybox, "hdri_skybox"),
         (cli.blur_background, "blur_background"),
@@ -1774,6 +1778,7 @@ mod tests {
             "--grid=FALSE",
             "--axis=0",
             "--edges=no",
+            "--armature=true",
             "--shadows=off",
             "--hdri-ambient=true",
             "--hdri-skybox=1",
@@ -1793,6 +1798,7 @@ mod tests {
         assert_eq!(p["grid"], false);
         assert_eq!(p["axes"], false);
         assert_eq!(p["edges"], false);
+        assert_eq!(p["armature"], true);
         assert_eq!(p["shadows"], false);
         assert_eq!(p["hdri_ambient"], true);
         assert_eq!(p["hdri_skybox"], true);

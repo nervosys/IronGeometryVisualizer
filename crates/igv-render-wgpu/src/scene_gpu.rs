@@ -136,6 +136,14 @@ pub struct MaterialGpu {
     pub _buf: wgpu::Buffer,
 }
 
+pub struct ArmatureGpu {
+    pub origin: [f64; 3],
+    pub segs: wgpu::Buffer,
+    pub count: u32,
+    pub _pos: wgpu::Buffer,
+    pub bg: wgpu::BindGroup,
+}
+
 #[derive(Default)]
 pub struct SceneGpu {
     pub fingerprint: u64,
@@ -144,6 +152,8 @@ pub struct SceneGpu {
     /// One per scene material, then the default material last.
     pub materials: Vec<MaterialGpu>,
     pub _textures: Vec<wgpu::Texture>,
+    /// Lazily uploaded skeleton bone segments for `--armature` (`None` = unbuilt, `Some(None)` = no bones).
+    pub armature: Option<Option<ArmatureGpu>>,
 }
 
 pub fn scene_fingerprint(scene: &Scene) -> u64 {
@@ -236,6 +246,17 @@ pub fn scene_fingerprint(scene: &Scene) -> u64 {
         let step = (t.rgba8.len() / 64).max(1);
         for b in t.rgba8.iter().step_by(step) {
             mix(u64::from(*b));
+        }
+    }
+    mix(scene.skins.len() as u64);
+    for s in &scene.skins {
+        let step = (s.joints.len() / 16).max(1);
+        for &j in s.joints.iter().step_by(step) {
+            if let Some(m) = scene.nodes.get(j).and_then(|n| n.world_transform) {
+                for c in [m[12], m[13], m[14]] {
+                    mix(c.to_bits());
+                }
+            }
         }
     }
     h
@@ -782,6 +803,49 @@ pub fn ensure_mesh_bg(ctx: &UploadCtx, g: &mut MeshGpu) {
     if g.base_bg.is_none() {
         g.base_bg = Some(geom_bind_group(ctx, &ctx.defaults.dummy_storage, g.pos.as_ref()));
     }
+}
+
+/// Lazily build GPU buffers for `scene.armature_segments()` when `--armature` is enabled.
+pub fn ensure_armature<'a>(ctx: &UploadCtx, sg: &'a mut SceneGpu, scene: &Scene) -> Option<&'a ArmatureGpu> {
+    if sg.armature.is_none() {
+        let segs = scene.armature_segments();
+        if segs.is_empty() {
+            sg.armature = Some(None);
+        } else {
+            let mut sum = [0.0f64; 3];
+            for (a, b) in &segs {
+                for k in 0..3 {
+                    sum[k] += a[k] + b[k];
+                }
+            }
+            let inv = 0.5 / segs.len() as f64;
+            let origin = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+            let mut positions: Vec<[f32; 3]> = Vec::with_capacity(segs.len() * 2);
+            let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(segs.len());
+            for (i, (a, b)) in segs.iter().enumerate() {
+                let pa = [(a[0] - origin[0]) as f32, (a[1] - origin[1]) as f32, (a[2] - origin[2]) as f32];
+                let pb = [(b[0] - origin[0]) as f32, (b[1] - origin[1]) as f32, (b[2] - origin[2]) as f32];
+                positions.push(pa);
+                positions.push(pb);
+                let base = (i * 2) as u32;
+                pairs.push([base, base + 1]);
+            }
+            let pos_buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("armature positions"),
+                contents: bytemuck::cast_slice(&positions),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let seg_buf = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("armature segments"),
+                contents: bytemuck::cast_slice(&pairs),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let bg = geom_bind_group(ctx, &ctx.defaults.dummy_storage, Some(&pos_buf));
+            sg.armature =
+                Some(Some(ArmatureGpu { origin, segs: seg_buf, count: pairs.len() as u32, _pos: pos_buf, bg }));
+        }
+    }
+    sg.armature.as_ref().and_then(|o| o.as_ref())
 }
 
 /// Per-vertex scalar values for one component (or magnitude); invalid values become a large negative sentinel.

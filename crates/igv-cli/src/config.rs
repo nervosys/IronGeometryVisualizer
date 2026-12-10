@@ -539,6 +539,7 @@ const NAMES: &[(&str, &str)] = &[
     ("grid-reflection", "render.grid.reflection"),
     ("axes-grid", "render.axes_grid"),
     ("edges", "render.show_edges"),
+    ("armature", "render.armature.enable"),
     ("normal-glyphs", "normal_glyphs"),
     ("normal-glyphs-scale", "normal_glyphs_scale"),
     ("point-sprites-size", "point_sprites_size"),

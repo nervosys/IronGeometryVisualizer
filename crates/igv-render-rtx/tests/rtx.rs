@@ -646,3 +646,71 @@ fn rtx_interactive_and_progressive_bench() {
     drop(r2);
     assert_no_validation_errors();
 }
+
+#[test]
+fn skinned_animation_refits_blas_from_frame_one_and_notes_armature() {
+    let Some((_g, mut r)) = renderer() else { return };
+    let mut s = Scene::new("skinned-rtx");
+    s.materials.push(mat([0.85, 0.25, 0.15], 0.4, 0.0));
+    let base_pos = vec![[-0.4, -0.5, 0.0], [0.4, -0.5, 0.0], [0.4, 0.5, 0.0], [-0.4, 0.5, 0.0]];
+    let i0 = s.add_mesh(
+        MeshData {
+            name: "bar".into(),
+            positions: base_pos.clone(),
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        },
+        Some(0),
+    );
+    s.nodes = vec![
+        igv_scene::SceneNode { name: "mesh".into(), instances: vec![i0], ..Default::default() },
+        igv_scene::SceneNode { name: "j0".into(), ..Default::default() },
+        igv_scene::SceneNode { name: "j1".into(), parent: Some(1), ..Default::default() },
+    ];
+    let id = glam::DMat4::IDENTITY.to_cols_array();
+    s.skins.push(igv_scene::SkinBinding {
+        mesh: 0,
+        node: 0,
+        instances: vec![i0],
+        joints: vec![1, 2],
+        inverse_bind_matrices: vec![id, id],
+        joint_indices: vec![[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]],
+        joint_weights: vec![[1.0, 0.0, 0.0, 0.0]; 4],
+        base_positions: base_pos,
+        base_normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+    });
+    let q60 = glam::DQuat::from_rotation_z(std::f64::consts::FRAC_PI_3).to_array();
+    s.animations.push(igv_scene::AnimationClip {
+        name: "bend".into(),
+        duration: 1.0,
+        channels: vec![igv_scene::AnimationChannel {
+            node: 2,
+            path: igv_scene::ChannelPath::Rotation,
+            interpolation: igv_scene::Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: vec![0.0, 0.0, 0.0, 1.0, q60[0], q60[1], q60[2], q60[3]],
+        }],
+    });
+
+    let cam = Camera { eye: [0.0, 0.0, 3.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], ..Default::default() };
+    let mut o = opts(96, 96, 4);
+    o.armature = true;
+
+    assert!(s.evaluate_animation(&[0], 0.0));
+    let f0 = r.render(&s, &cam, &o).expect("frame 0");
+    assert!(r.last_stats().rebuilt_geometry);
+    assert!(
+        f0.meta.approximations.iter().any(|a| a.contains("armature")),
+        "RTX must note armature omission: {:?}",
+        f0.meta.approximations
+    );
+
+    assert!(s.evaluate_animation(&[0], 1.0));
+    let f1 = r.render(&s, &cam, &o).expect("frame 1");
+    assert!(r.last_stats().refit_blas, "animated skinned scene must hit in-place BLAS refit on frame 2");
+    assert!(!r.last_stats().rebuilt_geometry);
+    assert_ne!(f0.image.hash(), f1.image.hash(), "deformed pose must change rendered image");
+    drop(r);
+    assert_no_validation_errors();
+}

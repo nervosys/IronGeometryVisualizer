@@ -54,6 +54,8 @@ pub enum PipeKey {
         variant: PointVariant,
     },
     Lines,
+    /// Unoccluded X-ray thick lines (F3D `--armature` skeleton overlay, drawn after geometry without depth testing).
+    LinesOverlay,
     Grid,
     AxesGrid,
     Sky {
@@ -893,13 +895,17 @@ impl Pipelines {
                     cache,
                 })
             }
-            PipeKey::Lines => {
+            PipeKey::Lines | PipeKey::LinesOverlay => {
+                let overlay = matches!(key, PipeKey::LinesOverlay);
                 let m = Self::get_module(modules, device, "lines");
-                let lay = layout("lines layout", &[&l.frame, &l.geom, &l.cmap, &l.flow]);
+                let lay = layout(
+                    if overlay { "lines overlay layout" } else { "lines layout" },
+                    &[&l.frame, &l.geom, &l.cmap, &l.flow],
+                );
                 let seg_attrs =
                     [wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x2, offset: 0, shader_location: 0 }];
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("lines"),
+                    label: Some(if overlay { "lines overlay" } else { "lines" }),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
                         module: m,
@@ -918,7 +924,7 @@ impl Pipelines {
                         targets: &[opaque(HDR_FORMAT)],
                     }),
                     primitive: tri_list,
-                    depth_stencil: depth_state(true, wgpu::CompareFunction::GreaterEqual),
+                    depth_stencil: if overlay { None } else { depth_state(true, wgpu::CompareFunction::GreaterEqual) },
                     multisample: ms,
                     multiview: None,
                     cache,

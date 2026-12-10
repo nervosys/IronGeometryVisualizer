@@ -2543,3 +2543,53 @@ fn orbit_frame_time_bench() {
     s2m.add_mesh(uv_sphere(1.0, 1000, 1000, [0.0; 3]), None);
     bench(&mut r, "high_poly_2m_fxaa", &s2m, &base_cam, &base_opts, 60);
 }
+
+#[test]
+fn armature_overlay_renders_skeleton_bones() {
+    with_renderer(|r| {
+        let mut s = Scene::new("armature");
+        s.materials.push(matte([0.05, 0.05, 0.05, 1.0]));
+        let mesh = cube(1.6);
+        let nv = mesh.positions.len();
+        let base_pos = mesh.positions.clone();
+        let i0 = s.add_mesh(mesh, Some(0));
+        s.nodes = vec![
+            igv_scene::SceneNode { name: "mesh".into(), instances: vec![i0], ..Default::default() },
+            igv_scene::SceneNode { name: "j0".into(), translation: [0.0, -0.6, 0.0], ..Default::default() },
+            igv_scene::SceneNode {
+                name: "j1".into(),
+                parent: Some(1),
+                translation: [0.0, 1.2, 0.0],
+                ..Default::default()
+            },
+        ];
+        s.skins.push(igv_scene::SkinBinding {
+            mesh: 0,
+            node: 0,
+            instances: vec![i0],
+            joints: vec![1, 2],
+            inverse_bind_matrices: vec![
+                glam::DMat4::from_translation(glam::DVec3::new(0.0, 0.6, 0.0)).to_cols_array(),
+                glam::DMat4::from_translation(glam::DVec3::new(0.0, -0.6, 0.0)).to_cols_array(),
+            ],
+            joint_indices: vec![[0, 0, 0, 0]; nv],
+            joint_weights: vec![[1.0, 0.0, 0.0, 0.0]; nv],
+            base_positions: base_pos,
+            base_normals: None,
+        });
+        assert!(s.evaluate_animation(&[], 0.0));
+        let cam = camera_at([0.0; 3], 4.0);
+        let mut o = opts(128, 128);
+        o.anti_aliasing = AntiAliasing::None;
+        o.tone_mapping = ToneMapping::None;
+        let off = render(r, &s, &cam, &o);
+        o.armature = true;
+        let on = render(r, &s, &cam, &o);
+        // The bone runs vertically through the dark cube's centre at x = 64; unoccluded white pixels must appear.
+        let c_off = pixel(&off.image, 64, 64);
+        let c_on = pixel(&on.image, 64, 64);
+        assert!(c_off[0] < 180, "dark cube without armature: {c_off:?}");
+        assert!(c_on[0] > 230 && c_on[1] > 230 && c_on[2] > 230, "white bone overlay expected: {c_on:?}");
+        assert_ne!(off.image.hash(), on.image.hash());
+    });
+}
