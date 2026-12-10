@@ -25,7 +25,7 @@ Sources (read-only):
 | 1. Options (`03-OPTIONS.md`) | 130 | 117 | 5 | 8 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 72 | 2 | 2 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 41 | 3 | 3 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 21 supported by converter (`yes`) | — | 32 not supported (`no`) |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 29 supported (`yes`: 21 converter + 8 image via `igv-load`) | — | 24 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 16 | 3 | 5 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 8 | 0 | 3 |
 
@@ -370,13 +370,13 @@ layer); both are listed.
 
 ## 4. Formats (`02-SUPPORTED_FORMATS.md`)
 
-Converter support is "yes" only when a `Format` variant matches. Matching variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
-`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`. `Xyz` and `Igx` have no F3D row.
+Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
+`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm` multiblock manifests and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
 
-| Format | Extensions | F3D plugin | IronGeometryConverter support | Phase |
+| Format | Extensions | F3D plugin | igv / IronGeometryConverter support | Phase |
 |---|---|---|---|---|
 | Legacy VTK | `.vtk` | `native` | yes (`VtkLegacy`) | 1 |
-| VTK XML | `.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm` | `native` | yes for `.vtp` and `.vtu` (`VtkPolyData`, `VtkUnstructured`); no for the rest | 1 |
+| VTK XML | `.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm` | `native` | yes for `.vtp`, `.vtu` (`VtkPolyData`, `VtkUnstructured`) and `.vtm` (`igv-load`); no for `.vtr`, `.vti`, `.vts` | 1 |
 | VTKHDF | `.vtkhdf` | `hdf` | no | 8 |
 | EXODUS II | `.e`, `.ex2`, `.exo`, `.g` | `hdf` | no | 8 |
 | NetCDF | `.nc`, `.cdf`, `.ncdf` | `hdf` | no | 8 |
@@ -385,14 +385,14 @@ Converter support is "yes" only when a `Format` variant matches. Matching varian
 | DICOM | `.dcm` | `native` | no | 8 |
 | NRRD | `.nrrd`, `.nhdr` | `native` | no | 8 |
 | MetaHeader MetaIO | `.mhd`, `.mha` | `native` | no | 8 |
-| Tag Image File Format 2D/3D | `.tif`, `.tiff` | `native` | no | 8 |
-| PNG Image | `.png` | `native` | no | 8 |
-| JPEG Image | `.jpg`, `.jpeg` | `native` | no | 8 |
-| BMP Image | `.bmp` | `native` | no | 8 |
-| TGA Image | `.tga` | `native` | no | 8 |
-| HDR Radiance Image | `.hdr` | `native` | no | 8 |
-| WebP Image | `.webp` | `native` | no | 8 |
-| OpenEXR Image | `.exr` | `native` | no | 8 |
+| Tag Image File Format 2D/3D | `.tif`, `.tiff` | `native` | yes (2D via `igv-load/src/img.rs`, unlit aspect-correct quad) | 8 |
+| PNG Image | `.png` | `native` | yes (`igv-load/src/img.rs`, unlit aspect-correct quad with alpha) | 8 |
+| JPEG Image | `.jpg`, `.jpeg` | `native` | yes (`igv-load/src/img.rs`, unlit aspect-correct quad) | 8 |
+| BMP Image | `.bmp` | `native` | yes (`igv-load/src/img.rs`, unlit aspect-correct quad) | 8 |
+| TGA Image | `.tga` | `native` | yes (`igv-load/src/img.rs`, unlit aspect-correct quad) | 8 |
+| HDR Radiance Image | `.hdr` | `native` | yes (`igv-load/src/img.rs`, tone-mapped quad; Drop sets HDRI, Ctrl+Drop opens as scene) | 8 |
+| WebP Image | `.webp` | `native` | yes (`igv-load/src/img.rs`, unlit aspect-correct quad with alpha) | 8 |
+| OpenEXR Image | `.exr` | `native` | yes (`igv-load/src/img.rs`, tone-mapped quad; Drop sets HDRI, Ctrl+Drop opens as scene) | 8 |
 | QuakeMDL | `.mdl` | `native` | no | 8 |
 | CityGML | `.gml` | `native` | no | 8 |
 | Point Cloud | `.pts` | `native` | no (`Xyz` is plain XYZ; `.pts` routes to it by extension only) | 8 |

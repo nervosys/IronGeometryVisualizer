@@ -375,13 +375,16 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         `vtk_contours` in `igv-regress`, on a procedural legacy VTK hexahedral cube with a gyroid field
         (`models::write_gyroid_volume`).
   - [x] vector glyphs (arrows scaled and coloured by a vector field): `igv_scene::glyphs` (`glyphs_mesh`, `glyphs_volume`, `glyphs_normals`) and the `glyphs` command;
-  - [~] streamlines from seed points, lines or inlet patches, integrated through the cells (RK4), coloured by a
-        field: done (`igv_scene::streamlines`: `streamlines`, `Seeds` for points, line, disc, rectangle and an inlet
-        stand-in of inward-flowing boundary faces; line segments or tubes; forward, backward or both; the `streamlines`
-        command). Walls are not followed (todo), the inlet seeds do not know the boundary patches, and point location
-        walks tet adjacency with a linear-scan fallback (no spatial index);
-  - [x] probes and line plots through `igv_scene::probe` and the `probe` and `line_plot` commands. They sample
-        volume cells, surface triangles, and connected line segments using a linear scan.
+  - [x] streamlines from seed points, lines, discs, rectangles, magnitude, or inlet/named boundary patches, integrated
+        through the cells (RK4), coloured by a field: `igv_scene::streamlines` (`streamlines`, `Seeds` for points,
+        line, disc, rectangle, inward-face inlet, magnitude, and `patch_seeds` for named VTM/OpenFOAM boundary surface
+        patches via `seeds.type = "patch"` or `seeds.patch` on `"inlet"`; line segments or tubes; forward, backward or
+        both; `follow_walls: true` projects onto blocking boundary faces and concave two-wall creases to slide along
+        walls until an outlet or near-zero tangential speed). Point location walks tet adjacency with an O(1) CSR 3D
+        uniform spatial grid (`TetGrid`) fallback shared by `streamlines`, `field_lines`, `pathlines`, and
+        `line_plot_volume`;
+  - [x] probes and line plots through `igv_scene::probe` and the `probe` and `line_plot` commands. Volume line plots
+        (`>= 64` tets) use the `TetGrid` spatial index; surface triangles and connected line segments use exact closest-point queries;
   - [x] a field calculator: `igv_scene::calc` (`calculate_mesh`, `calculate_volume`; a hand-written parser and
         evaluator for numbers, quoted or bare array names, `U.x` and `U[0]`, coordinates, `+ - * / ^`, unary minus and
         `sqrt abs min max sin cos tan exp log pow mag dot cross vec`, plus the volume-only vector calculus
@@ -501,7 +504,9 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 
 For each new converter reader, igv adds the extension, any orientation fixes, a load test and a `vs_f3d` row.
 
-- [ ] Images as scenes or backgrounds: PNG, JPEG, BMP, TGA, HDR, WebP, EXR, TIFF.
+- [x] Images as scenes or backgrounds: PNG, JPEG, BMP, TGA, HDR, WebP, EXR, TIFF (`igv-load/src/img.rs` loads all 8 as
+      unlit aspect-correct textured quads with alpha blending and HDR/EXR tone compression, wired into `--list-readers`,
+      `--force-reader`, stdin sniffing, and the native file dialog; `.hdr`/`.exr` and Shift+Drop set HDRI backgrounds).
 - [ ] VTK: VTKHDF and the structured `.vtr`, `.vti` and `.vts`; then Exodus II and NetCDF.
 - [ ] Medical: DICOM, NRRD and MetaImage.
 - [ ] Meshes and scenes: VRML, DirectX `.x`, QuakeMDL, Alembic, Draco and CityGML.

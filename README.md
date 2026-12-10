@@ -4,8 +4,7 @@ A fast, lightweight, agent-first 3D file viewer in Rust. It reimplements what F3
 loads files through [IronGeometryConverter](../IronGeometryConverter), renders with physically based
 raster shading on any GPU, adds real-time path tracing on NVIDIA RTX, and plugs into the Physicality suite.
 
-Status: early (0.1). See [PLAN.md](PLAN.md) for the roadmap and [docs/F3D_PARITY.md](docs/F3D_PARITY.md) for
-feature-by-feature parity with F3D.
+Status: early (0.1). F3D parity (see [docs/F3D_PARITY.md](docs/F3D_PARITY.md)): **90%** options (117/130 mapped, 5 partial), **95%** interactions (72/76 mapped, 2 partial), **87%** commands (41/47 mapped, 3 partial), and **55%** formats (29/53: 21 via converter + 8 2D image formats via `igv-load`). See [PLAN.md](PLAN.md) for the roadmap.
 
 ## Use
 
