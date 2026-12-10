@@ -16,6 +16,7 @@ pub struct UploadCtx<'a> {
     pub layouts: &'a Layouts,
     pub defaults: &'a Defaults,
     pub mipgen: &'a mut MipGen,
+    pub pipeline_cache: Option<&'a wgpu::PipelineCache>,
     pub max_buffer: u64,
     pub max_storage_binding: u64,
     pub max_texture: u32,
@@ -186,8 +187,46 @@ pub fn scene_fingerprint(scene: &Scene) -> u64 {
         mix(p.positions.as_ptr() as usize as u64);
     }
     for m in &scene.materials {
-        for b in format!("{m:?}").bytes() {
-            mix(u64::from(b));
+        for c in m.base_color {
+            mix(u64::from(c.to_bits()));
+        }
+        mix(u64::from(m.metallic.to_bits()));
+        mix(u64::from(m.roughness.to_bits()));
+        for c in m.emissive {
+            mix(u64::from(c.to_bits()));
+        }
+        mix(u64::from(m.clearcoat.to_bits()));
+        mix(u64::from(m.clearcoat_roughness.to_bits()));
+        mix(match m.alpha_mode {
+            AlphaMode::Opaque => 0,
+            AlphaMode::Mask => 1,
+            AlphaMode::Blend => 2,
+        });
+        mix(u64::from(m.alpha_cutoff.to_bits()));
+        mix(u64::from(m.double_sided) | (u64::from(m.unlit) << 1) | (u64::from(m.modulate_scalars) << 2));
+        mix(u64::from(m.normal_scale.to_bits()));
+        mix(u64::from(m.ior.to_bits()));
+        mix(u64::from(m.transmission.to_bits()));
+        for c in m.attenuation_color {
+            mix(u64::from(c.to_bits()));
+        }
+        mix(u64::from(m.attenuation_distance.to_bits()));
+        mix(u64::from(m.thickness.to_bits()));
+        for t in [
+            m.base_color_texture,
+            m.metallic_roughness_texture,
+            m.normal_texture,
+            m.occlusion_texture,
+            m.emissive_texture,
+        ] {
+            mix(t.map_or(u64::MAX, |i| i as u64));
+        }
+        for mat in m.uv_transforms.matrices() {
+            for row in mat {
+                for v in row {
+                    mix(u64::from(v.to_bits()));
+                }
+            }
         }
     }
     for t in &scene.textures {
@@ -277,6 +316,34 @@ fn ok_attr<T>(opt: &Option<Vec<T>>, n: usize) -> bool {
     opt.as_ref().is_none_or(|v| v.len() >= n)
 }
 
+fn compute_local_bounds(positions: &[[f32; 3]]) -> Aabb {
+    use rayon::prelude::*;
+    if positions.len() >= 65_536 {
+        positions
+            .par_chunks(16_384)
+            .map(|chunk| {
+                let mut b = Aabb::EMPTY;
+                for p in chunk {
+                    b.grow([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+                }
+                b
+            })
+            .reduce(
+                || Aabb::EMPTY,
+                |mut a, b| {
+                    a.union(&b);
+                    a
+                },
+            )
+    } else {
+        let mut b = Aabb::EMPTY;
+        for p in positions {
+            b.grow([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+        }
+        b
+    }
+}
+
 fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderError> {
     let n = m.positions.len();
     if n == 0 || (m.indices.len() < 3 && m.lines.len() < 2) {
@@ -286,9 +353,13 @@ fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderE
     if vbytes > ctx.max_buffer {
         return Err(buffer_too_big(&format!("mesh '{}' vertex data", m.name), vbytes, ctx.max_buffer));
     }
+    let tri_bytes = (m.indices.len() * 4) as u64;
+    if tri_bytes > ctx.max_buffer {
+        return Err(buffer_too_big(&format!("mesh '{}' index data", m.name), tri_bytes, ctx.max_buffer));
+    }
     // Sanitise optional attributes: wrong-length arrays are ignored instead of read out of bounds.
     let mesh_view;
-    let m = if ok_attr(&m.normals, n) && ok_attr(&m.uvs, n) && ok_attr(&m.colors, n) && ok_attr(&m.tangents, n) {
+    let m_attr = if ok_attr(&m.normals, n) && ok_attr(&m.uvs, n) && ok_attr(&m.colors, n) && ok_attr(&m.tangents, n) {
         m
     } else {
         log::warn!("mesh '{}' has attribute arrays shorter than its vertex count; ignoring them", m.name);
@@ -307,7 +378,7 @@ fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderE
         };
         &mesh_view
     };
-    let has_normals = m.normals.is_some();
+    let has_normals = m_attr.normals.is_some();
     let vbuf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("mesh vertices"),
         size: vbytes,
@@ -318,26 +389,54 @@ fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderE
         let verts: &mut [Vertex] = bytemuck::cast_slice_mut(out);
         let first = off / size_of::<Vertex>();
         for (i, v) in verts.iter_mut().enumerate() {
-            *v = build_vertex(m, first + i);
+            *v = build_vertex(m_attr, first + i);
         }
     });
-    let mut local_bounds = Aabb::EMPTY;
-    for p in &m.positions {
-        local_bounds.grow([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
-    }
+    let local_bounds = compute_local_bounds(&m.positions);
+    let n_u32 = n as u32;
+    let clean = sanitized_indices(&m.indices, n_u32, 3);
+    let idx: &[u32] = clean.as_deref().unwrap_or(&m.indices[..m.indices.len() / 3 * 3]);
+    let (ibuf, icount) = if !idx.is_empty() {
+        let ibytes: &[u8] = bytemuck::cast_slice(idx);
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh indices"),
+            size: ibytes.len() as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        write_chunked(ctx, &buf, ibytes.len(), &|off, out| out.copy_from_slice(&ibytes[off..off + out.len()]));
+        (buf, idx.len() as u32)
+    } else {
+        (
+            ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("placeholder"),
+                size: 4,
+                usage: wgpu::BufferUsages::INDEX,
+                mapped_at_creation: false,
+            }),
+            0,
+        )
+    };
+    let lclean = sanitized_indices(&m.lines, n_u32, 2);
+    let lidx: &[u32] = lclean.as_deref().unwrap_or(&m.lines[..m.lines.len() / 2 * 2]);
+    let lines = (!lidx.is_empty()).then(|| {
+        (
+            ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("line segments"),
+                contents: bytemuck::cast_slice(lidx),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            (lidx.len() / 2) as u32,
+        )
+    });
     Ok(Some(MeshGpu {
         vbuf,
-        ibuf: ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("placeholder"),
-            size: 4,
-            usage: wgpu::BufferUsages::INDEX,
-            mapped_at_creation: false,
-        }),
-        vcount: n as u32,
-        icount: 0,
+        ibuf,
+        vcount: n_u32,
+        icount,
         has_normals,
         local_bounds,
-        lines: None,
+        lines,
         edges: None,
         pos: None,
         base_bg: None,
@@ -360,7 +459,11 @@ fn sanitized_indices(idx: &[u32], n: u32, group: usize) -> Option<Vec<u32>> {
     Some(out)
 }
 
-pub fn upload_texture(ctx: &mut UploadCtx, t: &igv_scene::Texture) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+fn upload_texture_batched(
+    ctx: &mut UploadCtx,
+    mip_enc: &mut Option<wgpu::CommandEncoder>,
+    t: &igv_scene::Texture,
+) -> Option<(wgpu::Texture, wgpu::TextureView)> {
     let (w, h) = (t.width, t.height);
     if w == 0
         || h == 0
@@ -397,13 +500,22 @@ pub fn upload_texture(ctx: &mut UploadCtx, t: &igv_scene::Texture) -> Option<(wg
         wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
     if mips > 1 {
-        let mut enc =
-            ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("texture mips") });
-        ctx.mipgen.generate(ctx.device, &mut enc, &tex, format, mips);
-        ctx.queue.submit([enc.finish()]);
+        let enc = mip_enc.get_or_insert_with(|| {
+            ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("texture mips") })
+        });
+        ctx.mipgen.generate(ctx.device, enc, &tex, format, mips, ctx.pipeline_cache);
     }
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     Some((tex, view))
+}
+
+pub fn upload_texture(ctx: &mut UploadCtx, t: &igv_scene::Texture) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+    let mut enc = None;
+    let res = upload_texture_batched(ctx, &mut enc, t);
+    if let Some(enc) = enc {
+        ctx.queue.submit([enc.finish()]);
+    }
+    res
 }
 
 fn material_uniform(m: &PbrMaterial, tex_ok: &dyn Fn(Option<usize>) -> bool) -> MaterialUniform {
@@ -445,16 +557,20 @@ impl SceneGpu {
     pub fn upload(ctx: &mut UploadCtx, scene: &Scene) -> Result<Self, RenderError> {
         let mut out = SceneGpu { fingerprint: scene_fingerprint(scene), ..Default::default() };
 
-        // Textures.
+        // Textures (batch all mipmap generations into a single command encoder / queue submit).
         let mut tex_views: Vec<Option<wgpu::TextureView>> = Vec::with_capacity(scene.textures.len());
+        let mut mip_enc: Option<wgpu::CommandEncoder> = None;
         for t in &scene.textures {
-            match upload_texture(ctx, t) {
+            match upload_texture_batched(ctx, &mut mip_enc, t) {
                 Some((tex, view)) => {
                     out._textures.push(tex);
                     tex_views.push(Some(view));
                 }
                 None => tex_views.push(None),
             }
+        }
+        if let Some(enc) = mip_enc {
+            ctx.queue.submit([enc.finish()]);
         }
         // Materials (+ the default material at the end).
         let default_mat = PbrMaterial::default();
@@ -508,42 +624,7 @@ impl SceneGpu {
 
         // Meshes.
         for m in &scene.meshes {
-            let mut gpu = upload_mesh(ctx, m)?;
-            if let Some(g) = gpu.as_mut() {
-                let n = g.vcount;
-                let tri_bytes = (m.indices.len() * 4) as u64;
-                if tri_bytes > ctx.max_buffer {
-                    return Err(buffer_too_big(&format!("mesh '{}' index data", m.name), tri_bytes, ctx.max_buffer));
-                }
-                let clean = sanitized_indices(&m.indices, n, 3);
-                let idx: &[u32] = clean.as_deref().unwrap_or(&m.indices[..m.indices.len() / 3 * 3]);
-                if !idx.is_empty() {
-                    let ibytes: &[u8] = bytemuck::cast_slice(idx);
-                    g.ibuf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("mesh indices"),
-                        size: ibytes.len() as u64,
-                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    write_chunked(ctx, &g.ibuf, ibytes.len(), &|off, out| {
-                        out.copy_from_slice(&ibytes[off..off + out.len()])
-                    });
-                    g.icount = idx.len() as u32;
-                }
-                let lclean = sanitized_indices(&m.lines, n, 2);
-                let lidx: &[u32] = lclean.as_deref().unwrap_or(&m.lines[..m.lines.len() / 2 * 2]);
-                if !lidx.is_empty() {
-                    g.lines = Some((
-                        ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("line segments"),
-                            contents: bytemuck::cast_slice(lidx),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        }),
-                        (lidx.len() / 2) as u32,
-                    ));
-                }
-            }
-            out.meshes.push(gpu);
+            out.meshes.push(upload_mesh(ctx, m)?);
         }
 
         // Point sets.

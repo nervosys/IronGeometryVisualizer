@@ -2372,3 +2372,174 @@ fn volume_rendering_overrides_point_sprites_precedence() {
         assert_eq!(a.image.hash(), b.image.hash(), "volume must override point sprites identically");
     });
 }
+
+#[test]
+fn shadow_map_caches_across_orbit_and_invalidates_on_scene_change() {
+    with_renderer(|r| {
+        let mut s = Scene::new("shadow_cache");
+        s.add_mesh(uv_sphere(0.6, 24, 32, [0.0, 0.7, 0.0]), None);
+        // Ground plane below the sphere.
+        let plane = MeshData {
+            name: "ground".into(),
+            origin: [0.0; 3],
+            positions: vec![[-2.0, 0.0, -2.0], [2.0, 0.0, -2.0], [2.0, 0.0, 2.0], [-2.0, 0.0, 2.0]],
+            normals: Some(vec![[0.0, 1.0, 0.0]; 4]),
+            indices: vec![0, 2, 1, 0, 3, 2],
+            ..Default::default()
+        };
+        s.add_mesh(plane, None);
+        s.lights.push(Light {
+            kind: LightKind::Directional,
+            color: [1.0, 1.0, 1.0],
+            intensity: 3.0,
+            position: [0.0; 3],
+            direction: [-0.4, -1.0, -0.3],
+            cone: 0.0,
+        });
+        s.touch();
+        let mut o = opts(128, 128);
+        o.shadows = true;
+        o.anti_aliasing = AntiAliasing::None;
+        let cam1 = camera_at([0.0, 0.4, 0.0], 5.0);
+        let mut cam2 = cam1;
+        cam2.orbit(35.0, 10.0);
+
+        let _ = render(r, &s, &cam1, &o);
+        assert!(!r.last_shadow_cached(), "first shadowed frame must render the shadow map");
+        let orbited_cached = render(r, &s, &cam2, &o);
+        assert!(r.last_shadow_cached(), "orbit with world-fixed directional light must reuse shadow map");
+
+        // Moving the sphere must invalidate the shadow cache and change the shadow pixels.
+        s.instances[0].transform = glam::DMat4::from_translation(glam::DVec3::new(0.8, 0.0, 0.0)).to_cols_array();
+        s.touch();
+        let moved = render(r, &s, &cam2, &o);
+        assert!(!r.last_shadow_cached(), "moving a shadow caster must invalidate shadow cache");
+        assert!(diff_pixels(&orbited_cached.image, &moved.image) > 50);
+    });
+}
+
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture to measure 1920x1080 interactive orbit FPS"]
+fn orbit_frame_time_bench() {
+    use igv_render_wgpu::WgpuRenderer;
+    use igv_scene::RenderOptions;
+    let mut r = match WgpuRenderer::new_headless() {
+        Ok(r) => r,
+        Err(e) => {
+            println!("SKIP: {e}");
+            return;
+        }
+    };
+    let (w, h) = (1920u32, 1080u32);
+    let fmt = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let target = r.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("bench swapchain"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: fmt,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let bench = |r: &mut WgpuRenderer, name: &str, scene: &Scene, base_cam: &Camera, o: &RenderOptions, frames: u32| {
+        // Warmup (upload + pipelines + target allocation).
+        let mut cam = *base_cam;
+        for _ in 0..5 {
+            r.render_to_view(scene, &cam, o, &view, fmt, w, h).expect("warmup");
+            r.device().poll(wgpu::Maintain::Wait);
+        }
+        // Measure CPU submit + GPU completion end-to-end, plus CPU-only submit time.
+        let mut cpu_ms = 0.0f64;
+        let t_total = std::time::Instant::now();
+        for i in 0..frames {
+            cam = *base_cam;
+            cam.orbit((i as f64) * 3.0, ((i as f64) * 0.1).sin() * 15.0);
+            let t0 = std::time::Instant::now();
+            r.render_to_view(scene, &cam, o, &view, fmt, w, h).expect("orbit frame");
+            cpu_ms += t0.elapsed().as_secs_f64() * 1000.0;
+            r.device().poll(wgpu::Maintain::Wait);
+        }
+        let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+        let avg_total = total_ms / f64::from(frames);
+        let avg_cpu = cpu_ms / f64::from(frames);
+        println!(
+            "ORBIT {name:<24} total={avg_total:6.3} ms ({:7.1} FPS)  cpu_encode={avg_cpu:6.3} ms",
+            1000.0 / avg_total
+        );
+    };
+
+    let base_cam = camera_at([0.0; 3], 4.0);
+    let mut base_opts = opts(w, h);
+    base_opts.grid = true;
+    base_opts.axes = true;
+    base_opts.anti_aliasing = AntiAliasing::Fxaa;
+
+    // 1. Canonical 20k tris sphere (FXAA + grid + axes).
+    let mut s20k = Scene::new("s20k");
+    s20k.add_mesh(uv_sphere(1.0, 100, 100, [0.0; 3]), None);
+    bench(&mut r, "canonical_20k_fxaa", &s20k, &base_cam, &base_opts, 120);
+
+    // 2. Canonical 20k tris (AA=None).
+    let mut o_none = base_opts.clone();
+    o_none.anti_aliasing = AntiAliasing::None;
+    o_none.axes = false;
+    bench(&mut r, "canonical_20k_none", &s20k, &base_cam, &o_none, 120);
+
+    // 3. Canonical 20k tris + SSAO + FXAA.
+    let mut o_ssao = base_opts.clone();
+    o_ssao.ambient_occlusion = true;
+    bench(&mut r, "canonical_20k_ssao", &s20k, &base_cam, &o_ssao, 120);
+
+    // 4. 500-part multi-material assembly (classic CAD assembly, 10 materials, 500 instances).
+    let mut asm = Scene::new("asm500");
+    for k in 0..10 {
+        let t = k as f32 / 9.0;
+        asm.materials.push(PbrMaterial {
+            base_color: [0.2 + 0.7 * t, 0.35 + 0.4 * (1.0 - t), 0.75 - 0.5 * t, 1.0],
+            metallic: if k % 2 == 0 { 0.85 } else { 0.1 },
+            roughness: 0.25 + 0.5 * t,
+            ..Default::default()
+        });
+    }
+    let part = uv_sphere(0.18, 12, 8, [0.0; 3]);
+    asm.meshes.push(std::sync::Arc::new(part));
+    for i in 0..500usize {
+        let ix = (i % 10) as f64 - 4.5;
+        let iy = ((i / 10) % 10) as f64 - 4.5;
+        let iz = (i / 100) as f64 - 2.0;
+        asm.instances.push(Instance {
+            name: format!("part_{i}"),
+            geometry: igv_scene::Geometry::Mesh(0),
+            material: Some(i % 10),
+            transform: glam::DMat4::from_translation(glam::DVec3::new(ix * 0.5, iy * 0.5, iz * 0.6)).to_cols_array(),
+            visible: true,
+            source_id: i as u64,
+        });
+    }
+    asm.touch();
+    let asm_cam = camera_at([0.0; 3], 12.0);
+    bench(&mut r, "assembly_500_fxaa", &asm, &asm_cam, &base_opts, 120);
+
+    // 5. 500-part assembly with world-fixed directional light + 2048x2048 shadows.
+    let mut asm_sh = asm.clone();
+    asm_sh.lights.push(Light {
+        kind: LightKind::Directional,
+        color: [1.0, 0.98, 0.95],
+        intensity: 3.0,
+        position: [0.0; 3],
+        direction: [-0.4, -1.0, -0.3],
+        cone: 0.0,
+    });
+    asm_sh.touch();
+    let mut o_sh = base_opts.clone();
+    o_sh.shadows = true;
+    bench(&mut r, "assembly_500_shadows", &asm_sh, &asm_cam, &o_sh, 120);
+
+    // 6. 2M-triangle dense mesh (1000 x 1000 UV sphere = ~2M tris).
+    let mut s2m = Scene::new("s2m");
+    s2m.add_mesh(uv_sphere(1.0, 1000, 1000, [0.0; 3]), None);
+    bench(&mut r, "high_poly_2m_fxaa", &s2m, &base_cam, &base_opts, 60);
+}

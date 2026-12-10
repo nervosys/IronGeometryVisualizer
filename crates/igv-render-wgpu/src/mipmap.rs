@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 pub struct MipGen {
-    module: wgpu::ShaderModule,
+    module: Option<wgpu::ShaderModule>,
     bgl: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
@@ -16,10 +16,6 @@ pub fn mip_count(w: u32, h: u32) -> u32 {
 
 impl MipGen {
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mipmap"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mipmap.wgsl").into()),
-        });
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mipmap bgl"),
             entries: &[
@@ -52,36 +48,51 @@ impl MipGen {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Self { module, bgl, layout, sampler, pipelines: HashMap::new() }
+        Self { module: None, bgl, layout, sampler, pipelines: HashMap::new() }
     }
 
-    fn pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {
-        self.pipelines.entry(format).or_insert_with(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("mipmap pipeline"),
-                layout: Some(&self.layout),
-                vertex: wgpu::VertexState {
-                    module: &self.module,
-                    entry_point: Some("vs_fullscreen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.module,
-                    entry_point: Some("fs_blit"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview: None,
-                cache: None,
+    fn ensure_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> bool {
+        if self.pipelines.contains_key(&format) {
+            return false;
+        }
+        let module = self.module.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mipmap"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mipmap.wgsl").into()),
             })
-        })
+        });
+        let p = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mipmap pipeline"),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs_fullscreen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs_blit"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: pipeline_cache,
+        });
+        self.pipelines.insert(format, p);
+        true
     }
 
     /// Fill mips 1.. of `texture` from mip 0. The texture needs TEXTURE_BINDING | RENDER_ATTACHMENT usage.
+    /// Returns `true` if a new mipmap pipeline was created on this call.
     pub fn generate(
         &mut self,
         device: &wgpu::Device,
@@ -89,11 +100,12 @@ impl MipGen {
         texture: &wgpu::Texture,
         format: wgpu::TextureFormat,
         mips: u32,
-    ) {
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> bool {
         if mips < 2 {
-            return;
+            return false;
         }
-        self.pipeline(device, format);
+        let compiled = self.ensure_pipeline(device, format, pipeline_cache);
         let pipeline = &self.pipelines[&format];
         for m in 1..mips {
             let src = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -132,6 +144,7 @@ impl MipGen {
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
         }
+        compiled
     }
 }
 

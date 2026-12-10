@@ -125,6 +125,10 @@ pub const FLAG_FORCE_UNLIT: u32 = 524288;
 pub const FLAG_FORCE_LIT: u32 = 1048576;
 /// Active Physicality scalar field is not certified: hatch and dim it visually.
 pub const FLAG_SCALAR_UNCERTIFIED: u32 = 2097152;
+/// Direct tonemap pass targets an sRGB texture format (hardware encodes linear -> sRGB).
+pub const FLAG_TARGET_SRGB: u32 = 4194304;
+/// Direct tonemap pass forces output alpha to 1.0 (window swapchain target).
+pub const FLAG_OPAQUE_ALPHA: u32 = 8388608;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

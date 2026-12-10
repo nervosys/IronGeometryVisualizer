@@ -23,7 +23,7 @@ mod scene_gpu;
 mod splats;
 mod volume;
 
-pub use render::{WgpuRenderer, backend_preference};
+pub use render::{WgpuRenderer, backend_preference, instance_flags, required_features};
 
 /// Test hook: the back-to-front splat order for a view-space z row (`z_view = dot(row, (p, 1))`). Not API.
 #[doc(hidden)]

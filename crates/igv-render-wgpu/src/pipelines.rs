@@ -1,11 +1,15 @@
 //! Bind group layouts, default resources and the lazily built render pipeline cache.
 
+use crate::env::cache_root;
 use crate::gpu_types::{
     AxesGridUniform, DrawUniform, FrameUniform, GridUniform, MaterialUniform, PostParams, instance_layout,
     vertex_layout,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::mem::size_of;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const LDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -36,11 +40,14 @@ pub enum PointVariant {
 pub enum PipeKey {
     Mesh {
         cull_back: bool,
+        prepass: bool,
     },
     MeshOit,
     MeshAlpha,
     MeshStochastic,
-    Depth,
+    Depth {
+        cull_back: bool,
+    },
     /// Point sprites. `compact` = point-set vertex layout, otherwise mesh vertices.
     Points {
         compact: bool,
@@ -56,6 +63,10 @@ pub enum PipeKey {
     BokehRhomboid,
     Taa,
     Tonemap,
+    /// Fused tonemap + display target output (skips LDR intermediate when no post-AA/overlay follows).
+    TonemapDirect {
+        format: wgpu::TextureFormat,
+    },
     DisplayDepth,
     OitComposite,
     Ssao,
@@ -350,9 +361,133 @@ impl Defaults {
     }
 }
 
+const PCACHE_MAGIC: &[u8; 8] = b"IGVPC001";
+
+struct FnvHasher(u64);
+
+impl Default for FnvHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for FnvHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+fn shader_version_hash() -> u64 {
+    static HASH: OnceLock<u64> = OnceLock::new();
+    *HASH.get_or_init(|| {
+        let mut h = FnvHasher::default();
+        for src in [
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/mesh.wgsl"),
+            include_str!("shaders/depth.wgsl"),
+            include_str!("shaders/points.wgsl"),
+            include_str!("shaders/lines.wgsl"),
+            include_str!("shaders/grid.wgsl"),
+            include_str!("shaders/axesgrid.wgsl"),
+            include_str!("shaders/skybox.wgsl"),
+            include_str!("shaders/tonemap.wgsl"),
+            include_str!("shaders/display_depth.wgsl"),
+            include_str!("shaders/ssao.wgsl"),
+            include_str!("shaders/overlay.wgsl"),
+            include_str!("shaders/post.wgsl"),
+            include_str!("shaders/mipmap.wgsl"),
+            include_str!("shaders/ibl.wgsl"),
+        ] {
+            h.write(src.as_bytes());
+            h.write(&[0xff]);
+        }
+        h.finish()
+    })
+}
+
+fn pipe_key_hash(key: PipeKey) -> u64 {
+    let mut h = FnvHasher::default();
+    shader_version_hash().hash(&mut h);
+    key.hash(&mut h);
+    h.finish()
+}
+
+fn pipeline_cache_path(info: &wgpu::AdapterInfo) -> Option<PathBuf> {
+    if std::env::var_os("IGV_NO_PIPELINE_CACHE").is_some() {
+        return None;
+    }
+    let backend = format!("{:?}", info.backend).to_lowercase();
+    cache_root().map(|d| d.join(format!("pipeline_cache_{backend}_{:04x}_{:04x}_v1.bin", info.vendor, info.device)))
+}
+
+fn decode_pipeline_cache(data: &[u8]) -> Option<(HashSet<u64>, Vec<u8>)> {
+    if data.len() < 16 || &data[0..8] != PCACHE_MAGIC {
+        return None;
+    }
+    let key_count = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+    let keys_end = 12usize.checked_add(key_count.checked_mul(8)?)?;
+    if data.len() < keys_end + 4 {
+        return None;
+    }
+    let mut keys = HashSet::with_capacity(key_count);
+    for chunk in data[12..keys_end].chunks_exact(8) {
+        keys.insert(u64::from_le_bytes(chunk.try_into().ok()?));
+    }
+    let raw_len = u32::from_le_bytes(data[keys_end..keys_end + 4].try_into().ok()?) as usize;
+    let raw_end = (keys_end + 4).checked_add(raw_len)?;
+    if data.len() != raw_end || raw_len == 0 {
+        return None;
+    }
+    Some((keys, data[keys_end + 4..raw_end].to_vec()))
+}
+
+fn encode_pipeline_cache(keys: &HashSet<u64>, raw: &[u8]) -> Vec<u8> {
+    let mut sorted: Vec<u64> = keys.iter().copied().collect();
+    sorted.sort_unstable();
+    let mut out = Vec::with_capacity(16 + sorted.len() * 8 + raw.len());
+    out.extend_from_slice(PCACHE_MAGIC);
+    out.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+    for k in sorted {
+        out.extend_from_slice(&k.to_le_bytes());
+    }
+    out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+    out.extend_from_slice(raw);
+    out
+}
+
+fn load_pipeline_cache_file(path: &Path) -> Option<(HashSet<u64>, Vec<u8>)> {
+    let data = std::fs::read(path).ok()?;
+    decode_pipeline_cache(&data)
+}
+
+fn save_pipeline_cache_file(path: &Path, keys: &HashSet<u64>, raw: &[u8]) {
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let out = encode_pipeline_cache(keys, raw);
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, &out).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 pub struct Pipelines {
     modules: HashMap<&'static str, wgpu::ShaderModule>,
     map: HashMap<PipeKey, wgpu::RenderPipeline>,
+    cache: Option<wgpu::PipelineCache>,
+    cache_path: Option<PathBuf>,
+    cached_keys: HashSet<u64>,
+    cache_dirty: bool,
 }
 
 fn source(name: &'static str) -> String {
@@ -378,35 +513,102 @@ fn source(name: &'static str) -> String {
 }
 
 impl Pipelines {
-    pub fn new() -> Self {
-        Self { modules: HashMap::new(), map: HashMap::new() }
+    pub fn new(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Self {
+        let mut cache = None;
+        let mut cache_path = None;
+        let mut cached_keys = HashSet::new();
+        if device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            if let Some(path) = pipeline_cache_path(info) {
+                let loaded = load_pipeline_cache_file(&path);
+                let raw = loaded.as_ref().map(|(_, b)| b.as_slice());
+                if let Some((keys, _)) = loaded.as_ref() {
+                    cached_keys = keys.clone();
+                }
+                // SAFETY: `fallback: true` instructs wgpu/Vulkan to safely ignore corrupt or driver-mismatched bytes.
+                let pc = unsafe {
+                    device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                        label: Some("igv pipeline cache"),
+                        data: raw,
+                        fallback: true,
+                    })
+                };
+                log::debug!(
+                    "hardware pipeline cache {} ({} keys)",
+                    if raw.is_some() { "loaded" } else { "created" },
+                    cached_keys.len()
+                );
+                cache = Some(pc);
+                cache_path = Some(path);
+            }
+        }
+        Self { modules: HashMap::new(), map: HashMap::new(), cache, cache_path, cached_keys, cache_dirty: false }
+    }
+
+    pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.cache.as_ref()
+    }
+
+    pub fn mark_aux_compiled(&mut self, tag: u64) {
+        if self.cache.is_some() {
+            let mut h = FnvHasher::default();
+            shader_version_hash().hash(&mut h);
+            tag.hash(&mut h);
+            if self.cached_keys.insert(h.finish()) {
+                self.cache_dirty = true;
+            }
+        }
+    }
+
+    pub fn flush_cache(&mut self) {
+        if !self.cache_dirty {
+            return;
+        }
+        if let (Some(cache), Some(path)) = (&self.cache, &self.cache_path) {
+            if let Some(raw) = cache.get_data() {
+                if !raw.is_empty() {
+                    save_pipeline_cache_file(path, &self.cached_keys, &raw);
+                    log::debug!("hardware pipeline cache saved ({} bytes, {} keys)", raw.len(), self.cached_keys.len());
+                }
+            }
+        }
+        self.cache_dirty = false;
     }
 
     pub fn get(&self, key: PipeKey) -> &wgpu::RenderPipeline {
         self.map.get(&key).unwrap_or_else(|| panic!("pipeline {key:?} not prepared"))
     }
 
-    fn module(&mut self, device: &wgpu::Device, name: &'static str) -> wgpu::ShaderModule {
-        self.modules
-            .entry(name)
-            .or_insert_with(|| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(name),
-                    source: wgpu::ShaderSource::Wgsl(source(name).into()),
-                })
+    fn get_module<'a>(
+        modules: &'a mut HashMap<&'static str, wgpu::ShaderModule>,
+        device: &wgpu::Device,
+        name: &'static str,
+    ) -> &'a wgpu::ShaderModule {
+        modules.entry(name).or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(name),
+                source: wgpu::ShaderSource::Wgsl(source(name).into()),
             })
-            .clone()
+        })
     }
 
     pub fn ensure(&mut self, device: &wgpu::Device, l: &Layouts, key: PipeKey) {
         if self.map.contains_key(&key) {
             return;
         }
-        let p = self.build(device, l, key);
+        let p = Self::build_with(&mut self.modules, self.cache.as_ref(), device, l, key);
         self.map.insert(key, p);
+        if self.cache.is_some() && self.cached_keys.insert(pipe_key_hash(key)) {
+            self.cache_dirty = true;
+        }
     }
 
-    fn build(&mut self, device: &wgpu::Device, l: &Layouts, key: PipeKey) -> wgpu::RenderPipeline {
+    fn build_with(
+        modules: &mut HashMap<&'static str, wgpu::ShaderModule>,
+        cache: Option<&wgpu::PipelineCache>,
+        device: &wgpu::Device,
+        l: &Layouts,
+        key: PipeKey,
+    ) -> wgpu::RenderPipeline {
         let layout = |label: &str, groups: &[&wgpu::BindGroupLayout]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
@@ -465,25 +667,25 @@ impl Pipelines {
                 depth_stencil: None,
                 multisample: ms,
                 multiview: None,
-                cache: None,
+                cache,
             })
         };
 
         match key {
-            PipeKey::Mesh { cull_back } => {
-                let m = self.module(device, "mesh");
+            PipeKey::Mesh { cull_back, prepass } => {
+                let m = Self::get_module(modules, device, "mesh");
                 let lay = layout("mesh layout", &[&l.frame, &l.env_res, &l.material, &l.geom]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("mesh"),
+                    label: Some(if prepass { "mesh early-z" } else { "mesh" }),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
                         buffers: &[vertex_layout(), instance_layout()],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_main"),
                         compilation_options: Default::default(),
                         targets: &[opaque(HDR_FORMAT)],
@@ -492,14 +694,18 @@ impl Pipelines {
                         cull_mode: if cull_back { Some(wgpu::Face::Back) } else { None },
                         ..Default::default()
                     },
-                    depth_stencil: depth_state(true, wgpu::CompareFunction::Greater),
+                    depth_stencil: if prepass {
+                        depth_state(false, wgpu::CompareFunction::GreaterEqual)
+                    } else {
+                        depth_state(true, wgpu::CompareFunction::Greater)
+                    },
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::MeshOit => {
-                let m = self.module(device, "mesh");
+                let m = Self::get_module(modules, device, "mesh");
                 let lay = layout("oit layout", &[&l.frame, &l.env_res, &l.material, &l.geom]);
                 let add = wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
@@ -515,13 +721,13 @@ impl Pipelines {
                     label: Some("mesh oit"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
                         buffers: &[vertex_layout(), instance_layout()],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_oit"),
                         compilation_options: Default::default(),
                         targets: &[
@@ -541,23 +747,23 @@ impl Pipelines {
                     depth_stencil: depth_state(false, wgpu::CompareFunction::Greater),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::MeshAlpha => {
-                let m = self.module(device, "mesh");
+                let m = Self::get_module(modules, device, "mesh");
                 let lay = layout("alpha layout", &[&l.frame, &l.env_res, &l.material, &l.geom]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("mesh alpha"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
                         buffers: &[vertex_layout(), instance_layout()],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_alpha"),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -570,23 +776,23 @@ impl Pipelines {
                     depth_stencil: depth_state(false, wgpu::CompareFunction::Greater),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::MeshStochastic => {
-                let m = self.module(device, "mesh");
+                let m = Self::get_module(modules, device, "mesh");
                 let lay = layout("stochastic layout", &[&l.frame, &l.env_res, &l.material, &l.geom]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("mesh stochastic"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
                         buffers: &[vertex_layout(), instance_layout()],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_stochastic"),
                         compilation_options: Default::default(),
                         targets: &[opaque(HDR_FORMAT)],
@@ -595,36 +801,39 @@ impl Pipelines {
                     depth_stencil: depth_state(true, wgpu::CompareFunction::Greater),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
-            PipeKey::Depth => {
-                let m = self.module(device, "depth");
+            PipeKey::Depth { cull_back } => {
+                let m = Self::get_module(modules, device, "depth");
                 let lay = layout("depth layout", &[&l.frame, &l.material]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("depth"),
+                    label: Some(if cull_back { "depth cull" } else { "depth" }),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_depth"),
                         compilation_options: Default::default(),
                         buffers: &[vertex_layout(), instance_layout()],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_depth"),
                         compilation_options: Default::default(),
                         targets: &[],
                     }),
-                    primitive: tri_list,
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: if cull_back { Some(wgpu::Face::Back) } else { None },
+                        ..Default::default()
+                    },
                     depth_stencil: depth_state(true, wgpu::CompareFunction::Greater),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::Points { compact, variant } => {
-                let m = self.module(device, "points");
+                let m = Self::get_module(modules, device, "points");
                 let lay = layout("points layout", &[&l.frame, &l.geom, &l.cmap]);
                 let compact_attrs = [
                     wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
@@ -651,13 +860,13 @@ impl Pipelines {
                     label: Some("points"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some(if compact { "vs_compact" } else { "vs_mesh" }),
                         compilation_options: Default::default(),
                         buffers: &[buffers],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some(match variant {
                             PointVariant::Flat => "fs_point",
                             PointVariant::Sphere => "fs_point_sphere",
@@ -681,11 +890,11 @@ impl Pipelines {
                     depth_stencil: depth_state(variant != PointVariant::Gaussian, wgpu::CompareFunction::GreaterEqual),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::Lines => {
-                let m = self.module(device, "lines");
+                let m = Self::get_module(modules, device, "lines");
                 let lay = layout("lines layout", &[&l.frame, &l.geom, &l.cmap, &l.flow]);
                 let seg_attrs =
                     [wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x2, offset: 0, shader_location: 0 }];
@@ -693,7 +902,7 @@ impl Pipelines {
                     label: Some("lines"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_line"),
                         compilation_options: Default::default(),
                         buffers: &[wgpu::VertexBufferLayout {
@@ -703,7 +912,7 @@ impl Pipelines {
                         }],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_line"),
                         compilation_options: Default::default(),
                         targets: &[opaque(HDR_FORMAT)],
@@ -712,23 +921,23 @@ impl Pipelines {
                     depth_stencil: depth_state(true, wgpu::CompareFunction::GreaterEqual),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::Grid => {
-                let m = self.module(device, "grid");
+                let m = Self::get_module(modules, device, "grid");
                 let lay = layout("grid layout", &[&l.frame, &l.grid]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("grid"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_grid"),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_grid"),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -741,23 +950,23 @@ impl Pipelines {
                     depth_stencil: depth_state(false, wgpu::CompareFunction::GreaterEqual),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::AxesGrid => {
-                let m = self.module(device, "axesgrid");
+                let m = Self::get_module(modules, device, "axesgrid");
                 let lay = layout("axes grid layout", &[&l.frame, &l.axes_grid]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("axes grid"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_axgrid"),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_axgrid"),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -770,23 +979,23 @@ impl Pipelines {
                     depth_stencil: depth_state(false, wgpu::CompareFunction::GreaterEqual),
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::Sky { depth } => {
-                let m = self.module(device, "sky");
+                let m = Self::get_module(modules, device, "sky");
                 let lay = layout("sky layout", &[&l.frame, &l.skybox]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("sky"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_sky"),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_sky"),
                         compilation_options: Default::default(),
                         targets: &[opaque(HDR_FORMAT)],
@@ -795,23 +1004,23 @@ impl Pipelines {
                     depth_stencil: if depth { depth_state(false, wgpu::CompareFunction::Always) } else { None },
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::BokehDir => {
-                let m = self.module(device, "post");
+                let m = Self::get_module(modules, device, "post");
                 let lay = layout("bokeh dir layout", &[&l.post]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("bokeh dir"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("vs_fullscreen"),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some("fs_bokeh_dir"),
                         compilation_options: Default::default(),
                         targets: &[opaque(HDR_FORMAT), opaque(HDR_FORMAT)],
@@ -820,37 +1029,42 @@ impl Pipelines {
                     depth_stencil: None,
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::BokehRhomboid => {
-                let m = self.module(device, "post");
+                let m = Self::get_module(modules, device, "post");
                 let lay = layout("bokeh rhomboid layout", &[&l.post]);
-                fs_pass("bokeh rhomboid", "fs_bokeh_rhomboid", "vs_fullscreen", &m, &lay, opaque(HDR_FORMAT))
+                fs_pass("bokeh rhomboid", "fs_bokeh_rhomboid", "vs_fullscreen", m, &lay, opaque(HDR_FORMAT))
             }
             PipeKey::Taa => {
-                let m = self.module(device, "post");
+                let m = Self::get_module(modules, device, "post");
                 let lay = layout("taa layout", &[&l.post]);
-                fs_pass("taa", "fs_taa", "vs_fullscreen", &m, &lay, opaque(LDR_FORMAT))
+                fs_pass("taa", "fs_taa", "vs_fullscreen", m, &lay, opaque(LDR_FORMAT))
             }
             PipeKey::Tonemap => {
-                let m = self.module(device, "tonemap");
+                let m = Self::get_module(modules, device, "tonemap");
                 let lay = layout("tonemap layout", &[&l.frame, &l.hdr]);
-                fs_pass("tonemap", "fs_tonemap", "vs_fullscreen", &m, &lay, opaque(LDR_FORMAT))
+                fs_pass("tonemap", "fs_tonemap", "vs_fullscreen", m, &lay, opaque(LDR_FORMAT))
+            }
+            PipeKey::TonemapDirect { format } => {
+                let m = Self::get_module(modules, device, "tonemap");
+                let lay = layout("tonemap layout", &[&l.frame, &l.hdr]);
+                fs_pass("tonemap direct", "fs_tonemap_direct", "vs_fullscreen", m, &lay, opaque(format))
             }
             PipeKey::DisplayDepth => {
-                let m = self.module(device, "display_depth");
+                let m = Self::get_module(modules, device, "display_depth");
                 let lay = layout("display depth layout", &[&l.frame, &l.depth_tex, &l.cmap]);
-                fs_pass("display depth", "fs_display_depth", "vs_fullscreen", &m, &lay, opaque(LDR_FORMAT))
+                fs_pass("display depth", "fs_display_depth", "vs_fullscreen", m, &lay, opaque(LDR_FORMAT))
             }
             PipeKey::OitComposite => {
-                let m = self.module(device, "post");
+                let m = Self::get_module(modules, device, "post");
                 let lay = layout("oit composite layout", &[&l.post]);
                 fs_pass(
                     "oit composite",
                     "fs_oit",
                     "vs_fullscreen",
-                    &m,
+                    m,
                     &lay,
                     Some(wgpu::ColorTargetState {
                         format: HDR_FORMAT,
@@ -860,17 +1074,17 @@ impl Pipelines {
                 )
             }
             PipeKey::Ssao => {
-                let m = self.module(device, "ssao");
+                let m = Self::get_module(modules, device, "ssao");
                 let lay = layout("ssao layout", &[&l.frame, &l.depth_tex]);
-                fs_pass("ssao", "fs_ssao", "vs_fullscreen", &m, &lay, opaque(AO_FORMAT))
+                fs_pass("ssao", "fs_ssao", "vs_fullscreen", m, &lay, opaque(AO_FORMAT))
             }
             PipeKey::Blur => {
-                let m = self.module(device, "post");
+                let m = Self::get_module(modules, device, "post");
                 let lay = layout("blur layout", &[&l.post]);
-                fs_pass("blur", "fs_blur", "vs_fullscreen", &m, &lay, opaque(AO_FORMAT))
+                fs_pass("blur", "fs_blur", "vs_fullscreen", m, &lay, opaque(AO_FORMAT))
             }
             PipeKey::Axes | PipeKey::Bar => {
-                let m = self.module(device, "overlay");
+                let m = Self::get_module(modules, device, "overlay");
                 let axes = key == PipeKey::Axes;
                 let lay = layout("overlay layout", &[&l.frame, &l.cmap]);
                 let blend = wgpu::BlendState::ALPHA_BLENDING;
@@ -878,13 +1092,13 @@ impl Pipelines {
                     label: Some("overlay"),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
-                        module: &m,
+                        module: m,
                         entry_point: Some(if axes { "vs_axes" } else { "vs_bar" }),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &m,
+                        module: m,
                         entry_point: Some(if axes { "fs_flat" } else { "fs_bar" }),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -897,21 +1111,21 @@ impl Pipelines {
                     depth_stencil: None,
                     multisample: ms,
                     multiview: None,
-                    cache: None,
+                    cache,
                 })
             }
             PipeKey::Final { mode, format } => {
-                let m = self.module(device, "post");
+                let m = Self::get_module(modules, device, "post");
                 let lay = layout("final layout", &[&l.post]);
                 let entry = match mode {
                     FinalMode::Copy => "fs_copy",
                     FinalMode::Fxaa => "fs_fxaa",
                     FinalMode::Downsample => "fs_downsample",
                 };
-                fs_pass("final", entry, "vs_fullscreen", &m, &lay, opaque(format))
+                fs_pass("final", entry, "vs_fullscreen", m, &lay, opaque(format))
             }
             PipeKey::Over { format } => {
-                let m = self.module(device, "post");
+                let m = Self::get_module(modules, device, "post");
                 let lay = layout("over layout", &[&l.post]);
                 let straight = wgpu::BlendState {
                     color: wgpu::BlendComponent {
@@ -927,8 +1141,33 @@ impl Pipelines {
                 };
                 let target =
                     Some(wgpu::ColorTargetState { format, blend: Some(straight), write_mask: wgpu::ColorWrites::ALL });
-                fs_pass("over", "fs_copy", "vs_fullscreen", &m, &lay, target)
+                fs_pass("over", "fs_copy", "vs_fullscreen", m, &lay, target)
             }
         }
+    }
+}
+
+impl Drop for Pipelines {
+    fn drop(&mut self) {
+        self.flush_cache();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_cache_blob_roundtrip_and_corruption_recovery() {
+        let mut keys = HashSet::new();
+        keys.insert(0x1111_2222_3333_4444);
+        keys.insert(0xdead_beef_cafe_babe);
+        let raw = vec![1u8, 2, 3, 4, 5, 6, 7, 8];
+        let encoded = encode_pipeline_cache(&keys, &raw);
+        let (k2, r2) = decode_pipeline_cache(&encoded).expect("valid blob");
+        assert_eq!(k2, keys);
+        assert_eq!(r2, raw);
+        assert!(decode_pipeline_cache(b"corrupt").is_none());
+        assert!(decode_pipeline_cache(&encoded[..encoded.len() - 1]).is_none());
     }
 }
