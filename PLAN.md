@@ -285,7 +285,10 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [~] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames. `jump_to_frame` steps by snapshot
       over snapshot groups and `{frame}` / `{frame:W}` in `--output` exports snapshot/file-group sequences starting at
       `--animation-time`; `jump_to_keyframe` and document animation tracks are todo.
-- [ ] RTX: refit the BLAS and rebuild the TLAS per frame; reset accumulation on time change.
+- [x] RTX: refit the BLAS and rebuild the TLAS per frame; reset accumulation on time change (`igv-render-rtx`:
+      `build_blas_batch_with_options` + `record_refit_blas_batch` in-place `UPDATE` mode with reusable scratch/staging
+      buffers when mesh topology is unchanged and vertices deform; `self.accum = None` resets accumulation cleanly;
+      verified with Vulkan sync validation in `blas_refit_updates_deforming_mesh_and_resets_accumulation`).
 - [ ] `--armature` and Shift + A.
 - [ ] COLLADA lights (animatedLights.dae, dE 8.6): converter document model first, then igv.
 - [x] Colouring range across time steps: the `coloring_range` command and `--coloring-range-mode` (per snapshot,
@@ -523,7 +526,11 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [ ] Thumbnailers and shell integration: Windows shell extension, freedesktop thumbnailer, macOS Quick Look, and
       F3D's `thumbnail.d` configs.
 - [ ] A WebAssembly and WebGPU build of the raster viewer.
-- [ ] A library API for embedding, a C ABI and Python bindings, following the converter's FFI approach.
+- [x] A library API for embedding, a C ABI and Python bindings, following the converter's FFI approach (`crates/igv-ffi`:
+      `igv_ffi` `cdylib`/`staticlib`/`rlib`, single JSON-RPC/bare-call door `igv_call` + `igv_describe` + direct binary
+      `igv_render_png`, every `extern "C"` entry point wrapped in `catch_unwind` so no panic crosses the ABI, C header
+      `include/igv.h`, C example `examples/abi_smoke.c`, and zero-dependency Python `ctypes` bindings `python/igv.py`
+      verified live on both `wgpu` and `rtx` backends).
 - [ ] Release packaging and versioning. Decide whether to publish to crates.io, as the igm crates were.
 
 ## 6. 1.0 acceptance criteria

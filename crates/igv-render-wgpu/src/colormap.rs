@@ -239,8 +239,8 @@ pub fn parse_stops(spec: &str) -> Result<Vec<Stop>, String> {
 // ---- image files ----
 
 /// Extensions tried for a bare stem (the formats this build can decode).
-pub const IMAGE_EXTS: [&str; 11] =
-    [".png", ".ppm", ".pgm", ".pnm", ".tif", ".tiff", ".bmp", ".hdr", ".jpg", ".jpeg", ".tga"];
+pub const IMAGE_EXTS: [&str; 13] =
+    [".png", ".ppm", ".pgm", ".pnm", ".tif", ".tiff", ".bmp", ".hdr", ".jpg", ".jpeg", ".tga", ".exr", ".webp"];
 
 /// Directories searched for a name that is not an existing path, in order: the user config dir (`%APPDATA%\f3d\colormaps`,
 /// or `$XDG_CONFIG_HOME` / `~/.config` `/f3d/colormaps`), system dirs, then the F3D install `share/f3d/colormaps`

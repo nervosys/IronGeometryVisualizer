@@ -26,7 +26,7 @@ Sources (read-only):
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 72 | 2 | 2 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 41 | 3 | 3 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 29 supported (`yes`: 21 converter + 8 image via `igv-load`) | — | 24 not supported (`no`) |
-| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 16 | 3 | 5 |
+| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 16 | 4 | 4 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 8 | 0 | 3 |
 
 Counts are the number of table rows in this file, verified by script after writing (`Mapped + Partial + Todo = Total rows`).
@@ -456,7 +456,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | Colour map image files | 09 | `--colormap-file` takes a path, file name or stem; first existing file in search dirs wins | 6 | mapped |
 | Bundled colour maps | 09 | cividis, cubehelix, gist_earth, hot, inferno, magma, plasma, seismic, viridis | 6 | mapped |
 | User colour maps | 09 | Custom RGB image copied to `~/.config/f3d/colormaps` or `%APPDATA%\f3d\colormaps` | 6 | mapped |
-| Colour map image formats | 09 | png, pnm/pgm/ppm, tif/tiff, bmp, slc, hdr, pic, jpg/jpeg, MR, CT, mhd/mha, tga, exr, webp | 8 | todo |
+| Colour map image formats | 09 | png, pnm/pgm/ppm, tif/tiff, bmp, hdr, jpg/jpeg, tga, exr, webp (mapped via `image` + `IMAGE_EXTS`); slc, pic, MR, CT, mhd/mha todo | 8 | partial |
 | Custom colour stops | 09 | `--colormap=value,rgb(r,g,b),...` interpolated; the default map is built in as `f3d` | 6 | mapped |
 | Final shader entry | 10 | `--final-shader` GLSL with `vec4 pixel(vec2 uv)`, run last in the pipeline | 3 | mapped |
 | Final shader uniforms | 10 | `source` (sampler2D), `resolution` (ivec2), `time` (float) | 3 | mapped |
