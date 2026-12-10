@@ -613,6 +613,12 @@ pub struct Scene {
     /// Keyframe animation clips (e.g. glTF 2.0 `animations[]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub animations: Vec<crate::animation::AnimationClip>,
+    /// Skeletal skin bindings (e.g. glTF 2.0 `skins[]`) for linear blend skinning and `--armature`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skins: Vec<crate::animation::SkinBinding>,
+    /// Morph target bindings (e.g. glTF 2.0 `primitives[].targets[]`) driven by node weights.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morphs: Vec<crate::animation::MorphBinding>,
     /// Length unit of world coordinates, if the source declared one (e.g. "mm").
     pub units: Option<String>,
     /// Document metadata (author, source application...).
@@ -645,6 +651,8 @@ impl Default for Scene {
             cameras: Vec::new(),
             nodes: Vec::new(),
             animations: Vec::new(),
+            skins: Vec::new(),
+            morphs: Vec::new(),
             units: None,
             metadata: BTreeMap::new(),
             provenance: Vec::new(),
@@ -806,6 +814,22 @@ impl Scene {
             }
             self.animations.push(clip);
         }
+        for mut skin in other.skins {
+            skin.mesh += m0;
+            skin.node += n0;
+            for inst in &mut skin.instances {
+                *inst += i0;
+            }
+            for j in &mut skin.joints {
+                *j += n0;
+            }
+            self.skins.push(skin);
+        }
+        for mut morph in other.morphs {
+            morph.mesh += m0;
+            morph.node += n0;
+            self.morphs.push(morph);
+        }
         self.provenance.extend(other.provenance);
         self.metadata.extend(other.metadata);
         self.annotations.extend(other.annotations);
@@ -865,6 +889,13 @@ impl Scene {
                     .map(|(i, a)| serde_json::json!({"index": i, "name": a.name, "duration": a.duration}))
                     .collect::<Vec<_>>()
             );
+        }
+        if !self.skins.is_empty() {
+            out["skins"] = serde_json::json!(self.skins.len());
+            out["joints"] = serde_json::json!(self.skins.iter().map(|s| s.joints.len()).sum::<usize>());
+        }
+        if !self.morphs.is_empty() {
+            out["morph_targets"] = serde_json::json!(self.morphs.iter().map(|m| m.targets.len()).sum::<usize>());
         }
         out
     }

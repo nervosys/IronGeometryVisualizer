@@ -24,7 +24,10 @@ pub mod text;
 pub mod volume;
 pub mod volume_render;
 
-pub use animation::{AnimationChannel, AnimationClip, ChannelPath, Interpolation, SceneCamera, SceneNode};
+pub use animation::{
+    AnimationChannel, AnimationClip, ChannelPath, Interpolation, MorphBinding, MorphTarget, SceneCamera, SceneNode,
+    SkinBinding,
+};
 pub use boundary::{BoundaryPlot, BoundarySample, boundary_plot};
 pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
 pub use camera::{Camera, Projection, ViewKind, environment_frame};

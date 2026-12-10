@@ -319,6 +319,8 @@ pub struct RenderOptions {
     pub animation_progress: bool,
     /// F3D `--edges`.
     pub edges: bool,
+    /// F3D `--armature` (`render.armature.enable`): draw skeleton bone lines over skinned meshes.
+    pub armature: bool,
     /// Edge colour, linear RGB.
     pub edge_color: [f32; 3],
     /// F3D `--point-size`, in pixels.
@@ -534,6 +536,7 @@ impl Default for RenderOptions {
             loader_progress: false,
             animation_progress: false,
             edges: false,
+            armature: false,
             edge_color: [0.0, 0.0, 0.0],
             // F3D's generic importer draws points 10 px wide unless `--point-size` says otherwise.
             point_size: 10.0,
