@@ -40,6 +40,7 @@ pub(crate) struct LoadParams {
     pub surface_samples: usize,
     pub curve_samples: usize,
     pub stl_weld: bool,
+    pub skip_soup_weld: bool,
 }
 
 impl Default for LoadParams {
@@ -50,6 +51,7 @@ impl Default for LoadParams {
             surface_samples: SURFACE_SAMPLES,
             curve_samples: CURVE_SAMPLES,
             stl_weld: true,
+            skip_soup_weld: false,
         }
     }
 }
@@ -244,8 +246,13 @@ impl ConverterLoader {
         };
         let phys = physicality::extract(format, &bytes);
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let (mut scene, doc_nodes) = convert_document_with_images_and_params(doc, &base, path, &images, &params);
-        gltf_extra::attach(format, &bytes, &base, &doc_nodes, &mut scene);
+        let mut params = params;
+        if gltf_extra::has_deformers(format, &bytes) {
+            params.skip_soup_weld = true;
+        }
+        let (mut scene, doc_nodes, mesh_remaps) =
+            convert_document_with_images_and_params(doc, &base, path, &images, &params);
+        gltf_extra::attach(format, &bytes, &base, &doc_nodes, &mesh_remaps, &mut scene);
         drop(bytes);
         let (volume, lines) = vtk_data;
         if let Some(volume) = volume {
@@ -629,7 +636,7 @@ fn convert_document_with_images_and_params(
     path: &Path,
     images: &[Option<EmbeddedImage>],
     params: &LoadParams,
-) -> (Scene, Vec<gltf_extra::DocNodeLink>) {
+) -> (Scene, Vec<gltf_extra::DocNodeLink>, Vec<Option<Vec<u32>>>) {
     let mut scene = Scene::new(path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene"));
     let mut notes: Vec<String> = Vec::new();
 
@@ -685,11 +692,13 @@ fn convert_document_with_images_and_params(
     // ---- geometry ----
     // Each target carries the material of the faces it holds when that differs from the node's (`None`: the node's).
     let mut geom: HashMap<GeometryRef, Targets> = HashMap::new();
+    let mut mesh_remaps: Vec<Option<Vec<u32>>> = Vec::new();
     let n_materials = scene.materials.len();
     // Add a converted mesh, split into one sub-mesh per face material.
-    let add_mesh = |scene: &mut Scene, md: MeshData, out: &mut Targets| {
-        for (part, m) in mesh::split_by_material(md, n_materials) {
+    let add_mesh = |scene: &mut Scene, remaps: &mut Vec<Option<Vec<u32>>>, md: MeshData, out: &mut Targets| {
+        for (part, m, remap) in mesh::split_by_material_with_remap(md, n_materials) {
             scene.meshes.push(part.into());
+            remaps.push(remap);
             out.push((Geometry::Mesh(scene.meshes.len() - 1), m));
         }
     };
@@ -698,8 +707,8 @@ fn convert_document_with_images_and_params(
     for m in meshes {
         let key = GeometryRef::Mesh(m.id);
         let label = m.name.clone();
-        match mesh::convert_mesh(m, &mut notes) {
-            Some(md) => add_mesh(&mut scene, md, geom.entry(key).or_default()),
+        match mesh::convert_mesh_with_options(m, &mut notes, params.skip_soup_weld) {
+            Some(md) => add_mesh(&mut scene, &mut mesh_remaps, md, geom.entry(key).or_default()),
             None => notes.push(format!("mesh '{label}' has no triangles; skipped")),
         }
     }
@@ -721,6 +730,7 @@ fn convert_document_with_images_and_params(
         let pl = c.tessellate(params.curve_samples);
         if let Some(md) = mesh::lines_mesh(&format!("curve{i}"), &[pl]) {
             scene.meshes.push(md.into());
+            mesh_remaps.push(None);
             // Curves carry no id of their own; they are keyed by position in the arena.
             geom.entry(GeometryRef::Curve(iron_core::EntityId(i as u64 + 1)))
                 .or_default()
@@ -730,14 +740,19 @@ fn convert_document_with_images_and_params(
     for (i, s) in surfaces.iter().enumerate() {
         let tess = s.tessellate(params.surface_samples, params.surface_samples);
         if let Some(md) = mesh::convert_mesh(tess.with_name(format!("surface{i}")), &mut notes) {
-            add_mesh(&mut scene, md, geom.entry(GeometryRef::Surface(iron_core::EntityId(i as u64 + 1))).or_default());
+            add_mesh(
+                &mut scene,
+                &mut mesh_remaps,
+                md,
+                geom.entry(GeometryRef::Surface(iron_core::EntityId(i as u64 + 1))).or_default(),
+            );
         }
     }
     for b in breps {
         let key = GeometryRef::Brep(b.id);
         let (tess, report) = b.tessellate_with_report(&params.tess);
         if let Some(md) = mesh::convert_mesh(tess.with_name(b.name.clone()), &mut notes) {
-            add_mesh(&mut scene, md, geom.entry(key).or_default());
+            add_mesh(&mut scene, &mut mesh_remaps, md, geom.entry(key).or_default());
         }
         if !report.skipped.is_empty() {
             let detail: Vec<String> = report.skipped.iter().map(|(f, why)| format!("face {f}: {why}")).collect();
@@ -760,6 +775,7 @@ fn convert_document_with_images_and_params(
                 // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve.
                 md.line_color = Some([0.0; 3]);
                 scene.meshes.push(md.into());
+                mesh_remaps.push(None);
                 geom.entry(key).or_default().push((Geometry::Mesh(scene.meshes.len() - 1), None));
             }
         }
@@ -837,7 +853,7 @@ fn convert_document_with_images_and_params(
         log::debug!("igv-load: {n}");
         scene.provenance.push(format!("note: {n}"));
     }
-    (scene, doc_links)
+    (scene, doc_links, mesh_remaps)
 }
 
 #[cfg(test)]
@@ -973,5 +989,63 @@ mod f3d_parity_tests {
             assert_eq!(coarse_lines, 0, "OCCT.read_wire=false must omit B-rep wire edges");
             assert!(coarse_tris < default_tris, "coarse deflection ({coarse_tris}) < default ({default_tris})");
         }
+    }
+
+    #[test]
+    fn gltf_skinning_morph_targets_and_armature_fixtures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data");
+        if !root.is_dir() {
+            return;
+        }
+        let loader = ConverterLoader::new();
+
+        // 1. SimpleSkin.gltf: 2-joint skin + rotation clip deforms vertices over time.
+        let mut skin = loader.load(&root.join("SimpleSkin.gltf")).unwrap();
+        assert_eq!(skin.skins.len(), 1);
+        assert_eq!(skin.skins[0].joints.len(), 2);
+        assert_eq!(skin.animations.len(), 1);
+        assert_eq!(skin.armature_segments().len(), 1);
+        let rest_pos = skin.meshes[0].positions.clone();
+        assert!(skin.evaluate_animation(&[0], 1.5));
+        assert_ne!(rest_pos, skin.meshes[0].positions, "SimpleSkin vertices must deform during animation");
+
+        // 2. SimpleMorph.gltf: 2 morph targets with rest weights [0.5, 0.5] + animated `weights` channel.
+        let mut morph = loader.load(&root.join("SimpleMorph.gltf")).unwrap();
+        assert_eq!(morph.morphs.len(), 1);
+        assert_eq!(morph.morphs[0].targets.len(), 2);
+        assert_eq!(morph.animations.len(), 1);
+        assert_ne!(
+            morph.meshes[0].positions, morph.morphs[0].base_positions,
+            "SimpleMorph rest pose must apply default weights [0.5, 0.5]"
+        );
+        assert!(morph.evaluate_animation(&[0], 0.0));
+        let p_t0 = morph.meshes[0].positions.clone();
+        assert!(morph.evaluate_animation(&[0], 2.0));
+        let p_t2 = morph.meshes[0].positions.clone();
+        assert_ne!(p_t0, p_t2, "SimpleMorph animated weights must deform triangle");
+
+        // 3. RiggedFigure.glb: 19-joint skeleton, 18 bones, Z_UP root baked into joints, 57 animation channels.
+        let mut rig = loader.load(&root.join("RiggedFigure.glb")).unwrap();
+        assert_eq!(rig.skins.len(), 1);
+        assert_eq!(rig.skins[0].joints.len(), 19);
+        assert_eq!(rig.armature_segments().len(), 18);
+        assert_eq!(rig.instances[0].transform, DMat4::IDENTITY.to_cols_array());
+        let b = rig.bounds();
+        assert!(b.max[1] > 1.0 && b.min[1] > -0.5, "RiggedFigure must stand upright in +Y: {b:?}");
+        let rig_t0 = rig.meshes[0].positions.clone();
+        assert!(rig.evaluate_animation(&[0], 0.5));
+        assert_ne!(rig_t0, rig.meshes[0].positions, "RiggedFigure must animate at t=0.5");
+
+        // 4. tube_254bones.glb: 254-bone static posed skeleton (depth 255) bends the tube in its rest pose.
+        let tube = loader.load(&root.join("tube_254bones.glb")).unwrap();
+        assert_eq!(tube.skins.len(), 1);
+        assert_eq!(tube.skins[0].joints.len(), 254);
+        assert_eq!(tube.armature_segments().len(), 253);
+        let sm = tube.skins[0].mesh;
+        assert_ne!(
+            tube.meshes[sm].positions, tube.skins[0].base_positions,
+            "tube_254bones rest pose must deform skinned tube"
+        );
+        assert!(tube.meshes[sm].positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
     }
 }

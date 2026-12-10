@@ -338,17 +338,18 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         let _ = loader.load_with_format(&dat, Some(hint));
     }
 
-    // Hostile glTF/GLB camera & animation payloads (path traversal URIs, huge counts, cycles, bad chunks).
+    // Hostile glTF/GLB camera, animation, skin, morph & sparse-accessor payloads.
     let hostile_gltfs: &[&[u8]] = &[
         br#"{"nodes":[{"children":[0],"camera":0}],"cameras":[{"type":"perspective","perspective":{"yfov":1.0}}]}"#,
         br#"{"nodes":[{}],"buffers":[{"uri":"../../../etc/passwd","byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],"accessors":[{"bufferView":0,"componentType":5126,"count":999999999,"type":"SCALAR"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":0,"output":0}]}]}"#,
         br#"{"nodes":[{}],"buffers":[{"uri":"data:application/octet-stream;base64,!!!invalid!!!"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}}],"samplers":[{"input":0,"output":0,"interpolation":"CUBICSPLINE"}]}]}"#,
+        br#"{"nodes":[{"mesh":0,"skin":0,"children":[0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2},"targets":[{"POSITION":3}]}],"weights":[1e308]}],"skins":[{"joints":[0,999],"inverseBindMatrices":4}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3"},{"componentType":5123,"count":3,"type":"VEC4"},{"componentType":5126,"count":3,"type":"VEC4"},{"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":99999,"indices":{"bufferView":0,"componentType":5123},"values":{"bufferView":0}}},{"componentType":5126,"count":2,"type":"MAT4"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}],"samplers":[{"input":0,"output":0}]}]}"#,
     ];
     for payload in hostile_gltfs {
         let mut s = igv_scene::Scene::new("fuzz");
-        gltf_extra::attach(Format::Gltf, payload, &dir, &[], &mut s);
+        gltf_extra::attach(Format::Gltf, payload, &dir, &[], &[], &mut s);
         let mut s2 = igv_scene::Scene::new("fuzz");
-        gltf_extra::attach(Format::Glb, payload, &dir, &[], &mut s2);
+        gltf_extra::attach(Format::Glb, payload, &dir, &[], &[], &mut s2);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

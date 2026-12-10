@@ -135,7 +135,17 @@ fn gather(f: &Flat, un: &Unweld) -> Vec<f32> {
 
 /// Convert a converter mesh. Consumes it so index buffers are moved, not copied.
 /// Returns `None` when the mesh has nothing drawable.
-pub(crate) fn convert_mesh(mut m: Mesh<f64>, notes: &mut Vec<String>) -> Option<MeshData> {
+pub(crate) fn convert_mesh(m: Mesh<f64>, notes: &mut Vec<String>) -> Option<MeshData> {
+    convert_mesh_with_options(m, notes, false)
+}
+
+/// Like [`convert_mesh`], optionally disabling triangle-soup vertex welding (needed to preserve 1-to-1 vertex
+/// correspondence for glTF skinning and morph target accessors on unindexed primitives).
+pub(crate) fn convert_mesh_with_options(
+    mut m: Mesh<f64>,
+    notes: &mut Vec<String>,
+    skip_soup_weld: bool,
+) -> Option<MeshData> {
     let nv = m.positions.len();
     if nv == 0 || m.indices.is_empty() {
         return None;
@@ -243,7 +253,8 @@ pub(crate) fn convert_mesh(mut m: Mesh<f64>, notes: &mut Vec<String>) -> Option<
     // survives, since the triangle order is unchanged). Welding a soup typically cuts vertices ~6x.
     let mut indices = indices;
     let mut soup_normals: Option<Vec<[f32; 3]>> = None;
-    if nv == indices.len() && flats.iter().all(|f| f.domain == Domain::Face) && is_identity(&indices) {
+    if !skip_soup_weld && nv == indices.len() && flats.iter().all(|f| f.domain == Domain::Face) && is_identity(&indices)
+    {
         let weld::Welded { indices: widx, positions: wpos } = weld::weld(&pos32);
         indices = widx;
         pos32 = wpos;
@@ -367,7 +378,17 @@ pub(crate) fn convert_mesh(mut m: Mesh<f64>, notes: &mut Vec<String>) -> Option<
 /// A mesh without the attribute, or whose triangles all share one value, comes back whole and un-reindexed.
 /// Otherwise each sub-mesh keeps only the vertices its triangles use, with every vertex attribute and
 /// per-triangle scalar carried across; the `material` scalar itself is kept on each part.
+#[cfg(test)]
 pub(crate) fn split_by_material(md: MeshData, material_count: usize) -> Vec<(MeshData, Option<usize>)> {
+    split_by_material_with_remap(md, material_count).into_iter().map(|(m, mat, _)| (m, mat)).collect()
+}
+
+/// Like [`split_by_material`], also returning each split part's `new_vertex -> original_vertex` remap (`None` when
+/// unsplit and identity).
+pub(crate) fn split_by_material_with_remap(
+    md: MeshData,
+    material_count: usize,
+) -> Vec<(MeshData, Option<usize>, Option<Vec<u32>>)> {
     let tri_count = md.indices.len() / 3;
     let per_tri: Option<Vec<Option<usize>>> = md
         .scalars
@@ -380,7 +401,7 @@ pub(crate) fn split_by_material(md: MeshData, material_count: usize) -> Vec<(Mes
                 .map(|&v| (v >= 0.0 && v.is_finite()).then_some(v as usize).filter(|&m| m < material_count))
                 .collect()
         });
-    let Some(per_tri) = per_tri else { return vec![(md, None)] };
+    let Some(per_tri) = per_tri else { return vec![(md, None, None)] };
     let mut order: Vec<Option<usize>> = Vec::new();
     let mut groups: HashMap<Option<usize>, Vec<u32>> = HashMap::new();
     for (t, m) in per_tri.iter().enumerate() {
@@ -394,7 +415,7 @@ pub(crate) fn split_by_material(md: MeshData, material_count: usize) -> Vec<(Mes
     }
     if order.len() <= 1 {
         let m = order.first().copied().flatten();
-        return vec![(md, m)];
+        return vec![(md, m, None)];
     }
     let nv = md.positions.len();
     order
@@ -448,7 +469,7 @@ pub(crate) fn split_by_material(md: MeshData, material_count: usize) -> Vec<(Mes
                 line_color: md.line_color,
                 scalars,
             };
-            (part, key)
+            (part, key, Some(used))
         })
         .collect()
 }
