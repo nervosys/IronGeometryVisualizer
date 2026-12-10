@@ -22,16 +22,16 @@ Sources (read-only):
 
 | Area | Total rows | Mapped | Partial | Todo |
 |---|---:|---:|---:|---:|
-| 1. Options (`03-OPTIONS.md`) | 130 | 117 | 5 | 8 |
-| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 72 | 2 | 2 |
-| 3. Commands (`07-COMMANDS.md`) | 47 | 41 | 3 | 3 |
+| 1. Options (`03-OPTIONS.md`) | 130 | 123 | 1 | 6 |
+| 2. Interactions (`04-INTERACTIONS.md`) | 76 | 75 | 0 | 1 |
+| 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
 | 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 29 supported (`yes`: 21 converter + 8 image via `igv-load`) | — | 24 not supported (`no`) |
-| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 16 | 4 | 4 |
-| 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 10 | 0 | 1 |
+| 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 22 | 1 | 1 |
+| 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 11 | 0 | 0 |
 
 Counts are the number of table rows in this file, verified by script after writing (`Mapped + Partial + Todo = Total rows`).
 
-Of the 8 todo options, 3 are plugin options marked `n/a`.
+Of the 6 todo options, 3 are plugin options marked `n/a`.
 
 ## 1. Options
 
@@ -68,7 +68,7 @@ Of the 8 todo options, 3 are plugin options marked `n/a`.
 |---|---|---|---|---|
 | `--verbose=<debug/info/warning/error/quiet>` | string, `info` (implicit `debug`) | `--verbose` (`igv-command/src/verbose.rs`; log level, also Shift + V) | 1 | mapped |
 | `--loading-progress` | bool, false | `--loading-progress` (`loader_progress`, window only) | 1 | mapped |
-| `--animation-progress` | bool, false | `--animation-progress` (`ui.animation_progress`, `RenderOptions.animation_progress`): draws a bottom playback progress bar over snapshot/file groups in the window; document animation tracks are todo (M6) | 5 | partial |
+| `--animation-progress` | bool, false | `--animation-progress` (`ui.animation_progress`, `RenderOptions.animation_progress`): draws a bottom playback progress bar over snapshot/file groups and glTF/GLB document animations in the window | 5 | mapped |
 | `--multi-file-mode=<single/all/dir>` | string, `single` | `--multi-file-mode` (`filegroups.rs`; unknown value warns and means `single`, as in F3D). `single` loads only the first file, so `igv a.stl b.stl -o x.png` now renders `a.stl` only (note 21) | 1 | mapped |
 | `--multi-file-regex=<regex>` | string | `--multi-file-regex` (Rust `regex` syntax, not ECMAScript `std::regex`; same `*` key replacement; invalid regex warns and is ignored) | 1 | mapped |
 | `--recursive-dir-add` | bool, false | `--recursive-dir-add` (directories add their regular files sorted by path; with the flag also their sub-directories) | 1 | mapped |
@@ -87,13 +87,13 @@ Of the 8 todo options, 3 are plugin options marked `n/a`.
 | `--axes-grid` | bool, false | `--axes-grid` (`axes_grid`): five-division gridlines on the three back faces of the model's bounds, depth tested, with tick values and X/Y/Z axis names on silhouette edges at the gridline ends; the window draws the text with egui, offscreen frames with the built-in bitmap font, both from the same anchors and box placement (`--font-color`, `--font-scale`, `--backdrop-color`, `--backdrop-opacity`; see note 24) | 1 | mapped |
 | `-e`, `--edges` | bool, false | `RenderOptions.edges` | 1 | mapped |
 | `--armature` | bool, false | — | 3 | todo |
-| `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key and `scene.camera.index` are wired, but the converter's `Document` has no cameras, so nothing selects a camera yet; partial, see note 17) | 3 | todo |
+| `--camera-index=<idx>` | int, auto | `RenderOptions.camera_index` (`Option<u32>`; CLI flag, config key, `scene.camera.index`, and `Scene::cameras` from glTF/GLB perspective & orthographic cameras, including animated camera nodes) | 3 | mapped |
 | `-k`, `--interaction-style=<default/trackball/2d>` | string, `default` | `RenderOptions.interaction_style` (`InteractionStyle`; CLI `-k` / `--interaction-style`, config key `interaction-style`, `cycle_interactor_style`) | 5 | mapped |
 | `--invert-zoom` | bool, false | `RenderOptions.invert_zoom` (`interactor.invert_zoom`; inverts the right-button drag, `input.rs` `PointerMode`) | 5 | mapped |
-| `--animation-autoplay` | bool, false | `--animation-autoplay` (`set_animation` `playing`): plays the snapshots of a series, or the file groups, in the window; document animation tracks are todo (M6) | 5 | partial |
-| `--animation-indices=<idx1,idx2>` | vector of int, `0` | — | 5 | todo |
-| `--animation-speed-factor=<ratio>` | ratio, 1 | `--animation-speed-factor` (`set_animation` `speed`): solver time per second of wall time over snapshot groups; negative plays backward | 5 | partial |
-| `--animation-time=<time>` | double | `--animation-time` (`seek_time`): loads the snapshot at that solver time, clamped with a warning as F3D does | 5 | partial |
+| `--animation-autoplay` | bool, false | `--animation-autoplay` (`set_animation` `playing`): plays snapshot series, file groups, and glTF/GLB document animation clips in the window | 5 | mapped |
+| `--animation-indices=<idx1,idx2>` | vector of int, `0` | `--animation-indices` (`RenderOptions.animation_indices`, `scene.animation.indices`; default `0`, `-1` = all clips, `none` = off) | 5 | mapped |
+| `--animation-speed-factor=<ratio>` | ratio, 1 | `--animation-speed-factor` (`set_animation` `speed`): timeline/animation seconds per second of wall time; negative plays backward | 5 | mapped |
+| `--animation-time=<time>` | double | `--animation-time` (`seek_time`): evaluates snapshot series or glTF/GLB document animations at that time, clamped with a warning as F3D does | 5 | mapped |
 | `--font-file=<font file>` | path | `--font-file` (`font_file`, window only) | 5 | mapped |
 | `--font-scale=<ratio>` | ratio, 1.0 | `--font-scale` (`font_scale`, window text; also scales the offscreen scalar bar, axes grid and file name text) | 5 | mapped |
 | `--font-color=<color>` | color, `0.957,0.957,0.957` | `--font-color` (`font_color`, window text; also the offscreen scalar bar, axes grid and file name text) | 5 | mapped |
@@ -243,7 +243,7 @@ Of the 8 todo options, 3 are plugin options marked `n/a`.
 | C | Cycle point data / cell data colouring | `cycle_coloring field` (key C) | 6 | mapped |
 | S | Cycle the array to colour by | `cycle_coloring array` (key S; alphabetical, ends in off) | 6 | mapped |
 | Y | Cycle the colouring component | `cycle_coloring component` (key Y; includes direct values) | 6 | mapped |
-| W | Cycle animations | — | 5 | todo |
+| W | Cycle animations | `cycle_animation` (key W cycles `0..N-1`, `all`, `none`) | 5 | mapped |
 | B | Toggle scalar bar (colouring only) | key toggles `scalar_bar` | 6 | mapped |
 | V | Toggle volume rendering (forces colouring) | `toggle_volume_rendering` (key V) | 6 | mapped |
 | I | Invert opacity function (volume) | key I toggles `volume_inverse` (the igv info panel moved to Shift + I) | 6 | mapped |
@@ -298,8 +298,8 @@ Of the 8 todo options, 3 are plugin options marked `n/a`.
 | Esc | Show the console, or hide console/minimal console | key Esc opens the console or closes it (also the minimal one); backtick does the same; Esc no longer quits, Ctrl + Q does | 5 | mapped |
 | : (colon) | Show the minimal console | key `:` opens a one-line console; results appear as toasts; Enter runs the line and closes it (see note 18) | 5 | mapped |
 | Ctrl + K | Toggle notifications | `notifications` option (`input.rs`) | 5 | mapped |
-| Space | Play/pause the animation | `toggle_animation` over snapshot groups (`input.rs`, `playback.rs`) | 5 | partial |
-| Ctrl + Shift + Space | Play/pause the animation backward | `toggle_animation_backward` over snapshot groups | 5 | partial |
+| Space | Play/pause the animation | `toggle_animation` over snapshot groups and glTF/GLB document animations (`input.rs`, `playback.rs`) | 5 | mapped |
+| Ctrl + Shift + Space | Play/pause the animation backward | `toggle_animation_backward` over snapshot groups and glTF/GLB document animations | 5 | mapped |
 | Shift + V | Cycle verbosity levels | `cycle_verbose_level` (key Shift + V) | 1 | mapped |
 | Left arrow | Load previous file, reset camera | `Action::StepFile` runs `load_previous_file_group` (wraps around) | 1 | mapped |
 | Ctrl + Left arrow | Load previous file, keep camera | `load_previous_file_group` with `keep_camera` | 1 | mapped |
@@ -325,9 +325,9 @@ layer); both are listed.
 | `reset option.name` | Reset an option to its default | `reset` (F3D name or igv key) | 2 | mapped |
 | `clear` | Clear the console | `clear` typed in the app console clears its scrollback; in a command script it does nothing. igv's own `clear` command (empties the scene) is `remove_file_groups` there and stays `clear` in the JSON interface (note 18) | 5 | mapped |
 | `print option.name` | Print one option's value | `print` | 2 | mapped |
-| `set_reader_option Reader.option value` | Set a reader option | — | 8 | todo |
+| `set_reader_option Reader.option value` | Set a reader option | `set_reader_option` command, F3D script, and `-D Reader.option=value` (applied to `OCCT.linear_deflection`/`angular_deflection`/`relative_deflection`/`read_wire`, `IGV.surface_samples`/`curve_samples`, `STL.weld`, and stored for all `Reader.option` keys) | 8 | mapped |
 | `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa, taa) | 3 | mapped |
-| `cycle_animation` | Cycle the animation index | — | 5 | todo |
+| `cycle_animation` | Cycle the animation index | `cycle_animation` (cycles `0..N-1`, `all` (`-1`), `none`; key W) | 5 | mapped |
 | `cycle_coloring field/array/component` | Cycle colouring | `cycle_coloring` `{target}` (see note 20) | 6 | mapped |
 | `roll_camera value` | Roll the camera by degrees | `roll` | 5 | mapped |
 | `elevation_camera value` | Tilt the camera by degrees | `elevation` | 1 | mapped |
@@ -346,10 +346,10 @@ layer); both are listed.
 | `cycle_interactor_style` | Cycle default, trackball, 2d | `cycle_interactor_style` (returns the new style) | 5 | mapped |
 | `stop_interactor` | Stop the interactor and quit | same as `exit` (`script.rs:130`) | 5 | mapped |
 | `reset_camera` | Reset the camera | `reset_camera` | 1 | mapped |
-| `toggle_animation` | Start/stop animation | `toggle_animation` (snapshot groups; scripts too) | 5 | partial |
-| `toggle_animation_backward` | Start/stop animation backward | `toggle_animation_backward` (snapshot groups; scripts too) | 5 | partial |
-| `jump_to_frame n backward` | Jump to an animation frame | `jump_to_frame` by snapshot index (relative, or from the end when negative), not by frame duration | 5 | partial |
-| `jump_to_keyframe n backward` | Jump to a keyframe | — | 5 | todo |
+| `toggle_animation` | Start/stop animation | `toggle_animation` (snapshot groups & glTF/GLB document clips; scripts too) | 5 | mapped |
+| `toggle_animation_backward` | Start/stop animation backward | `toggle_animation_backward` (snapshot groups & glTF/GLB document clips; scripts too) | 5 | mapped |
+| `jump_to_frame n backward` | Jump to an animation frame | `jump_to_frame` by snapshot index or document animation frame at `--frame-rate` (relative or absolute; negative from end) | 5 | mapped |
+| `jump_to_keyframe n backward` | Jump to a keyframe | `jump_to_keyframe` over active document animation keyframes (relative or absolute; negative from end; falls back to snapshots) | 5 | mapped |
 | `cycle_verbose_level` | Cycle verbose levels | `cycle_verbose_level` command (also Shift + V) | 1 | mapped |
 | `add_files [file...]` (libf3d layer) | Add files to the scene | `open` (`append` true) | 1 | mapped |
 | `alias name command` | Create a command alias | `alias` (name, command; scripts and the console expand it on the first word, up to 8 levels) | 2 | mapped |
@@ -437,14 +437,14 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 
 | Feature | Source | Summary | Phase | Status |
 |---|---|---|---|---|
-| Interactive playback | 05 | Space plays/pauses; Ctrl+Shift+Space plays backward. igv: snapshot groups over solver time, looping, next snapshot prefetched on a worker | 5 | partial |
-| Cycling animations | 05 | W cycles: multiple/all, index 0..N, all (if supported), none | 5 | todo |
-| Animation selection | 05 | `--animation-indices` picks animations; -1 plays all at once (only for MULTI readers) | 5 | todo |
-| Exporting animation frames | 05 | `{frame}` in `--output` exports frames at `--frame-rate` from `--animation-time`. igv: exports snapshot/file-group frames via `{frame}` / `{frame:W}` starting at `--animation-time`; document animation tracks are todo | 5 | partial |
-| Time units | 05 | Animation time is in seconds; `--animation-speed-factor` scales it. igv: one second of wall time is one unit of solver time at speed 1 | 5 | partial |
+| Interactive playback | 05 | Space plays/pauses; Ctrl+Shift+Space plays backward for both snapshot groups (prefetched on worker) and glTF/GLB document animations (evaluated in-place) | 5 | mapped |
+| Cycling animations | 05 | W (`cycle_animation`) cycles `0..N-1`, `all` (`-1`), `none` | 5 | mapped |
+| Animation selection | 05 | `--animation-indices` (`scene.animation.indices`) picks animations; `-1` plays all at once, `none` disables | 5 | mapped |
+| Exporting animation frames | 05 | `{frame}` / `{frame:W}` in `--output` exports snapshot/file-group sequences or glTF/GLB document animation clips at `--frame-rate` starting from `--animation-time` | 5 | mapped |
+| Time units | 05 | Animation time is in seconds; `--animation-speed-factor` scales playback rate for both snapshot solver time and glTF/GLB clip seconds | 5 | mapped |
 | Coloring range over time | 05 | Colouring range expands across loaded time values. igv: `coloring_range` `union` (or `--coloring-range-mode=union`); the default stays per snapshot | 6 | mapped |
 | Animation support levels | 05, 02 | NONE/UNIQUE/SINGLE/MULTI per reader; warning when mixing SINGLE and non-SINGLE files | 5 | todo |
-| Keyframe jumping | 05, 07 | `jump_to_keyframe`; only glTF and QuakeMDL readers | 5 | todo |
+| Keyframe jumping | 05, 07 | `jump_to_keyframe` steps across sorted keyframe timestamps of active glTF/GLB animation clips | 5 | mapped |
 | Config JSON structure | 06 | Array of blocks with `match`, `match-type`, `options`, `bindings` | 2 | mapped |
 | Config match types | 06 | Regex (default), glob (`**` and `{a,b}`), exact | 2 | mapped |
 | Config option blocks | 06 | Long option names and libf3d option syntax per block | 2 | mapped |
@@ -473,7 +473,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | Piping | 03, 02 | stdin with `-` (needs `--force-reader` on older VTK), stdout with `--output=-` | 1 | mapped |
 | HDRI cache | 03 | Cache dir `%LOCALAPPDATA%\igv\hdri_cache`, `$XDG_CACHE_HOME/igv/hdri_cache`, `~/Library/Caches/igv/hdri_cache` (`IGVHDRI1` SH9 + prefiltered cubemap mips; disable via `IGV_NO_HDRI_CACHE`) | 3 | mapped |
 | Screenshot directories | 04 | Default `%USERPROFILE%\Pictures\F3D`, `$XDG_PICTURES_DIR` or `~/F3D` | 1 | mapped |
-| Reader options | 02 | Per-reader `-D`/`set_reader_option`: OCCT deflection and `read_wire` (STEP/IGES/BREP/XBF), `QuakeMDL.skin_index`, `USD.resources_path`, `VDB.downsampling_factor`, `IFC.circle_segments`/`read_openings`/`read_spaces` | 8 | todo |
+| Reader options | 02 | Per-reader `-D`/`set_reader_option`: `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `IGV.surface_samples`, `IGV.curve_samples`, `STL.weld`, plus generic `Reader.option` storage forwarded to `Loader::load_with_options` | 8 | mapped |
 | Rendering precedence | 03 | Raytracing overrides volume, which overrides point sprites (RTX skips volumes; active `--volume` suppresses `--point-sprites` on wgpu, noted in `FrameMeta`) | 6 | mapped |
 | Colour space | 03 | Colour options are sRGB, converted to linear internally (`srgb_to_linear` in `igv-cli/src/main.rs` and `Conv::Srgb3`/`Conv::SrgbBackground` in `igv-command/src/optmap.rs`; overlay `--font-color`/`--backdrop-color` stay display sRGB) | 1 | mapped |
 | CLI option syntax | 03 | `--opt=true/false` (and `1/0/yes/no/on/off`) across all CLI boolean and mode flags (`Option<bool>` with `require_equals = true`), implicit values (`-y`, `-a`, `-t`, `-p`, `--point-sprites`, `--verbose`), short-flag clustering (`-gx`, `-scy`), `-D`/`-R` syntax, and F3D `--opt value` pitfall; `--flag=false` overrides config files while `!` imperative config still wins | 1 | mapped |

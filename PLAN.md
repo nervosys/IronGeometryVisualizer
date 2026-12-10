@@ -85,7 +85,7 @@ the fallback.
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 117/130 (+5 partial), interactions 72/76 (+2 partial), commands 41/47 (+3 partial), formats 21/53, other features 24/35 (+3 partial).
+Parity (`docs/F3D_PARITY.md`): options 123/130 (+1 partial), interactions 75/76, commands 47/47 (100%), formats 29/53 (21 converter + 8 image via `igv-load`), other features 33/35 (+1 partial).
 
 Latest numbers against F3D 4.0.1 (`bench/baselines/rtx3090ti_win64.json` + GPU microbenchmarks on NVIDIA GeForce RTX 3090 Ti, Vulkan, 1920×1080):
 
@@ -241,13 +241,13 @@ when it was built.
 
 From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 
-- [ ] Camera:
+- [x] Camera:
   - [x] hotkeys 1–9 (front, right, top, isometric, and roll and elevation by 90 degrees);
   - [x] roll on Ctrl + left drag;
   - [x] zoom to the mouse position (Ctrl + wheel / Ctrl + right drag);
   - [x] centre on the point under a middle click (Shift also moves forward or backward);
   - [x] `--camera-zoom-factor` and `--invert-zoom`;
-  - [ ] `--camera-index`: the option is stored, but the converter's `Document` has no cameras to select.
+  - [x] `--camera-index`: glTF 2.0 / GLB perspective and orthographic cameras (`Scene::cameras`) with node world transforms and animated camera tracking.
 - [x] Light intensity: `--light-intensity`, L and Shift + L (also scales ambient light, unlike F3D).
 - [x] Interaction styles: default, trackball and 2D (`-k`, the K key, `cycle_interactor_style`).
 - [x] Overlays: FPS, file name, HDRI file name, metadata and notifications, plus the font and backdrop options and
@@ -271,20 +271,14 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
 - [x] Testing options: `--reference` and `--reference-threshold`.
 - [x] Agent interface leftovers: scene diffs (`scene_diff`) in mutating MCP/JSON-RPC tool results, and F3D command-script syntax in addition to JSON replay.
 
-### M6: animation (phase 5, not started)
+### M6: animation (phase 5)
 
-- [ ] With the converter session, agree how the `Document` represents animation tracks: transform, skinning, morph,
-      camera and lights.
+- [x] Transform animation tracks & glTF 2.0 / GLB extraction (`igv-scene/src/animation.rs`, `igv-load/src/gltf_extra.rs`): `STEP`, `LINEAR` (shortest-arc quaternion slerp), and `CUBICSPLINE` Hermite TRS channels driving `Scene::nodes`, `Scene::instances`, and animated `Scene::cameras` on both `wgpu` and `rtx` (verified on `BoxAnimated.gltf`, `InterpolationTest.glb` 9 clips, `CameraAnimated.glb`, `BoxAnimated_invalid_animation.gltf`).
 - [ ] Load glTF skinning and morph targets, starting with the static pose (a phase 3 gap). RiggedSimple.usdz posing
       is in the converter's queue.
-- [~] Playback: play, pause, backward, seek and speed (`--animation-autoplay`, `-indices`, `-speed-factor`, `-time`,
-      `--frame-rate`, `--animation-progress`), plus Space, Ctrl + Shift + Space and W. Done for snapshot groups (M8
-      4D): `--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--frame-rate`, `--animation-progress`,
-      Space, Ctrl + Shift + Space, and the `toggle_animation`, `toggle_animation_backward` and `jump_to_frame` commands.
-      Missing: animation tracks inside a document, `--animation-indices`, W.
-- [~] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames. `jump_to_frame` steps by snapshot
-      over snapshot groups and `{frame}` / `{frame:W}` in `--output` exports snapshot/file-group sequences starting at
-      `--animation-time`; `jump_to_keyframe` and document animation tracks are todo.
+- [x] Playback: play, pause, backward, seek, cycle, and speed (`--animation-autoplay`, `--animation-indices`, `--animation-speed-factor`, `--animation-time`,
+      `--frame-rate`, `--animation-progress`), plus Space, Ctrl + Shift + Space, and W (`cycle_animation`), covering both snapshot groups (M8 4D) and glTF/GLB document animation clips.
+- [x] Keyframe and frame jumps, and `{frame}` in `--output` for exporting frames: `jump_to_frame`, `jump_to_keyframe`, and `{frame}` / `{frame:W}` in `--output` work across both snapshot/file-group sequences and glTF/GLB document animation clips starting at `--animation-time`.
 - [x] RTX: refit the BLAS and rebuild the TLAS per frame; reset accumulation on time change (`igv-render-rtx`:
       `build_blas_batch_with_options` + `record_refit_blas_batch` in-place `UPDATE` mode with reusable scratch/staging
       buffers when mesh topology is unchanged and vertices deform; `self.accum = None` resets accumulation cleanly;
@@ -518,7 +512,7 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [ ] CAD and BIM: OCCT XBF and IFC.
 - [ ] Point clouds: LAS and LAZ, PTX, BPF, TerraScan, CSD, QFIT, SBET, plus E57 and PTS.
 - [ ] Other: OpenVDB and Esri SLPK.
-- [ ] Reader options (`set_reader_option`, `-D` for readers), for example OCCT deflection.
+- [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
 - [ ] Re-check the Rhino, PVZ, FCStd and ACIS loaders against real-world files once samples exist (M3).
 
 ### M11: distribution (phase 9)
