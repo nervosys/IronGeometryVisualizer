@@ -7,6 +7,7 @@
 mod fluidx3d;
 mod material;
 mod mesh;
+mod physicality;
 mod splats;
 mod stl;
 mod vtk;
@@ -154,6 +155,7 @@ impl ConverterLoader {
             }
             format => (self.registry.read_as(format, &bytes, &context).map_err(|e| map_error(e, path))?, Vec::new()),
         };
+        let phys = physicality::extract(format, &bytes);
         drop(bytes);
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut scene = convert_document_with_images(doc, &base, path, &images);
@@ -164,6 +166,7 @@ impl ConverterLoader {
         if let Some(lines) = lines {
             lines.add_to(&mut scene);
         }
+        phys.apply(&mut scene);
         if format == Format::Dxf {
             apply_dxf_default_material(&mut scene);
         }

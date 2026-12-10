@@ -7,12 +7,22 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+default = ["wgpu"]
+wgpu = ["dep:igv-render-wgpu", "dep:wgpu"]
+
 [dependencies]
 igv-scene.workspace = true
+igv-command.workspace = true
+igv-render-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 physicality-viz-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 physicality-core = { path = "../../../../integrated/PhysicalityUnified/crates/physicality-core" }
 nalgebra = "0.33"
 
 [dev-dependencies]
+igv-load = { path = "../igv-load", default-features = false }
+pollster.workspace = true
 physicality-cad = { path = "../../../../integrated/PhysicalityUnified/crates/physicality-cad" }

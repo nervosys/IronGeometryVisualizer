@@ -159,12 +159,19 @@ fn field_meta(scene: &mut igv::Scene, key: &str, spec: Option<&FieldSpec>) {
             scene.metadata.insert(k("source"), spec.source.clone());
             scene.metadata.insert(k("gradient"), format!("{:?}", spec.gradient).to_lowercase());
             if let Some(b) = pv::caveat_banner(spec) {
+                if !scene.banners.contains(&b) {
+                    scene.banners.push(b.clone());
+                }
                 scene.metadata.insert(k("caveat"), b);
             }
         }
         None => {
+            let cav = format!("NO PROVENANCE: units, source and status are unknown [{key}]");
             scene.metadata.insert(k("status"), "no_provenance".into());
-            scene.metadata.insert(k("caveat"), "NO PROVENANCE: units, source and status are unknown".into());
+            scene.metadata.insert(k("caveat"), cav.clone());
+            if !scene.banners.contains(&cav) {
+                scene.banners.push(cav);
+            }
         }
     }
 }
@@ -551,5 +558,187 @@ pub fn from_igv_mesh(m: &igv::MeshData, color: [f32; 4]) -> Object {
             regions: vec![0; tris],
         },
         color: pv::Color { r: color[0], g: color[1], b: color[2], a: color[3] },
+    }
+}
+
+/// Accent colour (sRGB RGBA) for a Physicality `FieldStatus`.
+fn status_color(s: FieldStatus) -> [f32; 4] {
+    match s {
+        FieldStatus::Certified => [0.15, 0.85, 0.45, 1.0],
+        FieldStatus::Sampled => [0.35, 0.72, 1.0, 1.0],
+        FieldStatus::MeshDependent => [1.0, 0.75, 0.15, 1.0],
+        FieldStatus::Singular => [1.0, 0.22, 0.18, 1.0],
+        FieldStatus::Predicted => [0.92, 0.38, 0.96, 1.0],
+    }
+}
+
+fn crosshair_segments(
+    center: [f64; 3],
+    arm: f64,
+    col: [f32; 4],
+    pts: &mut Vec<[f64; 3]>,
+    lines: &mut Vec<u32>,
+    cols: &mut Vec<[f32; 4]>,
+) {
+    for axis in 0..3 {
+        let mut a = center;
+        let mut b = center;
+        a[axis] -= arm;
+        b[axis] += arm;
+        let base = pts.len() as u32;
+        pts.push(a);
+        pts.push(b);
+        lines.push(base);
+        lines.push(base + 1);
+        cols.push(col);
+        cols.push(col);
+    }
+}
+
+/// Attach verifier [`pv::Finding`]s to an `igv_scene::Scene` at their geometric locations:
+///
+/// * `Point`, `Node`, `WitnessPair`, and `PathSample` produce 3D marker / witness-line geometry AND a projected
+///   [`igv::Annotation`] callout at the world position.
+/// * Non-spatial locations (`Tag`, `Time`, or `None`) and any non-certified finding caveats are added to
+///   `scene.banners` and `scene.metadata` so both rendered frames and agents surface them.
+pub fn add_findings_to_scene(scene: &mut igv::Scene, findings: &[pv::Finding], reference_mesh: Option<&Mesh>) {
+    if findings.is_empty() {
+        return;
+    }
+    let diag = scene.bounds().diagonal();
+    let arm = if diag > 1e-6 { diag * 0.03 } else { 0.05 };
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    let mut lines: Vec<u32> = Vec::new();
+    let mut cols: Vec<[f32; 4]> = Vec::new();
+
+    for f in findings {
+        let col = status_color(f.status);
+        let st = status_name(f.status);
+        let bound = match f.bound_kind {
+            pv::BoundKind::Exact => "=",
+            pv::BoundKind::LowerBound => ">=",
+            pv::BoundKind::UpperBound => "<=",
+        };
+        let label = if f.units.is_empty() {
+            format!("{} {bound} {:.4} [{st}]", f.title, f.value)
+        } else {
+            format!("{} {bound} {:.4} {} [{st}]", f.title, f.value, f.units)
+        };
+        let caveat = f
+            .caveat
+            .clone()
+            .or_else(|| (f.status != FieldStatus::Certified).then(|| format!("NON-CERTIFIED ({st}) [{}]", f.id)));
+
+        let prefix = format!("finding.{}", f.id);
+        scene.metadata.insert(format!("{prefix}.title"), f.title.clone());
+        scene.metadata.insert(format!("{prefix}.value"), format!("{}", f.value));
+        scene.metadata.insert(format!("{prefix}.units"), f.units.clone());
+        scene.metadata.insert(format!("{prefix}.status"), st.into());
+        if let Some(c) = &caveat {
+            scene.metadata.insert(format!("{prefix}.caveat"), c.clone());
+            if !scene.banners.contains(c) {
+                scene.banners.push(c.clone());
+            }
+        }
+
+        match &f.location {
+            Some(pv::FindingLocation::Point(p)) => {
+                crosshair_segments(*p, arm, col, &mut pts, &mut lines, &mut cols);
+                scene.annotations.push(igv::Annotation { id: f.id.clone(), label, position: *p, color: col, caveat });
+            }
+            Some(pv::FindingLocation::Node { node }) => {
+                let idx = *node as usize;
+                let resolved = reference_mesh.and_then(|m| m.nodes.get(idx).map(|n| [n.x, n.y, n.z])).or_else(|| {
+                    scene.meshes.first().and_then(|m| {
+                        m.positions.get(idx).map(|p| {
+                            [
+                                m.origin[0] + f64::from(p[0]),
+                                m.origin[1] + f64::from(p[1]),
+                                m.origin[2] + f64::from(p[2]),
+                            ]
+                        })
+                    })
+                });
+                if let Some(p) = resolved {
+                    crosshair_segments(p, arm, col, &mut pts, &mut lines, &mut cols);
+                    scene.annotations.push(igv::Annotation {
+                        id: f.id.clone(),
+                        label,
+                        position: p,
+                        color: col,
+                        caveat,
+                    });
+                } else {
+                    let b = format!("[node {node}] {label}");
+                    if !scene.banners.contains(&b) {
+                        scene.banners.push(b);
+                    }
+                    dropped(scene, &format!("finding '{}' node index {node} out of range", f.id));
+                }
+            }
+            Some(pv::FindingLocation::WitnessPair { a, b }) => {
+                let base = pts.len() as u32;
+                pts.push(*a);
+                pts.push(*b);
+                lines.push(base);
+                lines.push(base + 1);
+                cols.push(col);
+                cols.push(col);
+                crosshair_segments(*a, arm * 0.75, col, &mut pts, &mut lines, &mut cols);
+                crosshair_segments(*b, arm * 0.75, col, &mut pts, &mut lines, &mut cols);
+                let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+                scene.annotations.push(igv::Annotation { id: f.id.clone(), label, position: mid, color: col, caveat });
+            }
+            Some(pv::FindingLocation::PathSample { index, t }) => {
+                let t = t.clamp(0.0, 1.0);
+                let seg_idx = *index as usize;
+                let resolved = scene.meshes.iter().find_map(|m| {
+                    let pair = m.lines.chunks_exact(2).nth(seg_idx)?;
+                    let pa = *m.positions.get(pair[0] as usize)?;
+                    let pb = *m.positions.get(pair[1] as usize)?;
+                    let lerp = |k: usize| m.origin[k] + f64::from(pa[k]) + (f64::from(pb[k]) - f64::from(pa[k])) * t;
+                    Some([lerp(0), lerp(1), lerp(2)])
+                });
+                if let Some(p) = resolved {
+                    crosshair_segments(p, arm, col, &mut pts, &mut lines, &mut cols);
+                    scene.annotations.push(igv::Annotation {
+                        id: f.id.clone(),
+                        label,
+                        position: p,
+                        color: col,
+                        caveat,
+                    });
+                } else {
+                    let b = format!("[path seg {index} t={t:.2}] {label}");
+                    if !scene.banners.contains(&b) {
+                        scene.banners.push(b);
+                    }
+                }
+            }
+            Some(pv::FindingLocation::Tag(tag)) => {
+                let b = format!("[tag:{tag}] {label}");
+                if !scene.banners.contains(&b) {
+                    scene.banners.push(b);
+                }
+            }
+            Some(pv::FindingLocation::Time(t)) => {
+                let b = format!("[t={t:.3}s] {label}");
+                if !scene.banners.contains(&b) {
+                    scene.banners.push(b);
+                }
+            }
+            None => {
+                if !scene.banners.contains(&label) {
+                    scene.banners.push(label);
+                }
+            }
+        }
+    }
+
+    if !pts.is_empty() {
+        let mat_i = add_material(scene, material("findings_markers", [1.0, 1.0, 1.0, 1.0]));
+        scene.add_mesh(lines_mesh("findings_markers", &pts, lines, Some(cols)), Some(mat_i));
+    } else {
+        scene.touch();
     }
 }

@@ -1724,18 +1724,25 @@ dependencies = [
  "memmap2",
  "rayon",
  "roxmltree",
+ "serde_json",
 ]
 
 [[package]]
 name = "igv-physicality"
 version = "0.1.0"
 dependencies = [
+ "igv-command",
+ "igv-load",
+ "igv-render-wgpu",
  "igv-scene",
  "nalgebra",
  "physicality-cad",
  "physicality-core",
  "physicality-viz-core",
+ "pollster",
+ "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
