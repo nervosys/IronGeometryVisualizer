@@ -7,6 +7,7 @@
 //! `origin` (an `f64` offset), and instances carry `f64` world transforms. Backends compose
 //! `view * transform * translate(origin)` in `f64` and only then cast, so large coordinates do not jitter.
 
+pub mod animation;
 pub mod boundary;
 pub mod calc;
 pub mod camera;
@@ -23,6 +24,7 @@ pub mod text;
 pub mod volume;
 pub mod volume_render;
 
+pub use animation::{AnimationChannel, AnimationClip, ChannelPath, Interpolation, SceneCamera, SceneNode};
 pub use boundary::{BoundaryPlot, BoundarySample, boundary_plot};
 pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
@@ -179,6 +181,16 @@ pub trait Loader: Send + Sync {
     fn load_with_format(&self, path: &Path, format: Option<&str>) -> Result<Scene, LoadError> {
         let _ = format;
         self.load(path)
+    }
+    /// Load `path` with optional format override (`--force-reader`) and per-reader options (`set_reader_option` / `-D`).
+    fn load_with_options(
+        &self,
+        path: &Path,
+        format: Option<&str>,
+        reader_options: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Scene, LoadError> {
+        let _ = reader_options;
+        self.load_with_format(path, format)
     }
     fn formats(&self) -> Vec<FormatInfo>;
 }

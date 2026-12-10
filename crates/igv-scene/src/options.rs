@@ -348,8 +348,15 @@ pub struct RenderOptions {
     /// F3D `--camera-zoom-factor`: the fraction of the viewport the fitted bounds fill when the camera is reset
     /// (F3D's autozoom is 0.9; 1.0 in 2D). `None` uses that default. Must be positive.
     pub camera_zoom_factor: Option<f64>,
-    /// F3D `--camera-index`: scene camera to use. Only stored: the converter's `Document` carries no cameras yet.
+    /// F3D `--camera-index`: scene camera index to use (from document `Scene::cameras`).
     pub camera_index: Option<u32>,
+    /// F3D `--animation-indices`: document animation clip indices to play (`[0]` default, `[-1]` = all, `[]` = none).
+    #[serde(default = "default_animation_indices")]
+    pub animation_indices: Vec<i32>,
+    /// Per-reader options set via `set_reader_option` or `-D Reader.option=value` (e.g. `OCCT.linear_deflection`,
+    /// `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `STL.weld`).
+    #[serde(default)]
+    pub reader_options: std::collections::BTreeMap<String, String>,
     /// F3D `--invert-zoom`: invert the direction of the right-button zoom drag.
     pub invert_zoom: bool,
     /// F3D `-k`, `--interaction-style`.
@@ -488,6 +495,10 @@ pub struct RenderOptions {
     pub seed: u64,
 }
 
+fn default_animation_indices() -> Vec<i32> {
+    vec![0]
+}
+
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
@@ -538,6 +549,8 @@ impl Default for RenderOptions {
             light_intensity: 1.0,
             camera_zoom_factor: None,
             camera_index: None,
+            animation_indices: default_animation_indices(),
+            reader_options: std::collections::BTreeMap::new(),
             invert_zoom: false,
             interaction_style: InteractionStyle::Default,
             shadows: false,

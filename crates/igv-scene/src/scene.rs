@@ -604,6 +604,15 @@ pub struct Scene {
     pub textures: Vec<Texture>,
     pub instances: Vec<Instance>,
     pub lights: Vec<Light>,
+    /// Document cameras (e.g. glTF 2.0 `cameras[]`), selectable via `--camera-index`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<crate::animation::SceneCamera>,
+    /// Transform hierarchy nodes backing document animations and cameras.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<crate::animation::SceneNode>,
+    /// Keyframe animation clips (e.g. glTF 2.0 `animations[]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<crate::animation::AnimationClip>,
     /// Length unit of world coordinates, if the source declared one (e.g. "mm").
     pub units: Option<String>,
     /// Document metadata (author, source application...).
@@ -633,6 +642,9 @@ impl Default for Scene {
             textures: Vec::new(),
             instances: Vec::new(),
             lights: Vec::new(),
+            cameras: Vec::new(),
+            nodes: Vec::new(),
+            animations: Vec::new(),
             units: None,
             metadata: BTreeMap::new(),
             provenance: Vec::new(),
@@ -745,7 +757,7 @@ impl Scene {
     /// Append another scene, re-indexing its geometry, materials and textures.
     pub fn merge(&mut self, other: Scene) {
         let (m0, p0, mat0, t0) = (self.meshes.len(), self.points.len(), self.materials.len(), self.textures.len());
-        let s0 = self.splats.len();
+        let (s0, i0, c0, n0) = (self.splats.len(), self.instances.len(), self.cameras.len(), self.nodes.len());
         self.meshes.extend(other.meshes);
         self.points.extend(other.points);
         self.splats.extend(other.splats);
@@ -776,6 +788,24 @@ impl Scene {
             self.instances.push(inst);
         }
         self.lights.extend(other.lights);
+        for mut cam in other.cameras {
+            cam.node = cam.node.map(|n| n + n0);
+            self.cameras.push(cam);
+        }
+        for mut node in other.nodes {
+            node.parent = node.parent.map(|p| p + n0);
+            for inst in &mut node.instances {
+                *inst += i0;
+            }
+            node.camera = node.camera.map(|c| c + c0);
+            self.nodes.push(node);
+        }
+        for mut clip in other.animations {
+            for ch in &mut clip.channels {
+                ch.node += n0;
+            }
+            self.animations.push(clip);
+        }
         self.provenance.extend(other.provenance);
         self.metadata.extend(other.metadata);
         self.annotations.extend(other.annotations);
@@ -823,6 +853,18 @@ impl Scene {
         if !self.volumes.is_empty() {
             out["volumes"] = serde_json::json!(self.volumes.len());
             out["volume_cells"] = serde_json::json!(self.volumes.iter().map(|v| v.tets.len()).sum::<usize>());
+        }
+        if !self.cameras.is_empty() {
+            out["cameras"] = serde_json::json!(self.cameras.len());
+        }
+        if !self.animations.is_empty() {
+            out["animations"] = serde_json::json!(
+                self.animations
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| serde_json::json!({"index": i, "name": a.name, "duration": a.duration}))
+                    .collect::<Vec<_>>()
+            );
         }
         out
     }
