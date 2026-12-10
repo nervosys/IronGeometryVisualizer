@@ -43,7 +43,7 @@ pub use scene::{
     ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform, mul_affine2, parse_transform2d,
 };
 pub use streamlines::{
-    Seeds, StopReason, StreamDirection, StreamInfo, StreamOptions, Streamlines, field_lines, streamlines,
+    Seeds, StopReason, StreamDirection, StreamInfo, StreamOptions, Streamlines, field_lines, patch_seeds, streamlines,
 };
 pub use volume::{
     Contours, Levels, Plane, VolumeMesh, clip_mesh, clip_volume, contour_lines, contours, iso_surface, slice_mesh,

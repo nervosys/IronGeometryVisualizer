@@ -6,7 +6,7 @@
 //! integrator as a lazy iterator, so at most two snapshot volumes are in memory. The result is one mesh added to the
 //! current scene.
 
-use crate::cfd::{index, seeds_param, seeds_schema, stream_options};
+use crate::cfd::{index, seeds_schema, stream_options};
 use crate::{CommandError, CommandSpec, Session, obj, str_param};
 use igv_scene::{PathOptions, TraceMode, VolumeMesh};
 use serde_json::{Value, json};
@@ -78,9 +78,9 @@ impl Session {
                 .ok_or_else(|| CommandError::params("mode must be pathline, streakline or timeline"))?,
         };
         let field = str_param(p, "field")?;
-        let seeds = seeds_param(p)?;
-        let stream = stream_options(p, false)?;
         let vi = index(p, "volume")?.unwrap_or(0);
+        let seeds = self.resolve_seeds(p, vi)?;
+        let stream = stream_options(p, false)?;
         let (manifest, frames) = self.series_snapshots()?;
         let (first, last) = (frames[0].0, frames[frames.len() - 1].0);
         if frames.len() < 2 {

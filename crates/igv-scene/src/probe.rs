@@ -205,6 +205,183 @@ pub(crate) fn locate(vol: &VolumeMesh, p: DVec3) -> Option<(usize, [f64; 4])> {
     None
 }
 
+/// Uniform 3D spatial grid over a `VolumeMesh`'s tetrahedron AABBs (CSR layout, zero per-cell heap allocations).
+/// Bucket entries are stored in ascending tetrahedron index order so queries match linear [`locate`] on shared faces.
+pub(crate) struct TetGrid {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    pad: [f64; 3],
+    inv_step: [f64; 3],
+    dims: [usize; 3],
+    offsets: Vec<u32>,
+    cells: Vec<u32>,
+    overflow: Vec<u32>,
+}
+
+impl TetGrid {
+    const MAX_AXIS: usize = 32;
+    const MAX_OVERLAP_CELLS: usize = 512;
+
+    pub(crate) fn new(vol: &VolumeMesh) -> Self {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut aabbs: Vec<([f64; 3], [f64; 3])> = Vec::with_capacity(vol.tets.len());
+        for ids in &vol.tets {
+            let Some(v) = tet_vertices(vol, ids) else {
+                aabbs.push(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]));
+                continue;
+            };
+            let mut tlo = [f64::INFINITY; 3];
+            let mut thi = [f64::NEG_INFINITY; 3];
+            for axis in 0..3 {
+                let [a, b] = tet_limits(&v, axis);
+                tlo[axis] = a;
+                thi[axis] = b;
+                lo[axis] = lo[axis].min(a);
+                hi[axis] = hi[axis].max(b);
+            }
+            aabbs.push((tlo, thi));
+        }
+        if vol.tets.is_empty() || !lo.iter().all(|x| x.is_finite()) || !hi.iter().all(|x| x.is_finite()) {
+            return Self {
+                lo: [0.0; 3],
+                hi: [-1.0; 3],
+                pad: [0.0; 3],
+                inv_step: [0.0; 3],
+                dims: [0; 3],
+                offsets: Vec::new(),
+                cells: Vec::new(),
+                overflow: Vec::new(),
+            };
+        }
+        let ext: [f64; 3] = std::array::from_fn(|a| (hi[a] - lo[a]).max(0.0));
+        let longest = ext.iter().copied().fold(0.0f64, f64::max).max(1e-12);
+        let pad: [f64; 3] = std::array::from_fn(|a| TET_TOL * ext[a].max(1e-12));
+        let target =
+            (vol.tets.len() as f64 / 4.0).clamp(1.0, (Self::MAX_AXIS * Self::MAX_AXIS * Self::MAX_AXIS) as f64);
+        let active: Vec<usize> = (0..3).filter(|&a| ext[a] > 1e-12 * longest).collect();
+        let mut dims = [1usize; 3];
+        if !active.is_empty() {
+            let vol_active: f64 = active.iter().map(|&a| ext[a]).product();
+            let scale = (target / vol_active).powf(1.0 / active.len() as f64);
+            for &a in &active {
+                dims[a] = ((ext[a] * scale).round() as usize).clamp(1, Self::MAX_AXIS);
+            }
+        }
+        let inv_step: [f64; 3] = std::array::from_fn(|a| if ext[a] > 0.0 { dims[a] as f64 / ext[a] } else { 0.0 });
+        let total_buckets = dims[0] * dims[1] * dims[2];
+        let mut counts = vec![0u32; total_buckets];
+        let mut overflow = Vec::new();
+        let cell_range = |tlo: [f64; 3], thi: [f64; 3]| -> [(usize, usize); 3] {
+            std::array::from_fn(|a| {
+                let d = dims[a];
+                if d <= 1 || inv_step[a] == 0.0 {
+                    (0, 0)
+                } else {
+                    let i0 = (((tlo[a] - lo[a]) * inv_step[a]).floor() as isize).clamp(0, d as isize - 1) as usize;
+                    let i1 = (((thi[a] - lo[a]) * inv_step[a]).floor() as isize).clamp(0, d as isize - 1) as usize;
+                    (i0, i1)
+                }
+            })
+        };
+        let mut ranges: Vec<Option<[(usize, usize); 3]>> = Vec::with_capacity(aabbs.len());
+        for (ti, &(tlo, thi)) in aabbs.iter().enumerate() {
+            if !tlo[0].is_finite() {
+                ranges.push(None);
+                continue;
+            }
+            let r = cell_range(tlo, thi);
+            let span = (r[0].1 - r[0].0 + 1) * (r[1].1 - r[1].0 + 1) * (r[2].1 - r[2].0 + 1);
+            if span > Self::MAX_OVERLAP_CELLS {
+                overflow.push(ti as u32);
+                ranges.push(None);
+                continue;
+            }
+            for iz in r[2].0..=r[2].1 {
+                for iy in r[1].0..=r[1].1 {
+                    let row = (iz * dims[1] + iy) * dims[0];
+                    for ix in r[0].0..=r[0].1 {
+                        counts[row + ix] += 1;
+                    }
+                }
+            }
+            ranges.push(Some(r));
+        }
+        let mut offsets = Vec::with_capacity(total_buckets + 1);
+        let mut acc = 0u32;
+        offsets.push(0);
+        for &c in &counts {
+            acc += c;
+            offsets.push(acc);
+        }
+        let mut cursor = offsets[..total_buckets].to_vec();
+        let mut cells = vec![0u32; acc as usize];
+        for (ti, r) in ranges.into_iter().enumerate() {
+            let Some(r) = r else { continue };
+            for iz in r[2].0..=r[2].1 {
+                for iy in r[1].0..=r[1].1 {
+                    let row = (iz * dims[1] + iy) * dims[0];
+                    for ix in r[0].0..=r[0].1 {
+                        let b = row + ix;
+                        cells[cursor[b] as usize] = ti as u32;
+                        cursor[b] += 1;
+                    }
+                }
+            }
+        }
+        Self { lo, hi, pad, inv_step, dims, offsets, cells, overflow }
+    }
+
+    /// Locate `p` (local coordinates) in `vol`. Returns the smallest matching cell index, identical to [`locate`].
+    pub(crate) fn locate(&self, vol: &VolumeMesh, p: DVec3) -> Option<(usize, [f64; 4])> {
+        if self.dims[0] == 0 {
+            return None;
+        }
+        for a in 0..3 {
+            if !p[a].is_finite() || p[a] < self.lo[a] - self.pad[a] || p[a] > self.hi[a] + self.pad[a] {
+                return None;
+            }
+        }
+        let idx: [usize; 3] = std::array::from_fn(|a| {
+            let d = self.dims[a];
+            if d <= 1 || self.inv_step[a] == 0.0 {
+                0
+            } else {
+                (((p[a] - self.lo[a]) * self.inv_step[a]).floor() as isize).clamp(0, d as isize - 1) as usize
+            }
+        });
+        let b = (idx[2] * self.dims[1] + idx[1]) * self.dims[0] + idx[0];
+        let bucket = &self.cells[self.offsets[b] as usize..self.offsets[b + 1] as usize];
+        let check = |cell: usize| -> Option<[f64; 4]> {
+            let ids = vol.tets.get(cell)?;
+            let vertices = tet_vertices(vol, ids)?;
+            if (0..3).any(|axis| outside(p[axis], tet_limits(&vertices, axis))) {
+                return None;
+            }
+            containing_weights(p, vertices)
+        };
+        let mut best: Option<(usize, [f64; 4])> = None;
+        for &c in bucket {
+            let cell = c as usize;
+            if let Some(w) = check(cell) {
+                best = Some((cell, w));
+                break;
+            }
+        }
+        for &c in &self.overflow {
+            let cell = c as usize;
+            if best.is_some_and(|(bc, _)| cell >= bc) {
+                break;
+            }
+            if let Some(w) = check(cell) {
+                best = Some((cell, w));
+                break;
+            }
+        }
+        best
+    }
+}
+
 /// All fields at a point of a volume, or `None` when the point is outside every cell.
 pub fn probe_volume(vol: &VolumeMesh, point: [f64; 3]) -> Option<Probe> {
     let (cell, w) = locate(vol, local(vol.origin, point))?;
@@ -426,6 +603,18 @@ pub fn line_plot_volume(
     }
     let mut line = SampledLine::new(vol.origin, a, b, samples, 0.0)?;
     let array = plot_array(&vol.scalars, field, vol.positions.len(), vol.tets.len());
+    if vol.tets.len() >= 64 {
+        let grid = TetGrid::new(vol);
+        for (&p, hit) in line.points.iter().zip(&mut line.plot) {
+            if let Some((cell, weights)) = grid.locate(vol, p) {
+                hit.inside = true;
+                hit.value = array.and_then(|a| {
+                    sample_scalar(a, &vol.tets[cell], &weights, vol.positions.len(), Some((cell, vol.tets.len())))
+                });
+            }
+        }
+        return Ok(line.plot);
+    }
     // Visit cells in probe order so a sample on a shared face keeps the first match.
     let mut remaining = samples;
     for (cell, ids) in vol.tets.iter().enumerate() {
@@ -809,5 +998,82 @@ mod tests {
         let s = line_plot_mesh(&m, [10.0, 0.0, 1.0], [12.0, 0.0, 1.0], 3, "f", 1.5).unwrap();
         assert!(s.iter().all(|x| x.inside));
         assert!((f64::from(s[2].value.unwrap()) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tet_grid_matches_linear_locate_across_grid_mesh() {
+        // 6x6x6 hexahedral grid -> 1296 tetrahedra (exercises the TetGrid path in line_plot_volume too).
+        let n = 6usize;
+        let mut vol = VolumeMesh { name: "grid6".into(), origin: [10.0, -5.0, 2.0], ..Default::default() };
+        for k in 0..=n {
+            for j in 0..=n {
+                for i in 0..=n {
+                    vol.positions.push([i as f32 / n as f32, j as f32 / n as f32, k as f32 / n as f32]);
+                }
+            }
+        }
+        let idx = |i: usize, j: usize, k: usize| ((k * (n + 1) + j) * (n + 1) + i) as u32;
+        for k in 0..n {
+            for j in 0..n {
+                for i in 0..n {
+                    let h = [
+                        idx(i, j, k),
+                        idx(i + 1, j, k),
+                        idx(i + 1, j + 1, k),
+                        idx(i, j + 1, k),
+                        idx(i, j, k + 1),
+                        idx(i + 1, j, k + 1),
+                        idx(i + 1, j + 1, k + 1),
+                        idx(i, j + 1, k + 1),
+                    ];
+                    assert_eq!(vol.add_cell(12, &h), Some(6));
+                }
+            }
+        }
+        let fvals: Vec<f32> = vol.positions.iter().map(|p| p[0] + 2.0 * p[1] + 3.0 * p[2]).collect();
+        vol.scalars.push(ScalarArray {
+            name: "f".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: fvals,
+            units: None,
+        });
+        let grid = TetGrid::new(&vol);
+        // Deterministic sweep including interior, shared faces, vertices, and outside points.
+        for kz in -1..=7 {
+            for jy in -1..=7 {
+                for ix in -1..=7 {
+                    let p = DVec3::new(ix as f64 / 6.0, jy as f64 / 6.0, kz as f64 / 6.0);
+                    let expected = locate(&vol, p);
+                    let got = grid.locate(&vol, p);
+                    assert_eq!(got.map(|(c, _)| c), expected.map(|(c, _)| c), "cell mismatch at {p:?}");
+                    if let (Some((_, wg)), Some((_, we))) = (got, expected) {
+                        for k in 0..4 {
+                            assert!((wg[k] - we[k]).abs() < 1e-12, "weight mismatch at {p:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // line_plot_volume uses TetGrid for >= 64 tets: verify exact linear field reproduction + outside samples.
+        let o = vol.origin;
+        let samples = line_plot_volume(
+            &vol,
+            [o[0] - 0.25, o[1] + 0.5, o[2] + 0.5],
+            [o[0] + 1.25, o[1] + 0.5, o[2] + 0.5],
+            31,
+            "f",
+        )
+        .unwrap();
+        assert!(!samples[0].inside && !samples[30].inside);
+        for s in &samples {
+            if s.inside {
+                let lx = s.point[0] - o[0];
+                let ly = s.point[1] - o[1];
+                let lz = s.point[2] - o[2];
+                let exact = lx + 2.0 * ly + 3.0 * lz;
+                assert!((f64::from(s.value.unwrap()) - exact).abs() < 1e-5);
+            }
+        }
     }
 }

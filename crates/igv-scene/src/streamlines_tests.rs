@@ -417,3 +417,62 @@ fn magnitude_seeds_are_deterministic_and_follow_the_field() {
     assert_eq!((r.seeds, r.seeds_outside), (20, 0));
     assert!(!r.lines.is_empty());
 }
+
+#[test]
+fn follow_walls_slides_along_angled_wall_and_corner_until_outlet() {
+    // Flow U = (1, -0.5, 0) in [0, 1]^3 hits the bottom wall y = 0 around x = 0.5 when seeded at (0.1, 0.2, 0.5).
+    // Without follow_walls it stops at y = 0 near x = 0.5; with follow_walls it slides along y = 0 all the way
+    // to the x = 1 outlet where v_tan = 0 on the x = 1 normal face and stops cleanly with LeftVolume.
+    let v = grid(6, 0.0, 1.0, |_, _, _| [1.0, -0.5, 0.0]);
+    let seed = Seeds::Points(vec![[0.1, 0.2, 0.5]]);
+
+    let plain = streamlines(&v, "U", &seed, &StreamOptions::default()).unwrap();
+    let plain_end = plain.mesh.positions.last().unwrap();
+    assert!(plain_end[0] < 0.65, "without follow_walls curve should exit bottom wall near x=0.5, got {plain_end:?}");
+
+    let sliding =
+        streamlines(&v, "U", &seed, &StreamOptions { follow_walls: true, ..StreamOptions::default() }).unwrap();
+    let slide_end = sliding.mesh.positions.last().unwrap();
+    assert_eq!(sliding.lines[0].forward, Some(StopReason::LeftVolume));
+    assert!(slide_end[0] > 0.98, "follow_walls should slide along y=0 to the x=1 outlet, got {slide_end:?}");
+    assert!(slide_end[1] < 0.02, "sliding end should remain near y=0 wall, got {slide_end:?}");
+    assert!(sliding.lines[0].length > plain.lines[0].length + 0.4);
+
+    // Concave two-wall corner: U = (1, -0.5, -0.5) slides along y = 0 and z = 0 crease to x = 1.
+    let v2 = grid(6, 0.0, 1.0, |_, _, _| [1.0, -0.5, -0.5]);
+    let corner = streamlines(
+        &v2,
+        "U",
+        &Seeds::Points(vec![[0.1, 0.15, 0.15]]),
+        &StreamOptions { follow_walls: true, ..StreamOptions::default() },
+    )
+    .unwrap();
+    let cend = corner.mesh.positions.last().unwrap();
+    assert!(cend[0] > 0.98, "corner follow_walls should slide along crease to x=1, got {cend:?}");
+    assert!(cend[1] < 0.02 && cend[2] < 0.02, "corner end should stay near y=0,z=0 crease, got {cend:?}");
+}
+
+#[test]
+fn patch_seeds_extract_inward_points_regardless_of_winding() {
+    let mut v = grid(4, 0.0, 1.0, |_, _, _| [1.0, 0.0, 0.0]);
+    v.origin = [10.0, -2.0, 5.0];
+    // Named boundary patch on the x = 0 face, with reversed winding to ensure winding-independence.
+    let patch = MeshData {
+        name: "inlet".into(),
+        origin: [10.0, -2.0, 5.0],
+        positions: vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]],
+        indices: vec![0, 2, 1, 0, 3, 2],
+        ..Default::default()
+    };
+    let pts = patch_seeds(&[&patch], &v, 10).unwrap();
+    assert_eq!(pts.len(), 2);
+    // Every seed must trace cleanly across the volume to x = 11.
+    let r = streamlines(&v, "U", &Seeds::Points(pts), &StreamOptions::default()).unwrap();
+    assert_eq!(r.seeds_outside, 0);
+    assert_eq!(r.lines.len(), 2);
+    assert!(r.lines.iter().all(|l| (l.length - 1.0).abs() < 0.02));
+    // Stride cap works.
+    let capped = patch_seeds(&[&patch], &v, 1).unwrap();
+    assert_eq!(capped.len(), 1);
+    assert!(patch_seeds(&[&patch], &v, 0).is_err());
+}

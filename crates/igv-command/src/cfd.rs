@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 /// The JSON Schema of the `seeds` parameter of `streamlines`, `field_lines` and `pathlines`.
 pub(crate) fn seeds_schema(vec3: &Value) -> Value {
-    json!({"type": "object", "description": "type is points, line, disc, rect, inlet or magnitude; the other keys depend on it (see the streamlines summary).", "properties": {
-        "type": {"type": "string", "enum": ["points", "line", "disc", "rect", "inlet", "magnitude"]},
+    json!({"type": "object", "description": "type is points, line, disc, rect, inlet, patch or magnitude; the other keys depend on it (see the streamlines summary).", "properties": {
+        "type": {"type": "string", "enum": ["points", "line", "disc", "rect", "inlet", "patch", "magnitude"]},
         "points": {"type": "array", "items": vec3},
         "a": vec3, "b": vec3,
         "count": {"type": "integer", "minimum": 1},
@@ -24,6 +24,8 @@ pub(crate) fn seeds_schema(vec3: &Value) -> Value {
         "radius": {"type": "number", "minimum": 0},
         "u": vec3, "v": vec3,
         "nu": {"type": "integer", "minimum": 1}, "nv": {"type": "integer", "minimum": 1},
+        "patch": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Named boundary patch mesh (name or index) for patch/inlet seeds."},
+        "mesh": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}], "description": "Alias for patch."},
         "max_count": {"type": "integer", "minimum": 1, "default": 100},
         "seed": {"type": "integer", "minimum": 0, "default": 0, "description": "Random seed of magnitude seeds."},
     }, "required": ["type"]})
@@ -56,6 +58,7 @@ fn command_specs() -> Vec<CommandSpec> {
             "min_speed": {"type": "number", "minimum": 0, "description": "Stop below this field magnitude. Default: 1e-6 of the largest field magnitude."},
             "tubes": {"type": "number", "exclusiveMinimum": 0, "description": "Tube radius, in source units. Without it the result is line segments."},
             "tube_sides": {"type": "integer", "minimum": 3, "default": 8},
+            "follow_walls": {"type": "boolean", "default": false, "description": "Slide tangentially along boundary walls instead of stopping immediately on wall contact."},
             "name": {"type": "string"},
         });
         for (k, v) in extra.as_object().into_iter().flatten() {
@@ -143,7 +146,7 @@ fn command_specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: "streamlines",
-            summary: "Integrate streamlines of a 3-component point vector field of a volume (RK4, a step of a quarter of the local cell size) from seeds and add them as one mesh of line segments, or of tubes with tubes: radius. Each vertex carries every point array interpolated, '<field> magnitude', 'integration time' (negative on the backward part, 0 at the seed), 'arc length' (signed the same way) and 'streamline' (the curve number), so it can be coloured. A curve ends where it leaves the volume, at near-zero speed, or at max_length / max_steps. Seeds: {type: points, points}, {type: line, a, b, count}, {type: disc, center, normal, radius, count}, {type: rect, center, u, v, nu, nv} (u and v are the full edge vectors), {type: inlet, max_count} (centroids of boundary faces where the field points inward: a stand-in for an inlet patch, it does not know the patches) or {type: magnitude, count, seed} (random points, denser where the field is stronger: probability proportional to magnitude times cell volume, the same seed gives the same points). Seeds outside the volume are skipped and counted. Curves do not follow walls (todo). For field lines of B or E, see field_lines.",
+            summary: "Integrate streamlines of a 3-component point vector field of a volume (RK4, a step of a quarter of the local cell size) from seeds and add them as one mesh of line segments, or of tubes with tubes: radius. Each vertex carries every point array interpolated, '<field> magnitude', 'integration time' (negative on the backward part, 0 at the seed), 'arc length' (signed the same way) and 'streamline' (the curve number), so it can be coloured. A curve ends where it leaves the volume, at near-zero speed, or at max_length / max_steps. With follow_walls: true, curves project onto boundary faces and slide tangentially along walls until an outlet or near-zero tangential speed. Seeds: {type: points, points}, {type: line, a, b, count}, {type: disc, center, normal, radius, count}, {type: rect, center, u, v, nu, nv} (u and v are the full edge vectors), {type: inlet, max_count, patch?} (inward boundary faces, or centroids of the named boundary patch mesh when patch is given), {type: patch, patch, max_count} (named boundary surface patch), or {type: magnitude, count, seed}. Seeds outside the volume are skipped and counted. For field lines of B or E, see field_lines.",
             params: obj(
                 trace_props(
                     "forward",
@@ -585,8 +588,8 @@ impl Session {
         let i = index(p, "volume")?.unwrap_or(0);
         let from = format!("volume {i}");
         let field = str_param(p, "field")?;
-        let seeds = seeds_param(p)?;
         let o = stream_options(p, field_lines)?;
+        let seeds = self.resolve_seeds(p, i)?;
         let vol = self.scene.volumes.get(i).ok_or_else(|| {
             CommandError::new(
                 "not_found",
@@ -736,6 +739,38 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Resolve `seeds`, including named boundary-patch seeds (`type: "patch"` or `type: "inlet"` with `patch`/`mesh`).
+    pub(crate) fn resolve_seeds(&self, p: &Value, volume_index: usize) -> Result<Seeds, CommandError> {
+        let s = p.get("seeds").filter(|s| s.is_object()).ok_or_else(|| {
+            CommandError::params("seeds is required: {type: points|line|disc|rect|inlet|patch|magnitude, ...}")
+        })?;
+        let kind = str_param(s, "type")?;
+        let patch_val = s.get("patch").or_else(|| s.get("mesh")).filter(|v| !v.is_null());
+        if kind == "patch" || (kind == "inlet" && patch_val.is_some()) {
+            let pv = patch_val
+                .ok_or_else(|| CommandError::params("seeds.patch (mesh name or index) is required for patch seeds"))?;
+            let pref = patch_ref(pv)?;
+            let (_, ids) = self.resolve_patch(&pref)?;
+            let vol = self.scene.volumes.get(volume_index).ok_or_else(|| {
+                CommandError::new(
+                    "not_found",
+                    format!("no volume {volume_index} (the scene has {} volumes)", self.scene.volumes.len()),
+                )
+            })?;
+            let max_count = match index(s, "max_count")? {
+                Some(n) if n >= 1 => n,
+                Some(_) => return Err(CommandError::params("seeds.max_count must be at least 1")),
+                None => 100,
+            };
+            let meshes: Vec<&MeshData> = ids.iter().map(|&mi| self.scene.meshes[mi].as_ref()).collect();
+            let pts = igv_scene::patch_seeds(&meshes, vol, max_count).map_err(CommandError::params)?;
+            return Ok(Seeds::Points(pts));
+        }
+        seeds_param(p)
+    }
+}
+
 pub(crate) fn seeds_param(p: &Value) -> Result<Seeds, CommandError> {
     let s = p
         .get("seeds")
@@ -845,6 +880,9 @@ pub(crate) fn stream_options(p: &Value, field_lines: bool) -> Result<StreamOptio
             return Err(CommandError::params("tube_sides must be at least 3"));
         }
         o.tube_sides = n;
+    }
+    if let Some(fw) = p.get("follow_walls") {
+        o.follow_walls = fw.as_bool().ok_or_else(|| CommandError::params("follow_walls must be true or false"))?;
     }
     if field_lines {
         if let Some(c) = p.get("closed") {
@@ -2016,5 +2054,93 @@ mod tests {
         s.scene.add_mesh(patch("a", 0.0, false, 1.0), None);
         let e = s.execute("calculate", json!({"mesh": 0, "expression": "curl(U)", "result_name": "w"})).unwrap_err();
         assert!(e.message.contains("needs a volume") && e.message.contains("at position 1"), "{}", e.message);
+    }
+
+    #[test]
+    fn streamlines_command_follow_walls_and_named_patch_seeds() {
+        let mut s = session();
+        let mut v = VolumeMesh { name: "chan".into(), ..Default::default() };
+        let n = 4usize;
+        for k in 0..=n {
+            for j in 0..=n {
+                for i in 0..=n {
+                    v.positions.push([i as f32 / n as f32, j as f32 / n as f32, k as f32 / n as f32]);
+                }
+            }
+        }
+        let idx = |i: usize, j: usize, k: usize| ((k * (n + 1) + j) * (n + 1) + i) as u32;
+        for k in 0..n {
+            for j in 0..n {
+                for i in 0..n {
+                    v.add_cell(
+                        12,
+                        &[
+                            idx(i, j, k),
+                            idx(i + 1, j, k),
+                            idx(i + 1, j + 1, k),
+                            idx(i, j + 1, k),
+                            idx(i, j, k + 1),
+                            idx(i + 1, j, k + 1),
+                            idx(i + 1, j + 1, k + 1),
+                            idx(i, j + 1, k + 1),
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let uvals: Vec<f32> = v.positions.iter().flat_map(|_| [1.0f32, -0.5, 0.0]).collect();
+        v.scalars.push(ScalarArray {
+            name: "U".into(),
+            location: ScalarLocation::Point,
+            components: 3,
+            values: uvals,
+            units: None,
+        });
+        s.scene.add_volume(v);
+        // Add named boundary patch on x = 0 face.
+        let inlet_mesh = MeshData {
+            name: "inlet".into(),
+            positions: vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Default::default()
+        };
+        s.scene.add_mesh(inlet_mesh, None);
+
+        // Named patch via type=inlet + patch="inlet" AND follow_walls=true.
+        let r = s
+            .execute(
+                "streamlines",
+                json!({
+                    "field": "U",
+                    "seeds": {"type": "inlet", "patch": "inlet", "max_count": 10},
+                    "follow_walls": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(r["seeds"].as_u64(), Some(2));
+        assert_eq!(r["seeds_outside"].as_u64(), Some(0));
+        assert_eq!(r["curves"].as_u64(), Some(2));
+        let len_slide = r["total_length"].as_f64().unwrap();
+
+        // Same patch via type=patch without follow_walls: curves exit bottom wall early, so shorter total length.
+        let r2 = s
+            .execute(
+                "streamlines",
+                json!({
+                    "field": "U",
+                    "seeds": {"type": "patch", "patch": "inlet", "max_count": 10},
+                    "follow_walls": false
+                }),
+            )
+            .unwrap();
+        assert_eq!(r2["curves"].as_u64(), Some(2));
+        assert!(len_slide > r2["total_length"].as_f64().unwrap() + 0.3);
+
+        // Unknown patch name returns not_found.
+        let err = s
+            .execute("streamlines", json!({"field": "U", "seeds": {"type": "patch", "patch": "missing"}}))
+            .unwrap_err();
+        assert_eq!(err.code, "not_found");
     }
 }

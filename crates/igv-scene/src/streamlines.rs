@@ -6,9 +6,14 @@
 //! A trace ends when it leaves the volume (the last step is shortened by bisection so the curve reaches the
 //! boundary), when the local speed falls below `min_speed`, or at the length or step caps.
 //!
-//! Point location: tetrahedron face adjacency is built once, and each query walks from the previous cell towards the
-//! point across the face with the most negative barycentric weight. When the walk reaches the boundary or fails it
-//! falls back to the linear scan of [`crate::probe`], which also decides whether the point is outside.
+//! Point location: tetrahedron face adjacency is built once alongside a 3D uniform spatial grid ([`TetGrid`]);
+//! each query walks from the previous cell towards the point across the face with the most negative barycentric
+//! weight and falls back to the spatial grid when reaching a boundary or non-convex gap.
+//!
+//! When [`StreamOptions::follow_walls`] is enabled, a trace that hits a boundary face with a non-zero tangential
+//! velocity projects the velocity onto the boundary plane (or the intersection edge of two adjacent boundary faces)
+//! and slides along the wall until the tangential speed drops below `min_speed`, an outlet is reached, or the step
+//! leaves the volume. Named boundary-patch seeding is provided by [`patch_seeds`].
 //!
 //! The result is one [`MeshData`] of line segments (or tubes). Every vertex carries every point array of the volume
 //! interpolated there, the field magnitude (`<field> magnitude`), the integration time (`integration time`, signed:
@@ -25,7 +30,7 @@
 //! Todo: following walls (sliding along no-slip boundaries) is not done; a trace simply ends where it leaves the
 //! volume. Point location has no spatial index, so a point outside the volume costs a full scan.
 
-use crate::probe::{locate, tet_bary};
+use crate::probe::{TetGrid, tet_bary};
 use crate::scene::{MeshData, ScalarArray, ScalarLocation};
 use crate::volume::{VolumeMesh, boundary_faces};
 use glam::{DMat3, DVec3};
@@ -101,6 +106,8 @@ pub struct StreamOptions {
     pub closed_tolerance: Option<f64>,
     /// Arc length before a return counts, in source units. `None`: four times the tolerance.
     pub min_loop_length: Option<f64>,
+    /// Slide tangentially along boundary walls instead of stopping immediately on wall contact. Default off.
+    pub follow_walls: bool,
 }
 
 impl Default for StreamOptions {
@@ -116,6 +123,7 @@ impl Default for StreamOptions {
             closed_loops: false,
             closed_tolerance: None,
             min_loop_length: None,
+            follow_walls: false,
         }
     }
 }
@@ -443,17 +451,19 @@ fn adjacency(vol: &VolumeMesh) -> Vec<[u32; 4]> {
 }
 
 /// Point location in a tetrahedral mesh. It depends only on the topology, so one locator serves every snapshot of
-/// a series on the same mesh.
+/// a series on the same mesh. Walks tetrahedron adjacency from `hint` first and falls back to a 3D uniform spatial
+/// grid (`TetGrid`) so out-of-volume and non-convex boundary queries stay O(1) on average instead of scanning every tet.
 pub(crate) struct Locator {
     adj: Vec<[u32; 4]>,
+    grid: TetGrid,
 }
 
 impl Locator {
     pub(crate) fn new(vol: &VolumeMesh) -> Self {
-        Locator { adj: adjacency(vol) }
+        Locator { adj: adjacency(vol), grid: TetGrid::new(vol) }
     }
 
-    /// Locate `p` (local coordinates) in `vol`, walking from `hint` and falling back to the scan.
+    /// Locate `p` (local coordinates) in `vol`, walking from `hint` and falling back to the spatial grid.
     pub(crate) fn locate(&self, vol: &VolumeMesh, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
         if let Some(mut c) = hint {
             for _ in 0..256 {
@@ -471,7 +481,40 @@ impl Locator {
                 c = n as usize;
             }
         }
-        locate(vol, p)
+        self.grid.locate(vol, p)
+    }
+
+    /// Walk tetrahedron adjacency from `hint` towards `target` and return the outward unit normal of the first
+    /// boundary face crossed, if any. Works even when the blocking boundary face belongs to a neighbouring tet
+    /// sharing a crease edge with `hint`.
+    pub(crate) fn blocking_boundary_normal(&self, vol: &VolumeMesh, hint: usize, target: DVec3) -> Option<DVec3> {
+        let mut c = hint;
+        for _ in 0..32 {
+            let v = corners(vol, c)?;
+            let w = tet_bary(target, v)?;
+            let (mi, mw) = w.iter().enumerate().fold((0, f64::INFINITY), |m, (i, &x)| if x < m.1 { (i, x) } else { m });
+            if mw >= -TOL {
+                return None;
+            }
+            let n_adj = *self.adj.get(c)?.get(mi)?;
+            if n_adj == NONE {
+                let mut tri = [DVec3::ZERO; 3];
+                let mut k = 0;
+                for (i, &vi) in v.iter().enumerate() {
+                    if i != mi {
+                        tri[k] = vi;
+                        k += 1;
+                    }
+                }
+                let mut n = unit((tri[1] - tri[0]).cross(tri[2] - tri[0]))?;
+                if n.dot(v[mi] - tri[0]) > 0.0 {
+                    n = -n;
+                }
+                return Some(n);
+            }
+            c = n_adj as usize;
+        }
+        None
     }
 }
 
@@ -501,6 +544,50 @@ pub(crate) fn cell_scales(vol: &VolumeMesh, vecs: &[f32], cell: usize) -> (f64, 
     (size, if l.is_finite() { l } else { 0.0 })
 }
 
+/// Seed streamlines on the triangles of one or more named boundary surface meshes (e.g. a VTM/OpenFOAM `"inlet"`
+/// patch). Each triangle centroid is nudged slightly into the volume along its normal (handling either winding) and
+/// validated against `vol` via [`TetGrid`]; if more than `max_count` seeds are found, an even stride keeps at most
+/// `max_count`.
+pub fn patch_seeds(meshes: &[&MeshData], vol: &VolumeMesh, max_count: usize) -> Result<Vec<[f64; 3]>, String> {
+    if max_count == 0 || max_count > MAX_SEEDS {
+        return Err(format!("patch seeds need max_count between 1 and {MAX_SEEDS}"));
+    }
+    let grid = TetGrid::new(vol);
+    let vol_origin = DVec3::from(vol.origin);
+    let mut found = Vec::new();
+    for mesh in meshes {
+        let m_origin = DVec3::from(mesh.origin);
+        for tri in mesh.indices.chunks_exact(3) {
+            let (Some(a), Some(b), Some(c)) = (
+                mesh.positions.get(tri[0] as usize),
+                mesh.positions.get(tri[1] as usize),
+                mesh.positions.get(tri[2] as usize),
+            ) else {
+                continue;
+            };
+            let pa = DVec3::from(a.map(f64::from));
+            let pb = DVec3::from(b.map(f64::from));
+            let pc = DVec3::from(c.map(f64::from));
+            let cross = (pb - pa).cross(pc - pa);
+            let Some(n) = unit(cross) else { continue };
+            let nudge = 1e-4 * (cross.length() * 0.5).sqrt().max(1e-6);
+            let centroid_loc = (pa + pb + pc) / 3.0 + m_origin - vol_origin;
+            // Try inward/outward nudges first so the seed sits cleanly inside the boundary tet regardless of winding.
+            let candidate = [centroid_loc - n * nudge, centroid_loc + n * nudge, centroid_loc]
+                .into_iter()
+                .find(|&p| grid.locate(vol, p).is_some());
+            if let Some(p_loc) = candidate {
+                found.push((p_loc + vol_origin).to_array());
+            }
+        }
+    }
+    if found.len() > max_count {
+        let stride = found.len().div_ceil(max_count);
+        found = found.into_iter().step_by(stride).collect();
+    }
+    Ok(found)
+}
+
 impl Tracer<'_> {
     fn locate(&self, p: DVec3, hint: Option<usize>) -> Option<(usize, [f64; 4])> {
         self.loc.locate(self.vol, p, hint)
@@ -518,6 +605,31 @@ impl Tracer<'_> {
     fn velocity(&self, p: DVec3, hint: usize, sign: f64) -> Option<DVec3> {
         let (c, w) = self.locate(p, Some(hint))?;
         Some(self.field(c, &w) * sign)
+    }
+
+    /// Try one wall-sliding step of length up to `dt` along `v_tan` with inward nudge `inward`.
+    fn try_wall_step(
+        &self,
+        cur: &Sample,
+        v_tan: DVec3,
+        inward: DVec3,
+        dt_init: f64,
+        size: f64,
+    ) -> Option<(DVec3, usize, [f64; 4], f64)> {
+        let mut dt_w = dt_init;
+        for _ in 0..8 {
+            let nudge = inward * (1e-4 * size);
+            let step = [cur.x + v_tan * dt_w + nudge, cur.x + v_tan * dt_w]
+                .into_iter()
+                .find_map(|cand| self.locate(cand, Some(cur.cell)).map(|(c, w)| (cand, c, w)));
+            if let Some((x, c, w)) = step
+                && (x - cur.x).length() > 1e-9 * size
+            {
+                return Some((x, c, w, dt_w));
+            }
+            dt_w *= 0.5;
+        }
+        None
     }
 
     /// One RK4 step of length `dt` from `s` whose velocity is `v0`; `None` when any stage leaves the volume.
@@ -603,9 +715,80 @@ impl Tracer<'_> {
                 }
             }
             if let Some((x, c, w)) = best {
-                out.push(Sample { x, cell: c, w, t: cur.t + sign * lo });
+                let d = (x - cur.x).length();
+                if d > 1e-12 * size {
+                    length += d;
+                    cur = Sample { x, cell: c, w, t: cur.t + sign * lo };
+                    out.push(cur);
+                }
             }
-            return (out, StopReason::LeftVolume);
+            if !o.follow_walls {
+                return (out, StopReason::LeftVolume);
+            }
+            if out.len() >= o.max_steps {
+                return (out, StopReason::MaxSteps);
+            }
+            let remaining = max_length - length;
+            if remaining <= 1e-12 * max_length {
+                return (out, StopReason::MaxLength);
+            }
+            let v_wall = self.field(cur.cell, &cur.w) * sign;
+            let (w_size, w_lip) = self.cell_scales(cur.cell);
+            let remaining = max_length - length;
+            let hw = (o.step_fraction * w_size).min(remaining);
+            if hw <= 0.0 || !hw.is_finite() {
+                return (out, StopReason::LeftVolume);
+            }
+            let probe_dt = hw / v_wall.length().max(min_speed);
+            let Some(n1) = self.loc.blocking_boundary_normal(self.vol, cur.cell, cur.x + v_wall * probe_dt) else {
+                return (out, StopReason::LeftVolume);
+            };
+            let v_tan1 = v_wall - n1 * v_wall.dot(n1);
+            let mut wall_step = None;
+            if v_tan1.length().is_finite() && v_tan1.length() >= min_speed {
+                let mut dt_w = hw / v_tan1.length();
+                if w_lip > 0.0 {
+                    dt_w = dt_w.min(0.5 / w_lip);
+                }
+                wall_step = self.try_wall_step(&cur, v_tan1, -n1, dt_w, w_size);
+                // If sliding on wall 1 hits an adjacent boundary face (concave two-wall crease across neighbouring
+                // tetrahedra), project onto their intersection edge and slide along the crease.
+                if wall_step.is_none()
+                    && let Some(n2) = self.loc.blocking_boundary_normal(self.vol, cur.cell, cur.x + v_tan1 * dt_w)
+                    && let Some(edge) = unit(n1.cross(n2))
+                {
+                    let v_crease = edge * v_wall.dot(edge);
+                    let c_speed = v_crease.length();
+                    if c_speed.is_finite() && c_speed >= min_speed {
+                        let mut dt_c = hw / c_speed;
+                        if w_lip > 0.0 {
+                            dt_c = dt_c.min(0.5 / w_lip);
+                        }
+                        let inward2 = unit(-(n1 + n2)).unwrap_or(-n1);
+                        wall_step = self.try_wall_step(&cur, v_crease, inward2, dt_c, w_size);
+                    }
+                }
+            }
+            let Some((x, c, w, dt_w)) = wall_step else {
+                return (out, StopReason::LeftVolume);
+            };
+            length += (x - cur.x).length();
+            if let Some((tol, min_len)) = closed
+                && length >= min_len
+            {
+                let seg = x - cur.x;
+                let f = if seg.length_squared() > 0.0 {
+                    ((start.x - cur.x).dot(seg) / seg.length_squared()).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if (cur.x + seg * f - start.x).length() <= tol {
+                    out.push(Sample { t: cur.t + sign * dt_w * f, ..start });
+                    return (out, StopReason::Closed);
+                }
+            }
+            cur = Sample { x, cell: c, w, t: cur.t + sign * dt_w };
+            out.push(cur);
         }
     }
 }
