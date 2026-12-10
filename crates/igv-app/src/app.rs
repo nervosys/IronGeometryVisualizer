@@ -4,7 +4,7 @@ use crate::console::{
     CONSOLE_WORDS, Completer, ConsoleCmd, classify, file_name, result_preview, rt_next_spp, screenshot_name_now,
     title_for,
 };
-use crate::gfx::{Gfx, GraphicsTarget, PreparedGfx, SCENE_FORMAT, ScenePresent};
+use crate::gfx::{Gfx, GraphicsTarget, PreparedGfx, ScenePresent};
 use crate::input::{Action, KeyContext, PointerFrame, PointerMode, key_action, pointer_actions};
 use crate::playback::{FetchRequest, Fetched, Player};
 use crate::ui::{self, Ui, UiStyle, ViewInfo, notification_text};
@@ -1176,7 +1176,7 @@ impl<'a> App<'a> {
                     &self.session.camera,
                     &self.session.options,
                     view,
-                    SCENE_FORMAT,
+                    g.scene_format,
                     w,
                     h,
                 ) {

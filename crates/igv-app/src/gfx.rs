@@ -5,9 +5,11 @@ use igv_render_wgpu::WgpuRenderer;
 use std::sync::Arc;
 use winit::window::Window;
 
-/// The scene is rendered (or uploaded, for ray tracing) into this sRGB texture and blitted to the surface, so
-/// egui-only redraws (hover, overlays) cost a blit instead of a scene render.
-pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Matching offscreen scene cache format for a swapchain format: `Rgba8Unorm` when the swapchain is non-sRGB
+/// (preferred for `egui_wgpu` gamma accuracy and skipping per-pixel `srgb_decode` in FXAA), else `Rgba8UnormSrgb`.
+pub fn scene_format_for(surface_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    if surface_format.is_srgb() { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm }
+}
 
 const BLIT_WGSL: &str = r#"
 @group(0) @binding(0) var t: texture_2d<f32>;
@@ -37,6 +39,7 @@ pub struct Gfx {
     pub window: Arc<Window>,
     pub surface: wgpu::Surface<'static>,
     pub config: wgpu::SurfaceConfiguration,
+    pub scene_format: wgpu::TextureFormat,
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
     pub adapter_name: String,
@@ -144,19 +147,26 @@ impl PreparedGfx {
         let (device, queue) = (Arc::new(device), Arc::new(queue));
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb))
-            .or_else(|| caps.formats.iter().copied().find(wgpu::TextureFormat::is_srgb))
-            .or_else(|| caps.formats.first().copied())
-            .ok_or("surface reports no formats")?;
+        // Prefer non-sRGB 8-bit swapchain formats (`Bgra8Unorm` / `Rgba8Unorm`): egui blends in sRGB space without
+        // gamma warning, and `WgpuRenderer` outputs sRGB-encoded pixels directly without per-pixel `pow(2.4)` decode.
+        let format =
+            caps.formats
+                .iter()
+                .copied()
+                .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+                .or_else(|| {
+                    caps.formats.iter().copied().find(|f| {
+                        matches!(f, wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb)
+                    })
+                })
+                .or_else(|| caps.formats.first().copied())
+                .ok_or("surface reports no formats")?;
+        let scene_format = scene_format_for(format);
         let present_mode = select_present_mode(&caps.present_modes);
         let alpha_mode = caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto);
         let mut renderer = WgpuRenderer::from_device(device.clone(), queue.clone(), info.clone());
         // Prewarm only the core swapchain + scene pipelines and cached default IBL (optional effects stay lazy).
-        renderer.prewarm_window(format, SCENE_FORMAT);
+        renderer.prewarm_window(format, scene_format);
         let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
 
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -284,10 +294,12 @@ impl Gfx {
             Some(device.limits().max_texture_dimension_2d as usize),
         );
 
+        let scene_format = scene_format_for(format);
         Self {
             window,
             surface,
             config,
+            scene_format,
             device,
             queue,
             adapter_name,
@@ -322,7 +334,7 @@ impl Gfx {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: SCENE_FORMAT,
+            format: self.scene_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
@@ -419,7 +431,8 @@ impl Gfx {
             ScenePresent::RenderToCacheAndBlit { scene, camera, options } => {
                 self.ensure_scene_tex();
                 let view = &self.scene_tex.as_ref().expect("scene tex").view;
-                let res = self.renderer.encode_to_view(&mut encoder, scene, camera, options, view, SCENE_FORMAT, w, h);
+                let res =
+                    self.renderer.encode_to_view(&mut encoder, scene, camera, options, view, self.scene_format, w, h);
                 render_result = Some(res);
             }
             ScenePresent::BlitCached => {}

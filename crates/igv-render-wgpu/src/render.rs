@@ -1952,7 +1952,11 @@ impl WgpuRenderer {
                             [c[3] as f32, c[4] as f32, c[5] as f32, 0.0],
                             [c[6] as f32, c[7] as f32, c[8] as f32, 0.0],
                         ];
-                        let smv = shadow_lv * model;
+                        let shadow_mv = if shadow_active && !translucent {
+                            mat4_to_f32(&(shadow_lv * model))
+                        } else {
+                            [[0.0; 4]; 4]
+                        };
                         entries.push(MeshEntry {
                             geom: mi,
                             mat: mat_idx,
@@ -1965,7 +1969,7 @@ impl WgpuRenderer {
                             in_frustum,
                             view_z: mv.w_axis.z as f32,
                             data: InstanceData { mv: mat4_to_f32(&mv), nrm, misc: [flags, 0, 0, 0] },
-                            shadow_mv: mat4_to_f32(&smv),
+                            shadow_mv,
                         });
                     }
                     if !in_frustum {
