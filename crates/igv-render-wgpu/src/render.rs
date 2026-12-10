@@ -10,7 +10,7 @@ use crate::pipelines::*;
 use crate::scalar_bar::{self, ScalarBarLayout};
 use crate::scene_gpu::*;
 use crate::splats::{self, SplatRenderer};
-use crate::volume::VolumeRenderer;
+use crate::volume::{self, VolumeRenderer};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use igv_scene::{
     Aabb, AntiAliasing, BackfaceType, BlendingMode, Camera, ColorComponent, FrameMeta, Geometry, Image, LightKind,
@@ -908,6 +908,45 @@ impl WgpuRenderer {
     /// Whether the most recent shadowed frame reused the cached shadow map instead of re-rendering it.
     pub fn last_shadow_cached(&self) -> bool {
         self.last_shadow_cached
+    }
+
+    /// If direct volume rendering needs a CPU resample that is not yet cached on the GPU, return the self-contained
+    /// work item so interactive callers can run [`VolumeResampleRequest::run`](crate::VolumeResampleRequest::run) on a
+    /// worker thread and upload the result via [`Self::install_volume_grid`].
+    pub fn pending_volume_resample(
+        &self,
+        scene: &Scene,
+        options: &RenderOptions,
+    ) -> Option<volume::VolumeResampleRequest> {
+        if !volume_on(scene, options) || self.mirror.is_some() {
+            return None;
+        }
+        let opts = volume_forced(scene, options);
+        let name = opts.scalar_coloring.as_deref()?;
+        let all = igv_scene::coloring::collect_arrays_with(scene, true);
+        let resolved = igv_scene::coloring::resolve(&all, name, opts.coloring_by_cells)?;
+        let comp = ColorComponent::from_option(opts.scalar_component);
+        let vcomp = if comp == ColorComponent::Direct { None } else { comp.index() };
+        let res = opts
+            .volume_resolution
+            .clamp(igv_scene::volume_render::MIN_RESOLUTION, igv_scene::volume_render::MAX_RESOLUTION);
+        let key = volume::grid_key(&scene.volumes, &resolved.name, resolved.cells, vcomp, res);
+        if self.volumes.has_grid(key) {
+            return None;
+        }
+        Some(volume::VolumeResampleRequest::new(
+            key,
+            scene.volumes.clone(),
+            resolved.name.clone(),
+            resolved.cells,
+            vcomp,
+            res,
+        ))
+    }
+
+    /// Install a volume grid produced off-thread by [`VolumeResampleRequest::run`](crate::VolumeResampleRequest::run).
+    pub fn install_volume_grid(&mut self, prepared: volume::PreparedVolumeGrid) {
+        self.volumes.install_grid(&self.device, &self.queue, prepared);
     }
 
     /// Build every pipeline for `format` now instead of on first use (avoids a first-frame hitch), and surface

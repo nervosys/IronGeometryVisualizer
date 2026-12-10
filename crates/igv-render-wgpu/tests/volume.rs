@@ -169,3 +169,60 @@ fn opaque_surfaces_occlude_and_clip_the_volume() {
         assert!(luma(pixel(&oit.image, 98, 64)) > luma(pixel(&glass_only.image, 98, 64)), "volume seen through glass");
     });
 }
+
+#[test]
+fn background_resample_matches_sync_and_caches_key() {
+    with_renderer(|r| {
+        let scene = volume_scene();
+        let cam = camera_at([0.0; 3], 5.0);
+        let o = vol_opts(true);
+
+        // Fresh volume is not cached yet; run resampling on a worker thread and install it.
+        let req = r.pending_volume_resample(&scene, &o).expect("initial volume resample must be pending");
+        let key = req.key();
+        let prepared = std::thread::spawn(move || req.run()).join().expect("worker join");
+        assert_eq!(prepared.key(), key);
+        r.install_volume_grid(prepared);
+        assert!(r.pending_volume_resample(&scene, &o).is_none(), "installed grid must satisfy cache");
+
+        let from_async = render(r, &scene, &cam, &o);
+
+        // Force a fresh synchronous resample on an identical volume snapshot and compare hashes.
+        let sync_scene = volume_scene();
+        let from_sync = render(r, &sync_scene, &cam, &o);
+        assert_eq!(
+            from_async.image.hash(),
+            from_sync.image.hash(),
+            "off-thread resample must produce bit-identical pixels to synchronous resample"
+        );
+
+        // Changing resolution invalidates the cache and schedules a new request.
+        let mut o_hi = o.clone();
+        o_hi.volume_resolution = 64;
+        assert!(r.pending_volume_resample(&scene, &o_hi).is_some(), "new resolution must miss cache");
+
+        // Negative cache: an array present only on a mesh (not on the volume) caches its miss so the UI never loops.
+        let mut mesh_only = volume_scene();
+        let mut q = quad(-1.0, 1.0, 0.0);
+        q.scalars.push(ScalarArray {
+            name: "mesh_only".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: vec![0.0, 1.0, 2.0, 3.0],
+            units: None,
+        });
+        mesh_only.add_mesh(q, None);
+        let mut mo = vol_opts(true);
+        mo.scalar_coloring = Some("mesh_only".into());
+        let neg_req = r.pending_volume_resample(&mesh_only, &mo).expect("mesh-only array triggers initial check");
+        let neg_prepared = std::thread::spawn(move || neg_req.run()).join().expect("worker join");
+        r.install_volume_grid(neg_prepared);
+        assert!(r.pending_volume_resample(&mesh_only, &mo).is_none(), "negative result must be cached");
+        let frame = render(r, &mesh_only, &cam, &mo);
+        assert!(
+            frame.meta.approximations.iter().any(|a| a.contains("no volume carries the array 'mesh_only'")),
+            "{:?}",
+            frame.meta.approximations
+        );
+    });
+}

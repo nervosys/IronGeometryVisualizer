@@ -24,6 +24,7 @@ mod splats;
 mod volume;
 
 pub use render::{WgpuRenderer, backend_preference, instance_flags, required_features};
+pub use volume::{PreparedVolumeGrid, VolumeResampleRequest};
 
 /// Test hook: the back-to-front splat order for a view-space z row (`z_view = dot(row, (p, 1))`). Not API.
 #[doc(hidden)]

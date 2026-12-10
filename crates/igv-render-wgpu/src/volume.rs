@@ -30,9 +30,102 @@ pub(crate) struct VolumeUniform {
     pub opacity: [[f32; 4]; OPACITY_TABLE_SIZE / 4],
 }
 
+/// Pure-CPU volume resampling work that can run on a worker thread and be installed on the GPU later via
+/// [`WgpuRenderer::install_volume_grid`](crate::WgpuRenderer::install_volume_grid).
+pub struct VolumeResampleRequest {
+    key: u64,
+    volumes: Vec<Arc<VolumeMesh>>,
+    name: String,
+    by_cells: bool,
+    comp: Option<u32>,
+    resolution: u32,
+}
+
+impl VolumeResampleRequest {
+    pub(crate) fn new(
+        key: u64,
+        volumes: Vec<Arc<VolumeMesh>>,
+        name: String,
+        by_cells: bool,
+        comp: Option<u32>,
+        resolution: u32,
+    ) -> Self {
+        Self { key, volumes, name, by_cells, comp, resolution }
+    }
+
+    /// Cache key identifying this volume geometry, array, component and resolution.
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// Execute the CPU resampling and `Rg16Float` texel packing off the render thread.
+    pub fn run(self) -> PreparedVolumeGrid {
+        let t0 = Instant::now();
+        let Some(grid) =
+            volume_render::resample_volumes(&self.volumes, &self.name, self.by_cells, self.comp, self.resolution)
+        else {
+            return PreparedVolumeGrid { key: self.key, data: None };
+        };
+        let resample_ms = t0.elapsed().as_secs_f64() * 1e3;
+        log::debug!(
+            "volume rendering: '{}' resampled onto {}x{}x{} nodes ({} filled) in {resample_ms:.1} ms",
+            self.name,
+            grid.dims[0],
+            grid.dims[1],
+            grid.dims[2],
+            grid.filled()
+        );
+        if std::env::var_os("IGV_TIMING").is_some() {
+            eprintln!("igv timing: volume resample {resample_ms:.1} ms");
+        }
+        let array_range = volume_render::volume_range(&self.volumes, &self.name, self.by_cells, self.comp);
+        let data_range = grid.range.unwrap_or((0.0, 1.0));
+        let texels = grid.range.map(|(lo, hi)| {
+            let span = if hi > lo { hi - lo } else { 1.0 };
+            let mut out: Vec<u16> = Vec::with_capacity(grid.values.len() * 2);
+            for &v in &grid.values {
+                if v.is_finite() {
+                    out.push(crate::gpu_types::f32_to_f16((v - lo) / span));
+                    out.push(crate::gpu_types::f32_to_f16(1.0));
+                } else {
+                    out.extend([0, 0]);
+                }
+            }
+            out
+        });
+        PreparedVolumeGrid {
+            key: self.key,
+            data: Some(PreparedGridData { dims: grid.dims, bounds: grid.bounds(), data_range, array_range, texels }),
+        }
+    }
+}
+
+/// CPU-resampled volume grid and pre-packed `Rg16Float` texels ready for GPU upload.
+pub struct PreparedVolumeGrid {
+    key: u64,
+    data: Option<PreparedGridData>,
+}
+
+impl PreparedVolumeGrid {
+    /// Cache key matching the originating [`VolumeResampleRequest::key`].
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+}
+
+struct PreparedGridData {
+    dims: [u32; 3],
+    bounds: Aabb,
+    data_range: (f32, f32),
+    array_range: Option<(f32, f32)>,
+    texels: Option<Vec<u16>>,
+}
+
 /// The resampled grid of the current array, resident on the GPU.
 pub(crate) struct GridGpu {
     key: u64,
+    /// False when the cached resample found no volume carrying the array (prevents repeat worker spawns).
+    has_array: bool,
     /// `None` when the grid has no filled node (nothing to draw).
     view: Option<wgpu::TextureView>,
     pub dims: [u32; 3],
@@ -147,6 +240,58 @@ impl VolumeRenderer {
         Self { layout, direct: None, oit: None, uniform, sampler, grid: None, opacity_files: HashMap::new() }
     }
 
+    /// Whether the grid for `key` is already cached (including negative caches when no volume carries the array).
+    pub fn has_grid(&self, key: u64) -> bool {
+        self.grid.as_ref().is_some_and(|g| g.key == key)
+    }
+
+    /// Upload a CPU-prepared grid onto the GPU and install it as the current cached volume grid.
+    pub fn install_grid(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, prepared: PreparedVolumeGrid) {
+        let Some(data) = prepared.data else {
+            self.grid = Some(GridGpu {
+                key: prepared.key,
+                has_array: false,
+                view: None,
+                dims: [0; 3],
+                bounds: Aabb::default(),
+                data_range: (0.0, 1.0),
+                array_range: None,
+            });
+            return;
+        };
+        let view = data.texels.map(|texels| {
+            let tex = device.create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("volume grid"),
+                    size: wgpu::Extent3d {
+                        width: data.dims[0],
+                        height: data.dims[1],
+                        depth_or_array_layers: data.dims[2],
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format: wgpu::TextureFormat::Rg16Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytemuck::cast_slice(&texels),
+            );
+            tex.create_view(&wgpu::TextureViewDescriptor::default())
+        });
+        self.grid = Some(GridGpu {
+            key: prepared.key,
+            has_array: true,
+            view,
+            dims: data.dims,
+            bounds: data.bounds,
+            data_range: data.data_range,
+            array_range: data.array_range,
+        });
+    }
+
     /// Resample the field (unless cached) and keep it on the GPU. `None` when no volume carries the array or the
     /// volumes enclose no space.
     #[allow(clippy::too_many_arguments)]
@@ -162,58 +307,13 @@ impl VolumeRenderer {
     ) -> Option<&GridGpu> {
         let res = resolution.clamp(volume_render::MIN_RESOLUTION, volume_render::MAX_RESOLUTION);
         let key = grid_key(&scene.volumes, name, by_cells, comp, res);
-        if self.grid.as_ref().is_none_or(|g| g.key != key) {
+        if !self.has_grid(key) {
             self.grid = None;
-            let t0 = Instant::now();
-            let grid = volume_render::resample_volumes(&scene.volumes, name, by_cells, comp, res)?;
-            let resample_ms = t0.elapsed().as_secs_f64() * 1e3;
-            log::debug!(
-                "volume rendering: '{name}' resampled onto {}x{}x{} nodes ({} filled) in {resample_ms:.1} ms",
-                grid.dims[0],
-                grid.dims[1],
-                grid.dims[2],
-                grid.filled()
-            );
-            if std::env::var_os("IGV_TIMING").is_some() {
-                eprintln!("igv timing: volume resample {resample_ms:.1} ms");
-            }
-            let array_range = volume_render::volume_range(&scene.volumes, name, by_cells, comp);
-            let data_range = grid.range.unwrap_or((0.0, 1.0));
-            let view = grid.range.map(|(lo, hi)| {
-                let span = if hi > lo { hi - lo } else { 1.0 };
-                let mut texels: Vec<u16> = Vec::with_capacity(grid.values.len() * 2);
-                for &v in &grid.values {
-                    if v.is_finite() {
-                        texels.push(crate::gpu_types::f32_to_f16((v - lo) / span));
-                        texels.push(crate::gpu_types::f32_to_f16(1.0));
-                    } else {
-                        texels.extend([0, 0]);
-                    }
-                }
-                let tex = device.create_texture_with_data(
-                    queue,
-                    &wgpu::TextureDescriptor {
-                        label: Some("volume grid"),
-                        size: wgpu::Extent3d {
-                            width: grid.dims[0],
-                            height: grid.dims[1],
-                            depth_or_array_layers: grid.dims[2],
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D3,
-                        format: wgpu::TextureFormat::Rg16Float,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        view_formats: &[],
-                    },
-                    wgpu::util::TextureDataOrder::LayerMajor,
-                    bytemuck::cast_slice(&texels),
-                );
-                tex.create_view(&wgpu::TextureViewDescriptor::default())
-            });
-            self.grid = Some(GridGpu { key, view, dims: grid.dims, bounds: grid.bounds(), data_range, array_range });
+            let req = VolumeResampleRequest::new(key, scene.volumes.clone(), name.to_string(), by_cells, comp, res);
+            let prepared = req.run();
+            self.install_grid(device, queue, prepared);
         }
-        self.grid.as_ref()
+        self.grid.as_ref().filter(|g| g.has_array)
     }
 
     /// The grid of the last [`Self::prepare`], when it has something to draw.

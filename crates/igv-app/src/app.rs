@@ -128,6 +128,8 @@ enum AppEvent {
     Cfd(Result<(PreparedCfd, Option<String>), CommandError>),
     /// A snapshot loaded in the background for playback.
     Prefetch(Box<Fetched>),
+    /// A resampled direct-volume grid prepared off the UI thread.
+    Volume(Box<igv_render_wgpu::PreparedVolumeGrid>),
 }
 
 type AfterStartup<'a> = Box<dyn FnOnce(&mut Session, Option<&Value>) -> Result<(), CommandError> + 'a>;
@@ -202,6 +204,7 @@ struct App<'a> {
     // render state
     last_meta: Option<FrameMeta>,
     rt: RtState,
+    volume_pending: Option<u64>,
     pick_text: Option<String>,
     stats_cache: Option<(u64, Value)>,
     scalar_bar_cache: Option<(ScalarBarKey, Option<igv_render_wgpu::scalar_bar::ScalarBarLayout>)>,
@@ -290,6 +293,7 @@ impl<'a> App<'a> {
             egui_wake: None,
             last_meta: None,
             rt: RtState::default(),
+            volume_pending: None,
             pick_text: None,
             stats_cache: None,
             scalar_bar_cache: None,
@@ -1160,7 +1164,36 @@ impl<'a> App<'a> {
         }
 
         let (w, h) = (g.config.width, g.config.height);
-        let has_grid_refl = self.session.options.grid && self.session.options.grid_reflection > 0.0;
+        let frame_options: std::borrow::Cow<'_, igv_scene::RenderOptions> = if !rtx_handled {
+            if let Some(req) = g.renderer.pending_volume_resample(&self.session.scene, &self.session.options) {
+                let key = req.key();
+                if self.volume_pending != Some(key) {
+                    let proxy = self.proxy.clone();
+                    match std::thread::Builder::new().name("igv-volume".into()).spawn(move || {
+                        let prepared = req.run();
+                        let _ = proxy.send_event(AppEvent::Volume(Box::new(prepared)));
+                    }) {
+                        Ok(_) => {
+                            self.volume_pending = Some(key);
+                            self.ui.toast("resampling volume...", false);
+                        }
+                        Err(e) => {
+                            log::warn!("volume resample thread failed: {e}; resampling synchronously");
+                        }
+                    }
+                }
+                if self.volume_pending == Some(key) {
+                    std::borrow::Cow::Owned(igv_scene::RenderOptions { volume: false, ..self.session.options.clone() })
+                } else {
+                    std::borrow::Cow::Borrowed(&self.session.options)
+                }
+            } else {
+                std::borrow::Cow::Borrowed(&self.session.options)
+            }
+        } else {
+            std::borrow::Cow::Borrowed(&self.session.options)
+        };
+        let has_grid_refl = frame_options.grid && frame_options.grid_reflection > 0.0;
         let changed = self.dirty || animating || taa_more;
         let interactive_motion = self.drag_ok || self.scrolled_this_frame || animating || taa_more;
         let cache_missing = g.scene_tex.as_ref().is_none_or(|t| t.width != w || t.height != h);
@@ -1174,7 +1207,7 @@ impl<'a> App<'a> {
                 match g.renderer.render_to_view(
                     &self.session.scene,
                     &self.session.camera,
-                    &self.session.options,
+                    &frame_options,
                     view,
                     g.scene_format,
                     w,
@@ -1192,7 +1225,7 @@ impl<'a> App<'a> {
                 ScenePresent::RenderDirect {
                     scene: &self.session.scene,
                     camera: &self.session.camera,
-                    options: &self.session.options,
+                    options: &frame_options,
                 },
                 true,
                 true,
@@ -1202,7 +1235,7 @@ impl<'a> App<'a> {
                 ScenePresent::RenderToCacheAndBlit {
                     scene: &self.session.scene,
                     camera: &self.session.camera,
-                    options: &self.session.options,
+                    options: &frame_options,
                 },
                 false,
                 true,
@@ -1497,6 +1530,19 @@ impl ApplicationHandler<AppEvent> for App<'_> {
                 if self.session.playback.playing && !self.working {
                     self.tick_playback(Instant::now());
                 }
+            }
+            AppEvent::Volume(prepared) => {
+                let key = prepared.key();
+                if self.volume_pending.is_some_and(|pending| pending != key) {
+                    return;
+                }
+                if self.volume_pending == Some(key) {
+                    self.volume_pending = None;
+                }
+                if let Some(g) = &mut self.gfx {
+                    g.renderer.install_volume_grid(*prepared);
+                }
+                self.dirty = true;
             }
         }
         if !el.exiting() {
