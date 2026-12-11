@@ -4,14 +4,17 @@
 //! coordinates keep their precision. Coordinate axes are never rotated; the document's up axis is
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
+mod dicom;
 mod fluidx3d;
 mod gltf_extra;
 pub mod img;
 mod material;
+mod mdl;
 mod mesh;
 mod metaimage;
 mod nrrd;
 mod physicality;
+mod pointcloud;
 mod splats;
 mod stl;
 mod vol_common;
@@ -39,11 +42,17 @@ use std::path::Path;
 const SURFACE_SAMPLES: usize = 24;
 const CURVE_SAMPLES: usize = 64;
 
-/// Canonical extension for a `--force-reader` hint naming an `igv-load` native volume reader (`.vti`, `.mhd`, `.mha`,
-/// `.nrrd`, `.nhdr`, `.vtm`).
+/// Canonical extension for a `--force-reader` hint naming an `igv-load` native volume, medical, Quake MDL, or point
+/// cloud reader (`.vti`, `.vtr`, `.vts`, `.vtm`, `.mhd`, `.mha`, `.nrrd`, `.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`).
 pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if vti::is_vti_hint(hint) {
         return Some("vti");
+    }
+    if vti::is_vtr_hint(hint) {
+        return Some("vtr");
+    }
+    if vti::is_vts_hint(hint) {
+        return Some("vts");
     }
     if metaimage::is_metaimage_hint(hint) {
         let h = hint.trim().trim_start_matches('.');
@@ -53,22 +62,55 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
         let h = hint.trim().trim_start_matches('.');
         return Some(if h.eq_ignore_ascii_case("nhdr") { "nhdr" } else { "nrrd" });
     }
+    if dicom::is_dicom_hint(hint) {
+        return Some("dcm");
+    }
+    if mdl::is_mdl_hint(hint) {
+        return Some("mdl");
+    }
+    if pointcloud::is_pts_hint(hint) {
+        return Some("pts");
+    }
+    if pointcloud::is_ptx_hint(hint) {
+        return Some("ptx");
+    }
+    if pointcloud::is_las_hint(hint) {
+        return Some("las");
+    }
     if hint.trim().trim_start_matches('.').eq_ignore_ascii_case("vtm") {
         return Some("vtm");
     }
     None
 }
 
-/// Sniff a native volume format (`.nrrd`, `.vti`, `.mha`) from leading bytes for stdin piping (`igv -`).
+/// Sniff a native `igv-load` format (`.nrrd`, `.vti`, `.vtr`, `.vts`, `.mha`, `.dcm`, `.mdl`, `.las`) from leading
+/// bytes for stdin piping (`igv -`).
 pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"NRRD") {
         return Some("nrrd");
     }
-    // Use lossy UTF-8 so inline binary `<AppendedData>` (VTI) or `LOCAL` binary payloads (MHA) after a short ASCII
+    if dicom::looks_like_dicom(bytes) {
+        return Some("dcm");
+    }
+    if mdl::looks_like_mdl(bytes) {
+        return Some("mdl");
+    }
+    if pointcloud::looks_like_las(bytes) {
+        return Some("las");
+    }
+    // Use lossy UTF-8 so inline binary `<AppendedData>` (VTK XML) or `LOCAL` binary payloads (MHA) after a short ASCII
     // header do not prevent sniffing.
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
-    if head.contains("<VTKFile") && head.contains("ImageData") {
-        return Some("vti");
+    if head.contains("<VTKFile") {
+        if head.contains("ImageData") {
+            return Some("vti");
+        }
+        if head.contains("RectilinearGrid") {
+            return Some("vtr");
+        }
+        if head.contains("StructuredGrid") {
+            return Some("vts");
+        }
     }
     let lower = head.to_ascii_lowercase();
     if lower.contains("objecttype") && lower.contains("dimsize") && lower.contains("elementdatafile") {
@@ -86,6 +128,7 @@ pub(crate) struct LoadParams {
     pub curve_samples: usize,
     pub stl_weld: bool,
     pub skip_soup_weld: bool,
+    pub quake_mdl_skin_index: usize,
 }
 
 impl Default for LoadParams {
@@ -97,6 +140,7 @@ impl Default for LoadParams {
             curve_samples: CURVE_SAMPLES,
             stl_weld: true,
             skip_soup_weld: false,
+            quake_mdl_skin_index: 0,
         }
     }
 }
@@ -144,6 +188,9 @@ impl LoadParams {
         }
         if let Some(w) = get("STL.weld").and_then(parse_bool) {
             out.stl_weld = w;
+        }
+        if let Some(si) = get("QuakeMDL.skin_index").and_then(|s| s.parse::<usize>().ok()) {
+            out.quake_mdl_skin_index = si;
         }
         out
     }
@@ -210,7 +257,7 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
         }
-        if forced.is_some_and(vti::is_vti_hint) || (forced.is_none() && vti::is_vti_path(path)) {
+        if forced.is_some_and(vti::is_vtk_xml_grid_hint) || (forced.is_none() && vti::is_vtk_xml_grid_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vti::load(path, &bytes, forced);
         }
@@ -222,6 +269,26 @@ impl ConverterLoader {
         if forced.is_some_and(nrrd::is_nrrd_hint) || (forced.is_none() && nrrd::is_nrrd_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return nrrd::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(dicom::is_dicom_hint) || (forced.is_none() && dicom::is_dicom_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return dicom::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(mdl::is_mdl_hint) || (forced.is_none() && mdl::is_mdl_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return mdl::load(path, &bytes, forced, params.quake_mdl_skin_index);
+        }
+        if forced.is_some_and(pointcloud::is_pts_hint) || (forced.is_none() && pointcloud::is_pts_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return pointcloud::load_pts(path, &bytes, forced);
+        }
+        if forced.is_some_and(pointcloud::is_ptx_hint) || (forced.is_none() && pointcloud::is_ptx_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return pointcloud::load_ptx(path, &bytes, forced);
+        }
+        if forced.is_some_and(pointcloud::is_las_hint) || (forced.is_none() && pointcloud::is_las_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return pointcloud::load_las(path, &bytes, forced);
         }
         if let Some(hint) = forced {
             if let Some((fmt_name, fmt)) = img::format_for_hint(hint) {
@@ -419,6 +486,48 @@ impl Loader for ConverterLoader {
                 name: "NRRD".into(),
                 extensions: vec!["nrrd".into(), "nhdr".into()],
                 carries: "Regular 2D/3D raster images and volumes".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "VTK RectilinearGrid".into(),
+                extensions: vec!["vtr".into()],
+                carries: "Rectilinear 2D/3D structured grids and volume cells".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "VTK StructuredGrid".into(),
+                extensions: vec!["vts".into()],
+                carries: "Curvilinear 2D/3D structured grids and volume cells".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "DICOM".into(),
+                extensions: vec!["dcm".into(), "dicom".into()],
+                carries: "Medical 2D slices and multi-frame 3D volumes".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "QuakeMDL".into(),
+                extensions: vec!["mdl".into()],
+                carries: "Textured Quake 1 meshes with vertex frame animations".into(),
+                animation_support: AnimationSupport::Single,
+            },
+            FormatInfo {
+                name: "Point Cloud (PTS)".into(),
+                extensions: vec!["pts".into()],
+                carries: "ASCII point clouds with optional intensity and RGB".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Leica Cyclone PTX".into(),
+                extensions: vec!["ptx".into()],
+                carries: "Registered gridded lidar scans with intensity and RGB".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "LAS Lidar".into(),
+                extensions: vec!["las".into()],
+                carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
@@ -1235,5 +1344,84 @@ mod f3d_parity_tests {
         assert_eq!(s2.image_volumes[0].scalars[0].values[7], 17.5);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch13_vtr_vts_dicom_mdl_and_point_cloud_fixtures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data");
+        if !root.is_dir() {
+            return;
+        }
+        let loader = ConverterLoader::new();
+
+        // 1. RectGrid2.vtr: 47x33x11 rectilinear grid with raw appended UInt64 scalars + vectors + 3D volume.
+        let vtr = loader.load(&root.join("RectGrid2.vtr")).unwrap();
+        assert_eq!(vtr.meshes.len(), 1);
+        assert_eq!(vtr.volumes.len(), 1);
+        assert_eq!(vtr.meshes[0].scalars[0].name, "scalars");
+        assert!(vtr.meshes[0].scalars.iter().any(|a| a.name == "vectors" && a.components == 3));
+        assert_eq!(vtr.volumes[0].tets.len(), 46 * 32 * 10 * 6);
+
+        // 2. bluntfin.vts: 40x32x32 LZMA-compressed binary curvilinear StructuredGrid with Density, Momentum, StagnationEnergy.
+        let vts = loader.load(&root.join("bluntfin.vts")).unwrap();
+        assert_eq!(vts.meshes.len(), 1);
+        assert_eq!(vts.volumes.len(), 1);
+        assert_eq!(vts.meshes[0].scalars[0].name, "Density");
+        assert!(vts.meshes[0].scalars.iter().any(|a| a.name == "Momentum" && a.components == 3));
+        assert_eq!(vts.volumes[0].tets.len(), 39 * 31 * 31 * 6);
+
+        // 3. IM-0001-1983.dcm: 64x64 16-bit signed MONOCHROME2 DICOM brain MRI slice.
+        let dcm = loader.load(&root.join("IM-0001-1983.dcm")).unwrap();
+        assert_eq!(dcm.meshes.len(), 1);
+        assert_eq!(dcm.meshes[0].scalars[0].name, "DICOMImage");
+        assert_eq!(dcm.meshes[0].scalars[0].values.len(), 64 * 64);
+
+        // 4. QuakeMDL fixtures: armor.mdl (3 skins + QuakeMDL.skin_index), groupskin.mdl, flame_mixed.mdl (animated),
+        //    soldier_animations.mdl (multi-clip), and invalid MDL rejection.
+        let armor0 = loader.load(&root.join("armor.mdl")).unwrap();
+        assert_eq!(armor0.meshes.len(), 1);
+        assert_eq!(armor0.meshes[0].triangle_count(), 148);
+        assert_eq!(armor0.textures.len(), 1);
+        assert_eq!((armor0.textures[0].width, armor0.textures[0].height), (200, 200));
+        let mut skin2_opts = BTreeMap::new();
+        skin2_opts.insert("QuakeMDL.skin_index".into(), "2".into());
+        let armor2 = loader.load_with_options(&root.join("armor.mdl"), None, &skin2_opts).unwrap();
+        assert_ne!(armor0.textures[0].rgba8, armor2.textures[0].rgba8, "skin_index=2 must select a different skin");
+
+        let gskin = loader.load(&root.join("groupskin.mdl")).unwrap();
+        assert_eq!(gskin.meshes[0].triangle_count(), 12);
+        assert_eq!((gskin.textures[0].width, gskin.textures[0].height), (106, 52));
+
+        let mut flame = loader.load(&root.join("flame_mixed.mdl")).unwrap();
+        assert!(!flame.morphs.is_empty());
+        assert!(!flame.animations.is_empty());
+        let p0 = flame.meshes[0].positions.clone();
+        assert!(flame.evaluate_animation(&[0], 0.35));
+        assert_ne!(p0, flame.meshes[0].positions, "flame_mixed.mdl must animate vertices over time");
+
+        let soldier = loader.load(&root.join("soldier_animations.mdl")).unwrap();
+        assert!(soldier.animations.len() >= 2, "soldier_animations.mdl exposes named clips");
+
+        assert!(loader.load(&root.join("invalid.mdl")).is_err());
+        assert!(loader.load(&root.join("invalid_version.mdl")).is_err());
+
+        // 5. Point clouds: samplePTS.pts (448 pts), 1.2-with-color.ptx (registered scan + RGB), warsaw_small.las (3000 pts + RGB).
+        let pts = loader.load(&root.join("samplePTS.pts")).unwrap();
+        assert_eq!(pts.points.len(), 1);
+        assert_eq!(pts.points[0].positions.len(), 448);
+
+        let ptx = loader.load(&root.join("1.2-with-color.ptx")).unwrap();
+        assert_eq!(ptx.points.len(), 1);
+        assert_eq!(ptx.points[0].positions.len(), 15 * 71);
+        assert!(ptx.points[0].colors.is_some());
+        assert!(ptx.points[0].scalars.iter().any(|s| s.name == "Intensity"));
+
+        let las = loader.load(&root.join("warsaw_small.las")).unwrap();
+        assert_eq!(las.points.len(), 1);
+        assert_eq!(las.points[0].positions.len(), 3000);
+        assert!(las.points[0].colors.is_some());
+        assert!(las.points[0].scalars.iter().any(|s| s.name == "Intensity"));
+        assert!(las.points[0].scalars.iter().any(|s| s.name == "Classification"));
+        assert!(las.points[0].origin[0] > 600_000.0, "LAS UTM coordinates must preserve precision via origin");
     }
 }

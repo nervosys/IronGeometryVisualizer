@@ -1735,6 +1735,7 @@ dependencies = [
  "iron-formats",
  "iron-geom",
  "log",
+ "lzma-rs",
  "memmap2",
  "rayon",
  "roxmltree",

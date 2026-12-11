@@ -311,8 +311,9 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     let mut rng = Rng(0xD15A_7C40);
 
     let exts = [
-        "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtm", "mhd", "mha", "nrrd", "nhdr",
-        "dxf", "step", "usda", "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
+        "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtr", "vts", "vtm", "mhd", "mha",
+        "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "dxf", "step", "usda", "splat", "spz", "3mf", "png", "jpg",
+        "bmp", "tga", "hdr", "webp", "exr", "tif",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -377,6 +378,23 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     for p in hostile_vti {
         assert!(crate::vti::load(&dir.join("bad.vti"), p, None).is_err());
     }
+    // Hostile VTR/VTS (corrupt LZMA), DICOM (undefined pixel data / huge dims), MDL (overflow counts), LAS (LAZ bit), PTX.
+    let hostile_vts = br#"<VTKFile type="StructuredGrid" compressor="vtkLZMADataCompressor"><StructuredGrid WholeExtent="0 1 0 1 0 1"><Piece Extent="0 1 0 1 0 1"><Points><DataArray type="Float32" NumberOfComponents="3" format="binary">AQAAABAAAAAQAAAABAAAAABhZGE=</DataArray></Points></Piece></StructuredGrid></VTKFile>"#;
+    assert!(crate::vti::load(&dir.join("bad.vts"), hostile_vts, None).is_err());
+    let mut hostile_dcm = vec![0u8; 132];
+    hostile_dcm[128..132].copy_from_slice(b"DICM");
+    hostile_dcm.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00, b'O', b'B', 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]);
+    assert!(crate::dicom::load(&dir.join("bad.dcm"), &hostile_dcm, None).is_err());
+    let mut hostile_mdl = vec![0u8; 84];
+    hostile_mdl[0..4].copy_from_slice(b"IDPO");
+    hostile_mdl[4..8].copy_from_slice(&6i32.to_le_bytes());
+    hostile_mdl[48..52].copy_from_slice(&999_999i32.to_le_bytes());
+    assert!(crate::mdl::load(&dir.join("bad.mdl"), &hostile_mdl, None, 0).is_err());
+    let mut hostile_las = vec![0u8; 227];
+    hostile_las[0..4].copy_from_slice(b"LASF");
+    hostile_las[104] = 0x83; // LAZ compressed flag
+    assert!(crate::pointcloud::load_las(&dir.join("bad.las"), &hostile_las, None).is_err());
+    assert!(crate::pointcloud::load_ptx(&dir.join("bad.ptx"), b"999999\n999999\n", None).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

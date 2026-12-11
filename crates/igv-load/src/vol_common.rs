@@ -116,6 +116,89 @@ pub(crate) fn decode_raw(bytes: &[u8], ty: ScalarType, big_endian: bool, count: 
     Ok(out)
 }
 
+pub(crate) fn decode_raw_f64(bytes: &[u8], ty: ScalarType, big_endian: bool, count: usize) -> Result<Vec<f64>, String> {
+    let elem = ty.byte_size();
+    let need = count.checked_mul(elem).ok_or_else(|| "coordinate array byte size overflows".to_string())?;
+    if need > MAX_RAW_BYTES {
+        return Err(format!("coordinate array ({need} bytes) exceeds {} MiB limit", MAX_RAW_BYTES >> 20));
+    }
+    if bytes.len() < need {
+        return Err(format!("truncated coordinate data: need {need} bytes, got {}", bytes.len()));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).map_err(|_| "coordinate array allocation failed".to_string())?;
+    let src = &bytes[..need];
+    match ty {
+        ScalarType::I8 => src.iter().for_each(|&b| out.push(f64::from(b as i8))),
+        ScalarType::U8 => src.iter().for_each(|&b| out.push(f64::from(b))),
+        ScalarType::I16 => {
+            for c in src.chunks_exact(2) {
+                let v = if big_endian { i16::from_be_bytes([c[0], c[1]]) } else { i16::from_le_bytes([c[0], c[1]]) };
+                out.push(f64::from(v));
+            }
+        }
+        ScalarType::U16 => {
+            for c in src.chunks_exact(2) {
+                let v = if big_endian { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) };
+                out.push(f64::from(v));
+            }
+        }
+        ScalarType::I32 => {
+            for c in src.chunks_exact(4) {
+                let b = [c[0], c[1], c[2], c[3]];
+                out.push(f64::from(if big_endian { i32::from_be_bytes(b) } else { i32::from_le_bytes(b) }));
+            }
+        }
+        ScalarType::U32 => {
+            for c in src.chunks_exact(4) {
+                let b = [c[0], c[1], c[2], c[3]];
+                out.push(f64::from(if big_endian { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }));
+            }
+        }
+        ScalarType::I64 => {
+            for c in src.chunks_exact(8) {
+                let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
+                out.push((if big_endian { i64::from_be_bytes(b) } else { i64::from_le_bytes(b) }) as f64);
+            }
+        }
+        ScalarType::U64 => {
+            for c in src.chunks_exact(8) {
+                let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
+                out.push((if big_endian { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) }) as f64);
+            }
+        }
+        ScalarType::F32 => {
+            for c in src.chunks_exact(4) {
+                let b = [c[0], c[1], c[2], c[3]];
+                out.push(f64::from(if big_endian { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) }));
+            }
+        }
+        ScalarType::F64 => {
+            for c in src.chunks_exact(8) {
+                let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
+                out.push(if big_endian { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) });
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn decode_ascii_f64(text: &str, count: usize) -> Result<Vec<f64>, String> {
+    if count > MAX_VOXELS.saturating_mul(MAX_COMPONENTS) {
+        return Err("ASCII coordinate array exceeds element limit".into());
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).map_err(|_| "ASCII coordinate allocation failed".to_string())?;
+    for tok in text.split_ascii_whitespace().take(count) {
+        let v = tok.parse::<f64>().map_err(|_| format!("invalid ASCII number '{tok}'"))?;
+        out.push(v);
+    }
+    if out.len() < count {
+        return Err(format!("truncated ASCII coordinate data: need {count} values, got {}", out.len()));
+    }
+    Ok(out)
+}
+
 pub(crate) fn decode_ascii_floats(text: &str, count: usize) -> Result<Vec<f32>, String> {
     if count > MAX_VOXELS.saturating_mul(MAX_COMPONENTS) {
         return Err("ASCII scalar array exceeds element limit".into());
@@ -150,6 +233,35 @@ pub(crate) fn decompress_gzip_bounded(bytes: &[u8], max_out: usize) -> Result<Ve
         return Err(format!("gzip payload exceeds {} MiB safety limit", max_out >> 20));
     }
     Ok(out)
+}
+
+struct BoundedWriter {
+    out: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for BoundedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.out.len().saturating_add(buf.len()) > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("xz payload exceeds {} MiB safety limit", self.limit >> 20),
+            ));
+        }
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn decompress_xz_bounded(bytes: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+    let mut writer = BoundedWriter { out: Vec::new(), limit: max_out };
+    let mut cursor = std::io::Cursor::new(bytes);
+    lzma_rs::xz_decompress(&mut cursor, &mut writer).map_err(|e| format!("xz/LZMA decompression failed: {e}"))?;
+    Ok(writer.out)
 }
 
 /// Decode standard Base64, supporting VTK XML's concatenated `[base64(header)][base64(body)]` format where `=`

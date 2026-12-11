@@ -1,0 +1,484 @@
+//! Native point-cloud readers for:
+//! - `.pts` (ASCII Leica/general PTS with optional point-count header, `x y z [intensity [r g b]]`)
+//! - `.ptx` (Leica Cyclone ASCII multi-scan PTX with 4x4 registration transform, intensity, and optional RGB)
+//! - `.las` (ASPRS LAS 1.0–1.4 uncompressed binary lidar point clouds, point formats 0–10, scale/offset, intensity,
+//!   classification, and 16-bit RGB; LAZ-compressed bit 7 returns a clear `UnsupportedFormat` error)
+
+use glam::{DMat4, DVec3};
+use igv_scene::{Aabb, LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_to_linear};
+use std::path::Path;
+
+const MAX_POINTS: usize = 50_000_000;
+
+pub(crate) fn is_pts_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pts"))
+}
+
+pub(crate) fn is_ptx_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ptx"))
+}
+
+pub(crate) fn is_las_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("las"))
+}
+
+pub(crate) fn is_pts_hint(hint: &str) -> bool {
+    hint.trim().trim_start_matches('.').eq_ignore_ascii_case("pts")
+}
+
+pub(crate) fn is_ptx_hint(hint: &str) -> bool {
+    let h = hint.trim().trim_start_matches('.');
+    h.eq_ignore_ascii_case("ptx") || h.eq_ignore_ascii_case("leicacycloneptx")
+}
+
+pub(crate) fn is_las_hint(hint: &str) -> bool {
+    hint.trim().trim_start_matches('.').eq_ignore_ascii_case("las")
+}
+
+pub(crate) fn looks_like_las(bytes: &[u8]) -> bool {
+    bytes.len() >= 227 && &bytes[0..4] == b"LASF"
+}
+
+fn srgb3_to_linear_rgba(r: f32, g: f32, b: f32) -> [f32; 4] {
+    [
+        srgb_to_linear(f64::from(r.clamp(0.0, 1.0))) as f32,
+        srgb_to_linear(f64::from(g.clamp(0.0, 1.0))) as f32,
+        srgb_to_linear(f64::from(b.clamp(0.0, 1.0))) as f32,
+        1.0,
+    ]
+}
+
+fn build_point_cloud_scene(
+    stem: &str,
+    format_name: &str,
+    world_pts: &[[f64; 3]],
+    colors_srgb: Option<Vec<[f32; 3]>>,
+    mut extra_scalars: Vec<ScalarArray>,
+    up: Option<&str>,
+    provenance_line: String,
+) -> Result<Scene, LoadError> {
+    if world_pts.is_empty() {
+        return Err(LoadError::Parse(format!("{format_name}: file contains no points")));
+    }
+    let mut bounds = Aabb::EMPTY;
+    for &p in world_pts {
+        if p.iter().all(|c| c.is_finite()) {
+            bounds.grow(p);
+        }
+    }
+    let origin = if !bounds.is_empty() { bounds.center().to_array() } else { [0.0; 3] };
+    let positions: Vec<[f32; 3]> =
+        world_pts.iter().map(|p| std::array::from_fn(|a| (p[a] - origin[a]) as f32)).collect();
+
+    let mut colors_linear = None;
+    let mut scalars = Vec::new();
+    // Put Intensity / primary scientific scalar first so `-s` colormaps by Intensity/height by default (matching F3D),
+    // while `PointData::colors` carries true linear RGB for default viewing and `NormalizedColor` supports `-y -2`.
+    scalars.append(&mut extra_scalars);
+    if let Some(rgb) = colors_srgb
+        && rgb.len() == world_pts.len()
+    {
+        colors_linear = Some(rgb.iter().map(|&[r, g, b]| srgb3_to_linear_rgba(r, g, b)).collect());
+        let mut flat = Vec::with_capacity(rgb.len() * 3);
+        for [r, g, b] in rgb {
+            flat.extend_from_slice(&[r, g, b]);
+        }
+        scalars.push(ScalarArray {
+            name: "NormalizedColor".into(),
+            location: ScalarLocation::Point,
+            components: 3,
+            values: flat,
+            units: None,
+        });
+    }
+
+    let mut scene = Scene::new(stem);
+    scene.metadata.insert("format".into(), format_name.into());
+    if let Some(u) = up {
+        scene.metadata.insert("up".into(), u.into());
+    }
+    scene.provenance.push(provenance_line);
+    scene.add_points(PointData { name: stem.into(), origin, positions, colors: colors_linear, normals: None, scalars });
+    scene.touch();
+    Ok(scene)
+}
+
+/// Load a `.pts` ASCII point cloud (optional leading count line, then `x y z [intensity [r g b]]`).
+pub(crate) fn load_pts(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Scene, LoadError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| LoadError::Parse(format!("{}: invalid UTF-8 in PTS file", path.display())))?;
+    let mut world_pts: Vec<[f64; 3]> = Vec::new();
+    let mut intensities: Vec<f32> = Vec::new();
+    let mut rgb_raw: Vec<[f32; 3]> = Vec::new();
+    let mut saw_first_data = false;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        let toks: Vec<&str> =
+            line.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|s| !s.is_empty()).collect();
+        if !saw_first_data && toks.len() == 1 && toks[0].parse::<usize>().is_ok() {
+            // Standard PTS leading point-count header line.
+            saw_first_data = true;
+            continue;
+        }
+        if toks.len() < 3 {
+            continue;
+        }
+        let (Ok(x), Ok(y), Ok(z)) = (toks[0].parse::<f64>(), toks[1].parse::<f64>(), toks[2].parse::<f64>()) else {
+            if !saw_first_data {
+                continue;
+            }
+            return Err(LoadError::Parse(format!("{}: malformed PTS coordinate line '{line}'", path.display())));
+        };
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            continue;
+        }
+        saw_first_data = true;
+        if world_pts.len() >= MAX_POINTS {
+            return Err(LoadError::Parse(format!("{}: PTS point count exceeds limit {MAX_POINTS}", path.display())));
+        }
+        world_pts.push([x, y, z]);
+        if toks.len() >= 4
+            && let Ok(inten) = toks[3].parse::<f32>()
+            && inten.is_finite()
+        {
+            intensities.push(inten);
+        }
+        // PTS stores either `x y z r g b` (6 cols) or `x y z intensity r g b` (7+ cols).
+        let rgb_start = if toks.len() >= 7 {
+            Some(4)
+        } else if toks.len() == 6 {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(s) = rgb_start
+            && let (Ok(r), Ok(g), Ok(b)) =
+                (toks[s].parse::<f32>(), toks[s + 1].parse::<f32>(), toks[s + 2].parse::<f32>())
+            && r.is_finite()
+            && g.is_finite()
+            && b.is_finite()
+        {
+            rgb_raw.push([r, g, b]);
+        }
+    }
+
+    let colors_srgb = if rgb_raw.len() == world_pts.len() && !rgb_raw.is_empty() {
+        let peak = rgb_raw.iter().flat_map(|c| c.iter().copied()).fold(0.0f32, f32::max);
+        let scale = if peak > 1.0 { 1.0 / 255.0 } else { 1.0 };
+        Some(rgb_raw.into_iter().map(|[r, g, b]| [r * scale, g * scale, b * scale]).collect())
+    } else {
+        None
+    };
+
+    let mut scalars = Vec::new();
+    if intensities.len() == world_pts.len() && !intensities.is_empty() {
+        scalars.push(ScalarArray {
+            name: "Intensity".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: intensities,
+            units: None,
+        });
+    }
+
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("pts");
+    let provenance = match forced {
+        Some(h) => format!("loaded {} as PTS (forced by --force-reader={h})", path.display()),
+        None => format!("loaded {} as PTS ({} points)", path.display(), world_pts.len()),
+    };
+    build_point_cloud_scene(stem, "PTS", &world_pts, colors_srgb, scalars, None, provenance)
+}
+
+/// Load a Leica Cyclone ASCII `.ptx` point cloud (one or more gridded scans with 4x4 registration transforms).
+pub(crate) fn load_ptx(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Scene, LoadError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| LoadError::Parse(format!("{}: invalid UTF-8 in PTX file", path.display())))?;
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
+
+    let mut world_pts: Vec<[f64; 3]> = Vec::new();
+    let mut intensities: Vec<f32> = Vec::new();
+    let mut rgb_raw: Vec<[f32; 3]> = Vec::new();
+    let mut scan_count = 0usize;
+
+    while lines.peek().is_some() {
+        let cols: usize = lines
+            .next()
+            .ok_or_else(|| LoadError::Parse("unexpected EOF in PTX header".into()))?
+            .parse()
+            .map_err(|_| LoadError::Parse(format!("{}: invalid PTX column count", path.display())))?;
+        let rows: usize = lines
+            .next()
+            .ok_or_else(|| LoadError::Parse("unexpected EOF in PTX header".into()))?
+            .parse()
+            .map_err(|_| LoadError::Parse(format!("{}: invalid PTX row count", path.display())))?;
+        let n_scan = cols.checked_mul(rows).ok_or_else(|| LoadError::Parse("PTX scan size overflows".into()))?;
+        if n_scan == 0 || world_pts.len().saturating_add(n_scan) > MAX_POINTS {
+            return Err(LoadError::Parse(format!("{}: PTX point count exceeds limit {MAX_POINTS}", path.display())));
+        }
+        // Skip scanner origin (1 line) and 3 orientation axes (3 lines).
+        for _ in 0..4 {
+            if lines.next().is_none() {
+                return Err(LoadError::Parse(format!("{}: truncated PTX scanner pose header", path.display())));
+            }
+        }
+        // Read 4x4 transformation matrix (4 lines of 4 floats; PTX stores row vectors multiplied on the left, i.e.
+        // rows are the basis + translation in row 3 -> column-major `DMat4::from_cols_array`).
+        let mut m = [0.0f64; 16];
+        for r in 0..4 {
+            let row_line = lines
+                .next()
+                .ok_or_else(|| LoadError::Parse(format!("{}: truncated PTX 4x4 transform", path.display())))?;
+            let vals: Vec<f64> = row_line
+                .split_ascii_whitespace()
+                .map(|t| t.parse::<f64>().map_err(|_| LoadError::Parse(format!("invalid PTX matrix entry '{t}'"))))
+                .collect::<Result<Vec<_>, _>>()?;
+            if vals.len() != 4 || vals.iter().any(|v| !v.is_finite()) {
+                return Err(LoadError::Parse(format!("{}: malformed PTX 4x4 transform row", path.display())));
+            }
+            m[r * 4..r * 4 + 4].copy_from_slice(&vals);
+        }
+        let xform = DMat4::from_cols_array(&m);
+        scan_count += 1;
+
+        for _ in 0..n_scan {
+            let Some(pt_line) = lines.next() else {
+                return Err(LoadError::Parse(format!("{}: truncated PTX scan point data", path.display())));
+            };
+            let toks: Vec<&str> = pt_line.split_ascii_whitespace().collect();
+            if toks.len() < 3 {
+                continue;
+            }
+            let (Ok(x), Ok(y), Ok(z)) = (toks[0].parse::<f64>(), toks[1].parse::<f64>(), toks[2].parse::<f64>()) else {
+                continue;
+            };
+            let inten = toks.get(3).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+            // PTX marks missing grid returns as (0, 0, 0) with 0 intensity.
+            if x == 0.0 && y == 0.0 && z == 0.0 && inten == 0.0 {
+                continue;
+            }
+            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                continue;
+            }
+            let wp = xform.transform_point3(DVec3::new(x, y, z));
+            world_pts.push(wp.to_array());
+            intensities.push(if inten.is_finite() { inten } else { 0.0 });
+            if toks.len() >= 7
+                && let (Ok(r), Ok(g), Ok(b)) = (toks[4].parse::<f32>(), toks[5].parse::<f32>(), toks[6].parse::<f32>())
+                && r.is_finite()
+                && g.is_finite()
+                && b.is_finite()
+            {
+                rgb_raw.push([r, g, b]);
+            }
+        }
+    }
+
+    let colors_srgb = if rgb_raw.len() == world_pts.len() && !rgb_raw.is_empty() {
+        let peak = rgb_raw.iter().flat_map(|c| c.iter().copied()).fold(0.0f32, f32::max);
+        let scale = if peak > 1.0 { 1.0 / 255.0 } else { 1.0 };
+        Some(rgb_raw.into_iter().map(|[r, g, b]| [r * scale, g * scale, b * scale]).collect())
+    } else {
+        None
+    };
+
+    let mut scalars = Vec::new();
+    if intensities.len() == world_pts.len() && !intensities.is_empty() {
+        scalars.push(ScalarArray {
+            name: "Intensity".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: intensities,
+            units: None,
+        });
+    }
+
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("ptx");
+    let provenance = match forced {
+        Some(h) => format!("loaded {} as Leica Cyclone PTX (forced by --force-reader={h})", path.display()),
+        None => {
+            format!("loaded {} as Leica Cyclone PTX ({} points, {scan_count} scan(s))", path.display(), world_pts.len())
+        }
+    };
+    build_point_cloud_scene(stem, "Leica Cyclone PTX", &world_pts, colors_srgb, scalars, Some("+z"), provenance)
+}
+
+fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
+    let s = b.get(off..off + 2)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
+    let s = b.get(off..off + 4)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_i32_le(b: &[u8], off: usize) -> Option<i32> {
+    let s = b.get(off..off + 4)?;
+    Some(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_u64_le(b: &[u8], off: usize) -> Option<u64> {
+    let s = b.get(off..off + 8)?;
+    Some(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+fn read_f64_le(b: &[u8], off: usize) -> Option<f64> {
+    let s = b.get(off..off + 8)?;
+    Some(f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+/// Byte offset of `(R, G, B)` u16 channels inside a LAS point record for point data format IDs `0..=10`.
+fn las_rgb_offset(fmt: u8) -> Option<usize> {
+    match fmt {
+        2 => Some(20),
+        3 | 5 => Some(28),
+        7 | 8 | 10 => Some(30),
+        _ => None,
+    }
+}
+
+/// Byte offset of classification byte inside a LAS point record.
+fn las_class_offset(fmt: u8) -> usize {
+    if fmt >= 6 { 16 } else { 15 }
+}
+
+/// Load an uncompressed ASPRS LAS 1.0–1.4 lidar point cloud (`.las`).
+pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Scene, LoadError> {
+    if bytes.len() < 227 || &bytes[0..4] != b"LASF" {
+        return Err(LoadError::Parse(format!("{}: missing 'LASF' header", path.display())));
+    }
+    let ver_maj = bytes[24];
+    let ver_min = bytes[25];
+    let header_size = read_u16_le(bytes, 94).unwrap_or(0) as usize;
+    let offset_to_points = read_u32_le(bytes, 96).unwrap_or(0) as usize;
+    let raw_fmt = bytes[104];
+    if raw_fmt & 0x80 != 0 || raw_fmt & 0x40 != 0 {
+        return Err(LoadError::UnsupportedFormat(format!(
+            "{}: LASzip/compressed LAS (.laz) is not supported yet",
+            path.display()
+        )));
+    }
+    let pt_fmt = raw_fmt & 0x3F;
+    let rec_len = read_u16_le(bytes, 105).unwrap_or(0) as usize;
+    let legacy_count = read_u32_le(bytes, 107).unwrap_or(0) as u64;
+    let pt_count_u64 = if ver_maj >= 1 && ver_min >= 4 && header_size >= 375 && bytes.len() >= 255 {
+        let ext = read_u64_le(bytes, 247).unwrap_or(0);
+        if ext > 0 { ext } else { legacy_count }
+    } else {
+        legacy_count
+    };
+    let pt_count = usize::try_from(pt_count_u64)
+        .map_err(|_| LoadError::Parse(format!("{}: LAS point count overflows", path.display())))?;
+    if pt_count == 0 || pt_count > MAX_POINTS {
+        return Err(LoadError::Parse(format!(
+            "{}: LAS point count {pt_count} out of range 1..={MAX_POINTS}",
+            path.display()
+        )));
+    }
+    if rec_len < 16 {
+        return Err(LoadError::Parse(format!("{}: invalid LAS record length {rec_len}", path.display())));
+    }
+    let data_bytes = pt_count
+        .checked_mul(rec_len)
+        .ok_or_else(|| LoadError::Parse("LAS point record byte length overflows".into()))?;
+    let data_end = offset_to_points
+        .checked_add(data_bytes)
+        .ok_or_else(|| LoadError::Parse("LAS point data offset overflows".into()))?;
+    if offset_to_points < 227 || data_end > bytes.len() {
+        return Err(LoadError::Parse(format!(
+            "{}: truncated LAS point data (need bytes {offset_to_points}..{data_end}, file is {})",
+            path.display(),
+            bytes.len()
+        )));
+    }
+
+    let scale = [
+        read_f64_le(bytes, 131).unwrap_or(1.0),
+        read_f64_le(bytes, 139).unwrap_or(1.0),
+        read_f64_le(bytes, 147).unwrap_or(1.0),
+    ];
+    let offset = [
+        read_f64_le(bytes, 155).unwrap_or(0.0),
+        read_f64_le(bytes, 163).unwrap_or(0.0),
+        read_f64_le(bytes, 171).unwrap_or(0.0),
+    ];
+    if scale.iter().chain(offset.iter()).any(|v| !v.is_finite()) {
+        return Err(LoadError::Parse(format!("{}: non-finite LAS scale/offset", path.display())));
+    }
+
+    let rgb_off = las_rgb_offset(pt_fmt).filter(|&o| o + 6 <= rec_len);
+    let cls_off = las_class_offset(pt_fmt);
+
+    let mut world_pts = Vec::with_capacity(pt_count);
+    let mut intensities = Vec::with_capacity(pt_count);
+    let mut classifications = Vec::with_capacity(pt_count);
+    let mut raw_rgb: Vec<[u16; 3]> = if rgb_off.is_some() { Vec::with_capacity(pt_count) } else { Vec::new() };
+
+    let records = &bytes[offset_to_points..data_end];
+    for rec in records.chunks_exact(rec_len) {
+        let xi = read_i32_le(rec, 0).unwrap_or(0);
+        let yi = read_i32_le(rec, 4).unwrap_or(0);
+        let zi = read_i32_le(rec, 8).unwrap_or(0);
+        world_pts.push([
+            f64::from(xi) * scale[0] + offset[0],
+            f64::from(yi) * scale[1] + offset[1],
+            f64::from(zi) * scale[2] + offset[2],
+        ]);
+        intensities.push(f32::from(read_u16_le(rec, 12).unwrap_or(0)));
+        let cls = rec.get(cls_off).copied().unwrap_or(0);
+        classifications.push(f32::from(if pt_fmt < 6 { cls & 0x1F } else { cls }));
+        if let Some(ro) = rgb_off {
+            raw_rgb.push([
+                read_u16_le(rec, ro).unwrap_or(0),
+                read_u16_le(rec, ro + 2).unwrap_or(0),
+                read_u16_le(rec, ro + 4).unwrap_or(0),
+            ]);
+        }
+    }
+
+    // LAS spec stores RGB as 16-bit (0..65535), though some exporters write 8-bit values (0..255).
+    let colors_srgb = if !raw_rgb.is_empty() {
+        let peak = raw_rgb.iter().flat_map(|c| c.iter().copied()).max().unwrap_or(0);
+        if peak > 0 {
+            let denom = if peak > 255 { 65535.0f32 } else { 255.0f32 };
+            Some(
+                raw_rgb
+                    .into_iter()
+                    .map(|[r, g, b]| [f32::from(r) / denom, f32::from(g) / denom, f32::from(b) / denom])
+                    .collect(),
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let scalars = vec![
+        ScalarArray {
+            name: "Intensity".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: intensities,
+            units: None,
+        },
+        ScalarArray {
+            name: "Classification".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: classifications,
+            units: None,
+        },
+    ];
+
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("las");
+    let provenance = match forced {
+        Some(h) => format!("loaded {} as LAS {ver_maj}.{ver_min} (forced by --force-reader={h})", path.display()),
+        None => format!("loaded {} as LAS {ver_maj}.{ver_min} (fmt {pt_fmt}, {pt_count} points)", path.display()),
+    };
+    build_point_cloud_scene(stem, "LAS", &world_pts, colors_srgb, scalars, Some("+z"), provenance)
+}

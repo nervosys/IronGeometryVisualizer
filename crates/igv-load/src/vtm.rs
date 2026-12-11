@@ -52,8 +52,9 @@ fn load_nested(
         let Some(file) = dataset.attribute("file").filter(|file| !file.is_empty()) else { continue };
         let file = Path::new(file);
         if !file.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-            || !extension(file)
-                .is_some_and(|ext| ["vtp", "vtu", "vti", "vtk", "vtm"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+            || !extension(file).is_some_and(|ext| {
+                ["vtp", "vtu", "vti", "vtr", "vts", "vtk", "vtm"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+            })
         {
             return Err(error(&format!("unsupported multiblock dataset path '{}'", file.display())));
         }

@@ -106,6 +106,13 @@ mod tests {
         assert_eq!(extension_for(b"x", Some("mha")).unwrap(), "mha");
         assert_eq!(extension_for(b"x", Some("nrrd")).unwrap(), "nrrd");
         assert_eq!(extension_for(b"x", Some("metaimage")).unwrap(), "mhd");
+        assert_eq!(extension_for(b"x", Some("vtr")).unwrap(), "vtr");
+        assert_eq!(extension_for(b"x", Some("vts")).unwrap(), "vts");
+        assert_eq!(extension_for(b"x", Some("dcm")).unwrap(), "dcm");
+        assert_eq!(extension_for(b"x", Some("mdl")).unwrap(), "mdl");
+        assert_eq!(extension_for(b"x", Some("pts")).unwrap(), "pts");
+        assert_eq!(extension_for(b"x", Some("ptx")).unwrap(), "ptx");
+        assert_eq!(extension_for(b"x", Some("las")).unwrap(), "las");
         assert!(extension_for(b"x", Some("nonsense")).is_err());
     }
 
@@ -126,6 +133,21 @@ mod tests {
             extension_for(b"ObjectType = Image\nNDims = 3\nDimSize = 2 2 2\nElementDataFile = LOCAL\n", None).unwrap(),
             "mha"
         );
+        assert_eq!(
+            extension_for(b"<VTKFile type=\"RectilinearGrid\"><RectilinearGrid/></VTKFile>", None).unwrap(),
+            "vtr"
+        );
+        assert_eq!(
+            extension_for(b"<VTKFile type=\"StructuredGrid\"><StructuredGrid/></VTKFile>", None).unwrap(),
+            "vts"
+        );
+        let mut dcm = vec![0u8; 132];
+        dcm[128..132].copy_from_slice(b"DICM");
+        assert_eq!(extension_for(&dcm, None).unwrap(), "dcm");
+        assert_eq!(extension_for(b"IDPO\x06\x00\x00\x00", None).unwrap(), "mdl");
+        let mut las = vec![0u8; 227];
+        las[0..4].copy_from_slice(b"LASF");
+        assert_eq!(extension_for(&las, None).unwrap(), "las");
         // A hint overrides the content.
         assert_eq!(extension_for(ASCII_STL, Some("obj")).unwrap(), "obj");
     }
