@@ -16,14 +16,14 @@
   },
   {
     "match-type": "glob",
-    "match": "*.{vtp,vtu,vtr,vti,vts,vtm,dcm}",
+    "match": "*.{vtp,vtu,vtr,vti,vts,vtm,dcm,nc,cdf,ncdf,e,ex2,exo,g}",
     "options": {
       "coloring-mode": "scivis"
     }
   },
   {
     "match-type": "glob",
-    "match": "*.{mdl,gml}",
+    "match": "*.{mdl,gml,ifc}",
     "options": {
       "up": "+Z"
     }

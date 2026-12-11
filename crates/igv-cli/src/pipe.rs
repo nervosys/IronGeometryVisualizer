@@ -26,6 +26,10 @@ pub fn extension_for(bytes: &[u8], hint: Option<&str>) -> Result<String, String>
         return Err(format!("--force-reader: unknown reader '{h}' (see --list-formats)"));
     }
     let head = &bytes[..bytes.len().min(SNIFF_BYTES)];
+    // Native IFC shares STEP's `ISO-10303-21;` magic; distinguish it before `iron_formats::detect` claims STEP.
+    if let Some(ext @ "ifc") = igv_load::sniff_volume_extension(bytes) {
+        return Ok(ext.to_string());
+    }
     match iron_formats::detect(head, None) {
         Ok(d) => Ok(d.format.extension().to_string()),
         Err(e) => {
@@ -121,6 +125,11 @@ mod tests {
         assert_eq!(extension_for(b"x", Some("gml")).unwrap(), "gml");
         assert_eq!(extension_for(b"x", Some("wrl")).unwrap(), "wrl");
         assert_eq!(extension_for(b"x", Some("x")).unwrap(), "x");
+        assert_eq!(extension_for(b"x", Some("nc")).unwrap(), "nc");
+        assert_eq!(extension_for(b"x", Some("ex2")).unwrap(), "ex2");
+        assert_eq!(extension_for(b"x", Some("exo")).unwrap(), "ex2");
+        assert_eq!(extension_for(b"x", Some("ifc")).unwrap(), "ifc");
+        assert_eq!(extension_for(b"x", Some("abc")).unwrap(), "abc");
         assert!(extension_for(b"x", Some("nonsense")).is_err());
     }
 
@@ -162,6 +171,9 @@ mod tests {
         assert_eq!(extension_for(b"#VRML V2.0 utf8\nGroup {}", None).unwrap(), "wrl");
         assert_eq!(extension_for(b"xof 0303txt 0032\nFrame {}", None).unwrap(), "x");
         assert_eq!(extension_for(b"<?xml version=\"1.0\"?><CityModel/>", None).unwrap(), "gml");
+        assert_eq!(extension_for(b"CDF\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", None).unwrap(), "nc");
+        assert_eq!(extension_for(b"Ogawa\xff\x00\x01\x10\x00\x00\x00\x00\x00\x00\x00", None).unwrap(), "abc");
+        assert_eq!(extension_for(b"ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\n", None).unwrap(), "ifc");
         // A hint overrides the content.
         assert_eq!(extension_for(ASCII_STL, Some("obj")).unwrap(), "obj");
     }

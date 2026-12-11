@@ -4,17 +4,21 @@
 //! coordinates keep their precision. Coordinate axes are never rotated; the document's up axis is
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
+mod alembic;
 mod citygml;
 mod dicom;
 mod directx;
+mod exodus;
 mod fluidx3d;
 mod gltf_extra;
+mod ifc;
 pub mod img;
 mod lidar_bin;
 mod material;
 mod mdl;
 mod mesh;
 mod metaimage;
+mod netcdf;
 mod nrrd;
 mod physicality;
 mod pointcloud;
@@ -105,6 +109,18 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if directx::is_directx_hint(hint) {
         return Some("x");
     }
+    if netcdf::is_netcdf_hint(hint) {
+        return Some("nc");
+    }
+    if exodus::is_exodus_hint(hint) {
+        return Some("ex2");
+    }
+    if ifc::is_ifc_hint(hint) {
+        return Some("ifc");
+    }
+    if alembic::is_alembic_hint(hint) {
+        return Some("abc");
+    }
     if hint.trim().trim_start_matches('.').eq_ignore_ascii_case("vtm") {
         return Some("vtm");
     }
@@ -142,6 +158,15 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if citygml::looks_like_citygml(bytes) {
         return Some("gml");
+    }
+    if netcdf::looks_like_nc3(bytes) {
+        return Some("nc");
+    }
+    if alembic::looks_like_alembic_ogawa(bytes) {
+        return Some("abc");
+    }
+    if ifc::looks_like_ifc(bytes) {
+        return Some("ifc");
     }
     // Use lossy UTF-8 so inline binary `<AppendedData>` (VTK XML) or `LOCAL` binary payloads (MHA) after a short ASCII
     // header do not prevent sniffing.
@@ -372,6 +397,22 @@ impl ConverterLoader {
         if forced.is_some_and(directx::is_directx_hint) || (forced.is_none() && directx::is_directx_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return directx::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(netcdf::is_netcdf_hint) || (forced.is_none() && netcdf::is_netcdf_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return netcdf::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(exodus::is_exodus_hint) || (forced.is_none() && exodus::is_exodus_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return exodus::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(ifc::is_ifc_hint) || (forced.is_none() && ifc::is_ifc_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return ifc::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(alembic::is_alembic_hint) || (forced.is_none() && alembic::is_alembic_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return alembic::load(path, &bytes, forced);
         }
         if let Some(hint) = forced {
             if let Some((fmt_name, fmt)) = img::format_for_hint(hint) {
@@ -660,6 +701,30 @@ impl Loader for ConverterLoader {
                 extensions: vec!["x".into()],
                 carries: "DirectX text meshes, frame hierarchies, skinning, and animations".into(),
                 animation_support: AnimationSupport::Single,
+            },
+            FormatInfo {
+                name: "NetCDF".into(),
+                extensions: vec!["nc".into(), "cdf".into(), "ncdf".into()],
+                carries: "NetCDF-3 gridded scientific volumes and scalar fields".into(),
+                animation_support: AnimationSupport::Unique,
+            },
+            FormatInfo {
+                name: "EXODUS II".into(),
+                extensions: vec!["e".into(), "ex2".into(), "exo".into(), "g".into()],
+                carries: "Finite-element meshes, 3D volumes, and nodal/element fields".into(),
+                animation_support: AnimationSupport::Unique,
+            },
+            FormatInfo {
+                name: "IFC".into(),
+                extensions: vec!["ifc".into()],
+                carries: "IFC2x3/IFC4 BIM building geometry, placements, and materials".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Alembic".into(),
+                extensions: vec!["abc".into()],
+                carries: "Alembic Ogawa meshes, curves, cameras, and animations".into(),
+                animation_support: AnimationSupport::Unique,
             },
             FormatInfo {
                 name: "FluidX3D binary VTK".into(),
@@ -1616,5 +1681,84 @@ mod f3d_parity_tests {
         let p0 = dx.meshes[0].positions.clone();
         assert!(dx.evaluate_animation(&[0], 0.5));
         assert_ne!(p0, dx.meshes[0].positions, "anim_test.x skinned cylinder must deform at t=0.5");
+    }
+
+    #[test]
+    fn batch15_netcdf_exodus_ifc_and_alembic_fixtures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data");
+        if !root.is_dir() {
+            return;
+        }
+        let loader = ConverterLoader::new();
+
+        // 1. NetCDF-3 (temperature_grid.nc): 10x10x10 gridded volume with temperature field.
+        let nc = loader.load(&root.join("temperature_grid.nc")).unwrap();
+        assert_eq!(nc.image_volumes.len(), 1);
+        assert_eq!(nc.image_volumes[0].dims, [10, 10, 10]);
+        assert_eq!(nc.image_volumes[0].scalars[0].name, "temperature");
+        assert!(!nc.meshes.is_empty());
+
+        // 2. EXODUS II fixtures: disk_out_ref.ex2 (HEX8 volume + 9 nodal vars), box.exo & box.g (quad4),
+        //    small.ex2, single_timestep.e, negative_range_animated.e.
+        let disk = loader.load(&root.join("disk_out_ref.ex2")).unwrap();
+        assert_eq!(disk.meshes.len(), 1);
+        assert_eq!(disk.volumes.len(), 1);
+        assert!(disk.meshes[0].scalars.len() >= 5, "disk_out_ref.ex2 should carry nodal scalars");
+        assert!(disk.volumes[0].tets.len() > 10_000);
+
+        for name in ["box.exo", "box.g", "small.ex2", "single_timestep.e", "negative_range_animated.e"] {
+            let ex = loader.load(&root.join(name)).unwrap();
+            assert!(!ex.meshes.is_empty(), "{name} should produce surface triangles");
+            assert!(ex.meshes[0].triangle_count() > 0, "{name} has zero triangles");
+        }
+
+        // 3. IFC (IfcOpenHouse_IFC4.ifc): BIM house with multiple styled elements & terrain.
+        let ifc = loader.load(&root.join("IfcOpenHouse_IFC4.ifc")).unwrap();
+        assert!(ifc.meshes.len() >= 10, "IfcOpenHouse_IFC4.ifc should yield >=10 elements, got {}", ifc.meshes.len());
+        let ifc_tris: usize = ifc.meshes.iter().map(|m| m.triangle_count()).sum();
+        assert!(ifc_tris > 500, "IfcOpenHouse_IFC4.ifc should produce >500 triangles, got {ifc_tris}");
+        assert!(!ifc.materials.is_empty(), "IfcOpenHouse_IFC4.ifc should extract styled materials");
+
+        // 4. Alembic Ogawa fixtures: suzanne.abc, drop.abc (morph anim), xform_anim.abc (xform+morph anim),
+        //    monkey_curves.abc (mesh + curves + camera), tetrahedron_non_facevarying_uv.abc, joint1.abc,
+        //    plus invalid.abc and invalid_truncated.abc rejection.
+        let suz = loader.load(&root.join("suzanne.abc")).unwrap();
+        assert_eq!(suz.meshes.len(), 1);
+        assert!(suz.meshes[0].triangle_count() > 900);
+        assert!(suz.meshes[0].uvs.is_some());
+        assert!(suz.meshes[0].normals.is_some());
+
+        let mut drop_s = loader.load(&root.join("drop.abc")).unwrap();
+        assert_eq!(drop_s.meshes.len(), 1);
+        assert!(!drop_s.morphs.is_empty(), "drop.abc should attach animated P morph binding");
+        assert_eq!(drop_s.animations.len(), 1);
+        let dp0 = drop_s.meshes[0].positions.clone();
+        assert!(drop_s.evaluate_animation(&[0], 1.5));
+        assert_ne!(dp0, drop_s.meshes[0].positions, "drop.abc cloth must animate over time");
+
+        let mut xfa = loader.load(&root.join("xform_anim.abc")).unwrap();
+        assert!(xfa.meshes.len() >= 3);
+        assert_eq!(xfa.animations.len(), 1);
+        let t0: Vec<[f64; 16]> = xfa.instances.iter().map(|i| i.transform).collect();
+        assert!(xfa.evaluate_animation(&[0], 1.0));
+        let t1: Vec<[f64; 16]> = xfa.instances.iter().map(|i| i.transform).collect();
+        assert_ne!(t0, t1, "xform_anim.abc transforms must animate over time");
+
+        let mc = loader.load(&root.join("monkey_curves.abc")).unwrap();
+        assert!(mc.meshes.iter().any(|m| m.triangle_count() > 900), "monkey_curves.abc must include Suzanne mesh");
+        assert!(mc.meshes.iter().any(|m| m.lines.len() > 10_000), "monkey_curves.abc must include curve polylines");
+        assert!(!mc.cameras.is_empty(), "monkey_curves.abc should import document camera");
+
+        let tet = loader.load(&root.join("tetrahedron_non_facevarying_uv.abc")).unwrap();
+        assert_eq!(tet.meshes.len(), 1);
+        assert_eq!(tet.meshes[0].triangle_count(), 4);
+        assert!(tet.meshes[0].uvs.is_some());
+
+        let j1 = loader.load(&root.join("joint1.abc")).unwrap();
+        assert!(j1.meshes.len() >= 2);
+        assert_eq!(j1.animations.len(), 1);
+
+        assert!(loader.load(&root.join("invalid.abc")).is_err());
+        assert!(loader.load(&root.join("invalid_truncated.abc")).is_err());
     }
 }

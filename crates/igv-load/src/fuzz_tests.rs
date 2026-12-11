@@ -312,8 +312,9 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
 
     let exts = [
         "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtr", "vts", "vtm", "mhd", "mha",
-        "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "bpf", "bin", "csd", "qi", "sbet", "gml", "wrl", "x", "dxf",
-        "step", "usda", "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
+        "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "bpf", "bin", "csd", "qi", "sbet", "gml", "wrl", "x", "nc",
+        "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "dxf", "step", "usda", "splat", "spz", "3mf", "png", "jpg", "bmp",
+        "tga", "hdr", "webp", "exr", "tif",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -409,6 +410,32 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     assert!(crate::vrml::load(&dir.join("deep.wrl"), deep_wrl.as_bytes(), None).is_err());
     assert!(crate::directx::load(&dir.join("bin.x"), b"xof 0303bin 0032", None).is_err());
     assert!(crate::directx::load(&dir.join("ovf.x"), b"xof 0303txt 0032\nMesh { 999999999; }", None).is_err());
+    // Hostile NetCDF-3 (huge dim count), EXODUS II, IFC (cyclic placement / empty), and Alembic Ogawa (huge group / cyclic root).
+    let mut hostile_nc = b"CDF\x01\x00\x00\x00\x00\x00\x00\x00\x0a\x7f\xff\xff\xff".to_vec();
+    assert!(crate::netcdf::load(&dir.join("bad.nc"), &hostile_nc, None).is_err());
+    assert!(crate::exodus::load(&dir.join("bad.ex2"), &hostile_nc, None).is_err());
+    hostile_nc[3] = 2;
+    assert!(crate::netcdf::load(&dir.join("bad64.nc"), &hostile_nc, None).is_err());
+    let cyclic_ifc = b"ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCLOCALPLACEMENT(#1,#2);\n#2=IFCAXIS2PLACEMENT3D(#3,$,$);\n#3=IFCCARTESIANPOINT((0.,0.,0.));\n#4=IFCWALL('a',$,'w',$,$,#1,#5,$);\n#5=IFCPRODUCTDEFINITIONSHAPE($,$,(#6));\n#6=IFCSHAPEREPRESENTATION($,'Body','Brep',(#7));\n#7=IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#7,#7);\nENDSEC;\nEND-ISO-10303-21;\n";
+    assert!(crate::ifc::load(&dir.join("cyclic.ifc"), cyclic_ifc, None).is_err());
+    let mut hostile_abc = b"Ogawa\xff\x00\x01".to_vec();
+    hostile_abc.extend_from_slice(&16u64.to_le_bytes()); // root_off = 16
+    hostile_abc.extend_from_slice(&u64::MAX.to_le_bytes()); // huge child count
+    assert!(crate::alembic::load(&dir.join("ovf.abc"), &hostile_abc, None).is_err());
+    let mut cyclic_abc = b"Ogawa\xff\x00\x01".to_vec();
+    cyclic_abc.extend_from_slice(&16u64.to_le_bytes()); // root_off = 16
+    cyclic_abc.extend_from_slice(&6u64.to_le_bytes());
+    let data_u32 = (1u64 << 63) | 72u64;
+    let empty_data = 1u64 << 63;
+    cyclic_abc.extend_from_slice(&data_u32.to_le_bytes());
+    cyclic_abc.extend_from_slice(&data_u32.to_le_bytes());
+    cyclic_abc.extend_from_slice(&16u64.to_le_bytes()); // top_obj loops back to root_off!
+    cyclic_abc.extend_from_slice(&empty_data.to_le_bytes());
+    cyclic_abc.extend_from_slice(&empty_data.to_le_bytes());
+    cyclic_abc.extend_from_slice(&empty_data.to_le_bytes());
+    cyclic_abc.extend_from_slice(&4u64.to_le_bytes());
+    cyclic_abc.extend_from_slice(&0u32.to_le_bytes());
+    assert!(crate::alembic::load(&dir.join("cyclic.abc"), &cyclic_abc, None).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
