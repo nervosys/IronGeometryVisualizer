@@ -25,7 +25,7 @@ Sources (read-only):
 | 1. Options (`03-OPTIONS.md`) | 130 | 125 | 1 | 4 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 76 | 0 | 0 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 48 supported (`yes`: 21 converter + 27 via `igv-load`) | — | 5 not supported (`no`) |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 51 supported (`yes`: 21 converter + 30 via `igv-load`) | — | 2 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 23 | 1 | 0 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 11 | 0 | 0 |
 
@@ -325,7 +325,7 @@ layer); both are listed.
 | `reset option.name` | Reset an option to its default | `reset` (F3D name or igv key) | 2 | mapped |
 | `clear` | Clear the console | `clear` typed in the app console clears its scrollback; in a command script it does nothing. igv's own `clear` command (empties the scene) is `remove_file_groups` there and stays `clear` in the JSON interface (note 18) | 5 | mapped |
 | `print option.name` | Print one option's value | `print` | 2 | mapped |
-| `set_reader_option Reader.option value` | Set a reader option | `set_reader_option` command, F3D script, and `-D Reader.option=value` (applied to `OCCT.linear_deflection`/`angular_deflection`/`relative_deflection`/`read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`/`curve_samples`, `STL.weld`, and stored for all `Reader.option` keys) | 8 | mapped |
+| `set_reader_option Reader.option value` | Set a reader option | `set_reader_option` command, F3D script, and `-D Reader.option=value` (applied to `OCCT.linear_deflection`/`angular_deflection`/`relative_deflection`/`read_wire`, `QuakeMDL.skin_index`, `VDB.downsampling_factor`, `IGV.surface_samples`/`curve_samples`, `STL.weld`, and stored for all `Reader.option` keys) | 8 | mapped |
 | `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa, taa) | 3 | mapped |
 | `cycle_animation` | Cycle the animation index | `cycle_animation` (cycles `0..N-1`, `all` (`-1`), `none`; key W) | 5 | mapped |
 | `cycle_coloring field/array/component` | Cycle colouring | `cycle_coloring` `{target}` (see note 20) | 6 | mapped |
@@ -370,14 +370,14 @@ layer); both are listed.
 
 ## 4. Formats (`02-SUPPORTED_FORMATS.md`)
 
-Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `dicom`, `mdl`, `pointcloud`, `lidar_bin`, `citygml`, `vrml`, `directx`, `netcdf`, `exodus`, `ifc`, `alembic`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
-`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm`, `.vti`, `.vtr`, `.vts`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` (TerraScan), `.csd`, `.qi`, `.sbet`, `.gml`, `.wrl`/`.vrml`, `.x`, `.nc`/`.cdf`/`.ncdf` (NetCDF-3), `.e`/`.ex2`/`.exo`/`.g` (EXODUS II), `.ifc` (IFC2x3/IFC4), `.abc` (Alembic Ogawa), and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
+Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `dicom`, `mdl`, `pointcloud`, `lidar_bin`, `citygml`, `vrml`, `directx`, `netcdf`, `exodus`, `ifc`, `alembic`, `slpk`, `vtkhdf`, `vdb`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
+`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm`, `.vti`, `.vtr`, `.vts`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` (TerraScan), `.csd`, `.qi`, `.sbet`, `.slpk` (Esri I3S/LEPCC), `.gml`, `.wrl`/`.vrml`, `.x`, `.nc`/`.cdf`/`.ncdf` (NetCDF-3), `.e`/`.ex2`/`.exo`/`.g` (EXODUS II), `.vtkhdf` (HDF5 PolyData/UnstructuredGrid/ImageData/AMR/PDC + Steps), `.ifc` (IFC2x3/IFC4), `.abc` (Alembic Ogawa), `.vdb` (OpenVDB volumes & PointDataGrid), and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
 
 | Format | Extensions | F3D plugin | igv / IronGeometryConverter support | Phase |
 |---|---|---|---|---|
 | Legacy VTK | `.vtk` | `native` | yes (`VtkLegacy`) | 1 |
 | VTK XML | `.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm` | `native` | yes (all 6: `.vtp`, `.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`) | 1 |
-| VTKHDF | `.vtkhdf` | `hdf` | no | 8 |
+| VTKHDF | `.vtkhdf` | `hdf` | yes (`igv-load/src/vtkhdf.rs`, pure-Rust HDF5 + VTKHDF PolyData with `Steps` morph animation, UnstructuredGrid, ImageData, OverlappingAMR, and PartitionedDataSetCollection) | 8 |
 | EXODUS II | `.e`, `.ex2`, `.exo`, `.g` | `hdf` | yes (`igv-load/src/exodus.rs`, NetCDF-3 EXODUS II HEX/TET/WEDGE/PYRAMID/QUAD/TRI meshes, boundary shell, 3D `VolumeMesh`, nodal & element fields) | 8 |
 | NetCDF | `.nc`, `.cdf`, `.ncdf` | `hdf` | yes (`igv-load/src/netcdf.rs`, NetCDF-3 Classic & 64-bit Offset 2D/3D gridded `ImageVolume` & surface shells; Exodus `.nc` auto-delegation) | 8 |
 | Polygon File Format | `.ply` | `native` | yes (`PlyAscii`, `PlyBinary`) | 1 |
@@ -415,7 +415,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | DirectX | `.x` | `assimp` | yes (`igv-load/src/directx.rs`, ASCII `xof txt`, `Frame` hierarchy, `Mesh`, `SkinWeights` LBS + `--armature`, `AnimationSet`) | 8 |
 | 3D Manufacturing Format | `.3mf` | `assimp` | yes (`ThreeMf`) | 1 |
 | Universal Scene Description | `.usd`, `.usda`, `.usdc`, `.usdz` | `usd` | yes (`Usda` ASCII, geometry only; binary `.usdc`/`.usdz`/`.usd` as `UsdBinary`: meshes, Xform hierarchy, UsdPreviewSurface materials, GeomSubset materials, textures read from the `.usdz` package; any build). Texture V is flipped for both; Z-up stages use the stage's up axis; materials are drawn double-sided as F3D does | 1 |
-| VDB | `.vdb` | `vdb` | no | 8 |
+| VDB | `.vdb` | `vdb` | yes (`igv-load/src/vdb.rs`, OpenVDB 5-4-3 float/half-float `ImageVolume` with `VDB.downsampling_factor` + Blosc-LZ4 `PointDataGrid`) | 8 |
 | Industry Foundation Classes | `.ifc` | `webifc` | yes (`igv-load/src/ifc.rs`, IFC2x3/IFC4 STEP placements, B-reps, face/polygonal sets, extrusions, half-space boolean clipping, mapped items & surface styles) | 8 |
 | 3D Gaussian splatting | `.splat` | `native` | yes (`Splat`) | 1 |
 | Compressed 3D Gaussian splatting | `.spz` | `native` | yes (`Spz`) | 1 |
@@ -427,7 +427,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | Leica Cyclone | `.ptx` | `pdal` | yes (`igv-load/src/pointcloud.rs`, multi-scan registered PTX with 4x4 transform, intensity & RGB) | 8 |
 | Airborne Topographic Mapper QFIT | `.qi` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, 10/12/14-word big/little-endian tracks + Intensity) | 8 |
 | Smoothed Best Estimate of Trajectory | `.sbet` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, 17-double 136-byte trajectory records + `GpsTime`) | 8 |
-| Esri Scene Layer Package | `.slpk` | `pdal` | no | 8 |
+| Esri Scene Layer Package | `.slpk` | `pdal` | yes (`igv-load/src/slpk.rs`, ZIP/ZIP64 I3S `3dSceneLayer` + LEPCC `pccxyz`/`pccint` + gzipped attributes) | 8 |
 
 Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (IronGeometryConverter container).
 

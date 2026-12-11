@@ -85,7 +85,7 @@ the fallback.
 | 8 Formats (converter) | 19 of F3D's 52 rows, plus CAD formats F3D lacks | 33 F3D rows |
 | 9 Distribution | Not started | Everything |
 
-Parity (`docs/F3D_PARITY.md`): options 125/130 (+1 partial), interactions 76/76 (100%), commands 47/47 (100%), formats 48/53 (91%: 21 converter + 27 via `igv-load`), other features 34/35 (+1 partial).
+Parity (`docs/F3D_PARITY.md`): options 125/130 (+1 partial), interactions 76/76 (100%), commands 47/47 (100%), formats 51/53 (96%: 21 converter + 30 via `igv-load`), other features 34/35 (+1 partial).
 
 Latest numbers against F3D 4.0.1 (`bench/baselines/rtx3090ti_win64.json` + GPU microbenchmarks on NVIDIA GeForce RTX 3090 Ti, Vulkan, 1920×1080):
 
@@ -343,11 +343,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         step-length correction. With translucent meshes the volume joins the weighted blended OIT as one layer.
         `-v` forces colouring (first array), V runs `toggle_volume_rendering`, I toggles `volume_inverse` (the
         info panel moved to Shift + I). Golden `cfd_volume`, `cfd_volume_inverse`.
-  - [x] Image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, multi-frame `.dcm`, `.nc`/`.cdf`/`.ncdf`): `igv_scene::ImageVolume`
-        (`Scene::image_volumes`) and native `igv-load` readers (`vti.rs`, `metaimage.rs`, `nrrd.rs`, `dicom.rs`, `netcdf.rs`) skip
+  - [x] Image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, multi-frame `.dcm`, `.nc`/`.cdf`/`.ncdf`, `.vtkhdf`, `.vdb`): `igv_scene::ImageVolume`
+        (`Scene::image_volumes`) and native `igv-load` readers (`vti.rs`, `metaimage.rs`, `nrrd.rs`, `dicom.rs`, `netcdf.rs`, `vtkhdf.rs`, `vdb.rs`) skip
         tetrahedron resampling and upload regular 3D grids directly to the `Rg16Float` 3D texture (trilinearly
-        downsampling only above `volume_resolution`), while auto-hiding the 6-face outer `shell_mesh` under `-v`. Stdin
-        piping (`igv -`) sniffs `.nrrd`, `.vti`, `.vtr`, `.vts`, `.mha`, `.dcm`, `.mdl`, `.las`, `.nc`, `.ifc`, and `.abc`. OpenVDB remains todo.
+        downsampling only above `volume_resolution`, with `VDB.downsampling_factor` support for OpenVDB), while auto-hiding the 6-face outer `shell_mesh` under `-v`. Stdin
+        piping (`igv -`) sniffs `.nrrd`, `.vti`, `.vtr`, `.vts`, `.mha`, `.dcm`, `.mdl`, `.las`, `.nc`, `.ifc`, `.abc`, `.slpk`, `.vtkhdf`, and `.vdb`.
   - [ ] RTX: volumes are not drawn there (F3D also gives ray tracing precedence over volume rendering); the frame
         notes it and the backend logs it once.
   - [ ] Differences from F3D: unstructured surfaces stay drawn with `-v` (while regular image-volume outer shells hide
@@ -508,11 +508,11 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [x] Images as scenes or backgrounds: PNG, JPEG, BMP, TGA, HDR, WebP, EXR, TIFF (`igv-load/src/img.rs` loads all 8 as
       unlit aspect-correct textured quads with alpha blending and HDR/EXR tone compression, wired into `--list-readers`,
       `--force-reader`, stdin sniffing, and the native file dialog; `.hdr`/`.exr` and Shift+Drop set HDRI backgrounds).
-- [~] VTK / Scientific: all 6 VTK XML formats (`.vtp`/`.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`), NetCDF-3 (`.nc`/`.cdf`/`.ncdf`), and EXODUS II (`.e`/`.ex2`/`.exo`/`.g`) done; VTKHDF remains todo.
+- [x] VTK / Scientific: all 6 VTK XML formats (`.vtp`/`.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`), NetCDF-3 (`.nc`/`.cdf`/`.ncdf`), EXODUS II (`.e`/`.ex2`/`.exo`/`.g`), VTKHDF (`.vtkhdf`), and OpenVDB (`.vdb` volumes & `PointDataGrid`) all done.
 - [x] Medical: DICOM (`.dcm`, uncompressed 8/16-bit 2D/3D), NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip), and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib) all done natively in `igv-load`.
 - [~] Meshes and scenes: QuakeMDL (`.mdl`), CityGML (`.gml`), VRML 2.0 (`.wrl`/`.vrml`), DirectX (`.x` with `SkinWeights` + `AnimationSet`), and Alembic Ogawa (`.abc` with `IXform`/`IPolyMesh`/`ICurves`/`ICamera` + animations) done natively in `igv-load`; Draco remains todo.
 - [~] CAD and BIM: IFC2x3/IFC4 (`.ifc`) done natively in `igv-load`; OCCT XBF remains todo.
-- [~] Point clouds: `.pts`, `.ptx`, `.las` (uncompressed), `.bpf`, `.bin` (TerraScan), `.csd`, `.qi`, and `.sbet` done natively in `igv-load` (8/9 PDAL formats); LAZ and E57 remain todo.
+- [x] Point clouds: all 9 F3D PDAL formats done (`.pcd` via converter; `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` TerraScan, `.csd`, `.qi`, `.sbet`, and `.slpk` Esri I3S/LEPCC natively in `igv-load`; `.laz` compressed LAS remains todo).
 - [ ] Other: OpenVDB and Esri SLPK.
 - [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
 - [ ] Re-check the Rhino, PVZ, FCStd and ACIS loaders against real-world files once samples exist (M3).
