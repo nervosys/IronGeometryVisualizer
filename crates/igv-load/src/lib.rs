@@ -4,10 +4,13 @@
 //! coordinates keep their precision. Coordinate axes are never rotated; the document's up axis is
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
+mod citygml;
 mod dicom;
+mod directx;
 mod fluidx3d;
 mod gltf_extra;
 pub mod img;
+mod lidar_bin;
 mod material;
 mod mdl;
 mod mesh;
@@ -18,6 +21,7 @@ mod pointcloud;
 mod splats;
 mod stl;
 mod vol_common;
+mod vrml;
 mod vti;
 mod vtk;
 mod vtm;
@@ -77,14 +81,37 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if pointcloud::is_las_hint(hint) {
         return Some("las");
     }
+    if lidar_bin::is_bpf_hint(hint) {
+        return Some("bpf");
+    }
+    if lidar_bin::is_terrascan_bin_hint(hint) {
+        return Some("bin");
+    }
+    if lidar_bin::is_csd_hint(hint) {
+        return Some("csd");
+    }
+    if lidar_bin::is_qi_hint(hint) {
+        return Some("qi");
+    }
+    if lidar_bin::is_sbet_hint(hint) {
+        return Some("sbet");
+    }
+    if citygml::is_citygml_hint(hint) {
+        return Some("gml");
+    }
+    if vrml::is_vrml_hint(hint) {
+        return Some("wrl");
+    }
+    if directx::is_directx_hint(hint) {
+        return Some("x");
+    }
     if hint.trim().trim_start_matches('.').eq_ignore_ascii_case("vtm") {
         return Some("vtm");
     }
     None
 }
 
-/// Sniff a native `igv-load` format (`.nrrd`, `.vti`, `.vtr`, `.vts`, `.mha`, `.dcm`, `.mdl`, `.las`) from leading
-/// bytes for stdin piping (`igv -`).
+/// Sniff a native `igv-load` format from leading bytes for stdin piping (`igv -`).
 pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"NRRD") {
         return Some("nrrd");
@@ -97,6 +124,24 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if pointcloud::looks_like_las(bytes) {
         return Some("las");
+    }
+    if lidar_bin::looks_like_bpf(bytes) {
+        return Some("bpf");
+    }
+    if lidar_bin::looks_like_csd(bytes) {
+        return Some("csd");
+    }
+    if lidar_bin::looks_like_terrascan_bin(bytes) {
+        return Some("bin");
+    }
+    if vrml::looks_like_vrml(bytes) {
+        return Some("wrl");
+    }
+    if directx::looks_like_directx(bytes) {
+        return Some("x");
+    }
+    if citygml::looks_like_citygml(bytes) {
+        return Some("gml");
     }
     // Use lossy UTF-8 so inline binary `<AppendedData>` (VTK XML) or `LOCAL` binary payloads (MHA) after a short ASCII
     // header do not prevent sniffing.
@@ -289,6 +334,44 @@ impl ConverterLoader {
         if forced.is_some_and(pointcloud::is_las_hint) || (forced.is_none() && pointcloud::is_las_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return pointcloud::load_las(path, &bytes, forced);
+        }
+        if forced.is_some_and(lidar_bin::is_bpf_hint) || (forced.is_none() && lidar_bin::is_bpf_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return lidar_bin::load_bpf(path, &bytes, forced);
+        }
+        if forced.is_some_and(lidar_bin::is_terrascan_bin_hint) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return lidar_bin::load_terrascan_bin(path, &bytes, forced);
+        }
+        if forced.is_none() && lidar_bin::is_terrascan_bin_path(path) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            if lidar_bin::looks_like_terrascan_bin(&bytes) {
+                return lidar_bin::load_terrascan_bin(path, &bytes, None);
+            }
+        }
+        if forced.is_some_and(lidar_bin::is_csd_hint) || (forced.is_none() && lidar_bin::is_csd_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return lidar_bin::load_csd(path, &bytes, forced);
+        }
+        if forced.is_some_and(lidar_bin::is_qi_hint) || (forced.is_none() && lidar_bin::is_qi_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return lidar_bin::load_qi(path, &bytes, forced);
+        }
+        if forced.is_some_and(lidar_bin::is_sbet_hint) || (forced.is_none() && lidar_bin::is_sbet_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return lidar_bin::load_sbet(path, &bytes, forced);
+        }
+        if forced.is_some_and(citygml::is_citygml_hint) || (forced.is_none() && citygml::is_citygml_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return citygml::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(vrml::is_vrml_hint) || (forced.is_none() && vrml::is_vrml_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return vrml::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(directx::is_directx_hint) || (forced.is_none() && directx::is_directx_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return directx::load(path, &bytes, forced);
         }
         if let Some(hint) = forced {
             if let Some((fmt_name, fmt)) = img::format_for_hint(hint) {
@@ -529,6 +612,54 @@ impl Loader for ConverterLoader {
                 extensions: vec!["las".into()],
                 carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB".into(),
                 animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Binary Point File (BPF)".into(),
+                extensions: vec!["bpf".into()],
+                carries: "NGA BPF lidar point clouds with custom dimensions".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "TerraScan BIN".into(),
+                extensions: vec!["bin".into()],
+                carries: "TerraScan binary lidar point clouds with RGB and classification".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Optech CSD".into(),
+                extensions: vec!["csd".into()],
+                carries: "Optech airborne lidar corrected sensor data".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "ATM QFIT".into(),
+                extensions: vec!["qi".into()],
+                carries: "NASA Airborne Topographic Mapper lidar tracks".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "SBET Trajectory".into(),
+                extensions: vec!["sbet".into()],
+                carries: "Applanix smoothed trajectory samples with GPS time".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "CityGML".into(),
+                extensions: vec!["gml".into(), "citygml".into()],
+                carries: "3D city building polygons with X3D materials".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "VRML 2.0".into(),
+                extensions: vec!["wrl".into(), "vrml".into()],
+                carries: "VRML97 scene graphs, materials, and indexed face sets".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "DirectX .x".into(),
+                extensions: vec!["x".into()],
+                carries: "DirectX text meshes, frame hierarchies, skinning, and animations".into(),
+                animation_support: AnimationSupport::Single,
             },
             FormatInfo {
                 name: "FluidX3D binary VTK".into(),
@@ -1423,5 +1554,67 @@ mod f3d_parity_tests {
         assert!(las.points[0].scalars.iter().any(|s| s.name == "Intensity"));
         assert!(las.points[0].scalars.iter().any(|s| s.name == "Classification"));
         assert!(las.points[0].origin[0] > 600_000.0, "LAS UTM coordinates must preserve precision via origin");
+    }
+
+    #[test]
+    fn batch14_pdal_binary_citygml_vrml_and_directx_fixtures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data");
+        if !root.is_dir() {
+            return;
+        }
+        let loader = ConverterLoader::new();
+
+        // 1. BPF (simple-extra.bpf): 1065 points, Autzen stadium coordinates + Intensity.
+        let bpf = loader.load(&root.join("simple-extra.bpf")).unwrap();
+        assert_eq!(bpf.points.len(), 1);
+        assert_eq!(bpf.points[0].positions.len(), 1065);
+        assert!(bpf.points[0].origin[0] > 600_000.0);
+        assert!(bpf.points[0].scalars.iter().any(|s| s.name == "Intensity"));
+
+        // 2. TerraScan BIN (20020715-time-color.bin): 1000 points with RGB + Intensity + Classification.
+        let bin = loader.load(&root.join("20020715-time-color.bin")).unwrap();
+        assert_eq!(bin.points.len(), 1);
+        assert_eq!(bin.points[0].positions.len(), 1000);
+        assert!(bin.points[0].colors.is_some());
+        assert!(bin.points[0].scalars.iter().any(|s| s.name == "Intensity"));
+
+        // 3. Optech CSD (sample.csd): 1000 pulses projected to metric ENU + Intensity.
+        let csd = loader.load(&root.join("sample.csd")).unwrap();
+        assert_eq!(csd.points.len(), 1);
+        assert!(csd.points[0].positions.len() >= 1000);
+        assert!(csd.points[0].scalars.iter().any(|s| s.name == "Intensity"));
+
+        // 4. NASA ATM QFIT (10-word.qi): 2000 big-endian 10-word lidar samples.
+        let qi = loader.load(&root.join("10-word.qi")).unwrap();
+        assert_eq!(qi.points.len(), 1);
+        assert_eq!(qi.points[0].positions.len(), 2000);
+        assert!(qi.points[0].scalars.iter().any(|s| s.name == "Intensity"));
+
+        // 5. Applanix SBET (autzen_trim.sbet): 110000 trajectory samples with GpsTime.
+        let sbet = loader.load(&root.join("autzen_trim.sbet")).unwrap();
+        assert_eq!(sbet.points.len(), 1);
+        assert_eq!(sbet.points[0].positions.len(), 110_000);
+        assert!(sbet.points[0].scalars.iter().any(|s| s.name == "GpsTime"));
+
+        // 6. CityGML (Part-4-Buildings-V4-one.gml): triangulated 3D building polygons.
+        let gml = loader.load(&root.join("Part-4-Buildings-V4-one.gml")).unwrap();
+        assert!(!gml.meshes.is_empty());
+        let gml_tris: usize = gml.meshes.iter().map(|m| m.triangle_count()).sum();
+        assert!(gml_tris > 100, "CityGML building should produce >100 triangles, got {gml_tris}");
+
+        // 7. VRML 2.0 (bot2.wrl): multi-part robot with materials and transforms.
+        let wrl = loader.load(&root.join("bot2.wrl")).unwrap();
+        assert!(wrl.meshes.len() >= 10, "bot2.wrl should have >=10 shapes, got {}", wrl.meshes.len());
+        assert!(!wrl.materials.is_empty());
+
+        // 8. DirectX .x (anim_test.x): rigged skinned cylinder with AnimationSet cylinder_test.
+        let mut dx = loader.load(&root.join("anim_test.x")).unwrap();
+        assert!(!dx.meshes.is_empty());
+        assert!(!dx.skins.is_empty(), "anim_test.x should bind SkinWeights");
+        assert_eq!(dx.animations.len(), 1);
+        assert_eq!(dx.animations[0].name, "cylinder_test");
+        let p0 = dx.meshes[0].positions.clone();
+        assert!(dx.evaluate_animation(&[0], 0.5));
+        assert_ne!(p0, dx.meshes[0].positions, "anim_test.x skinned cylinder must deform at t=0.5");
     }
 }

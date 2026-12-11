@@ -113,6 +113,14 @@ mod tests {
         assert_eq!(extension_for(b"x", Some("pts")).unwrap(), "pts");
         assert_eq!(extension_for(b"x", Some("ptx")).unwrap(), "ptx");
         assert_eq!(extension_for(b"x", Some("las")).unwrap(), "las");
+        assert_eq!(extension_for(b"x", Some("bpf")).unwrap(), "bpf");
+        assert_eq!(extension_for(b"x", Some("bin")).unwrap(), "bin");
+        assert_eq!(extension_for(b"x", Some("csd")).unwrap(), "csd");
+        assert_eq!(extension_for(b"x", Some("qi")).unwrap(), "qi");
+        assert_eq!(extension_for(b"x", Some("sbet")).unwrap(), "sbet");
+        assert_eq!(extension_for(b"x", Some("gml")).unwrap(), "gml");
+        assert_eq!(extension_for(b"x", Some("wrl")).unwrap(), "wrl");
+        assert_eq!(extension_for(b"x", Some("x")).unwrap(), "x");
         assert!(extension_for(b"x", Some("nonsense")).is_err());
     }
 
@@ -148,6 +156,12 @@ mod tests {
         let mut las = vec![0u8; 227];
         las[0..4].copy_from_slice(b"LASF");
         assert_eq!(extension_for(&las, None).unwrap(), "las");
+        let mut bpf = vec![0u8; 176];
+        bpf[0..4].copy_from_slice(b"BPF!");
+        assert_eq!(extension_for(&bpf, None).unwrap(), "bpf");
+        assert_eq!(extension_for(b"#VRML V2.0 utf8\nGroup {}", None).unwrap(), "wrl");
+        assert_eq!(extension_for(b"xof 0303txt 0032\nFrame {}", None).unwrap(), "x");
+        assert_eq!(extension_for(b"<?xml version=\"1.0\"?><CityModel/>", None).unwrap(), "gml");
         // A hint overrides the content.
         assert_eq!(extension_for(ASCII_STL, Some("obj")).unwrap(), "obj");
     }

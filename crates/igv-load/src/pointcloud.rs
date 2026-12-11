@@ -48,7 +48,7 @@ fn srgb3_to_linear_rgba(r: f32, g: f32, b: f32) -> [f32; 4] {
     ]
 }
 
-fn build_point_cloud_scene(
+pub(crate) fn build_point_cloud_scene(
     stem: &str,
     format_name: &str,
     world_pts: &[[f64; 3]],

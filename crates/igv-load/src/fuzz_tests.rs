@@ -312,8 +312,8 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
 
     let exts = [
         "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtr", "vts", "vtm", "mhd", "mha",
-        "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "dxf", "step", "usda", "splat", "spz", "3mf", "png", "jpg",
-        "bmp", "tga", "hdr", "webp", "exr", "tif",
+        "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "bpf", "bin", "csd", "qi", "sbet", "gml", "wrl", "x", "dxf",
+        "step", "usda", "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -395,6 +395,20 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     hostile_las[104] = 0x83; // LAZ compressed flag
     assert!(crate::pointcloud::load_las(&dir.join("bad.las"), &hostile_las, None).is_err());
     assert!(crate::pointcloud::load_ptx(&dir.join("bad.ptx"), b"999999\n999999\n", None).is_err());
+    // Hostile BPF (overflow/bad zlib), BIN, CSD, QI, SBET, CityGML, VRML (deep nesting), DirectX (binary/overflow).
+    let mut hostile_bpf = vec![0u8; 180];
+    hostile_bpf[0..8].copy_from_slice(b"BPF!0003");
+    hostile_bpf[8..12].copy_from_slice(&176i32.to_le_bytes());
+    hostile_bpf[12] = 3;
+    hostile_bpf[14] = 1; // zlib
+    hostile_bpf[16..20].copy_from_slice(&999_999_999i32.to_le_bytes());
+    assert!(crate::lidar_bin::load_bpf(&dir.join("bad.bpf"), &hostile_bpf, None).is_err());
+    assert!(crate::lidar_bin::load_sbet(&dir.join("bad.sbet"), &[0u8; 100], None).is_err());
+    assert!(crate::citygml::load(&dir.join("bad.gml"), b"<CityModel/>", None).is_err());
+    let deep_wrl = format!("#VRML V2.0 utf8\n{}{}", "Group { children [ ".repeat(200), "] } ".repeat(200));
+    assert!(crate::vrml::load(&dir.join("deep.wrl"), deep_wrl.as_bytes(), None).is_err());
+    assert!(crate::directx::load(&dir.join("bin.x"), b"xof 0303bin 0032", None).is_err());
+    assert!(crate::directx::load(&dir.join("ovf.x"), b"xof 0303txt 0032\nMesh { 999999999; }", None).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

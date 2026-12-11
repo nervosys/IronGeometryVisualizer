@@ -23,17 +23,34 @@
   },
   {
     "match-type": "glob",
-    "match": "*.mdl",
+    "match": "*.{mdl,gml}",
     "options": {
       "up": "+Z"
     }
   },
   {
     "match-type": "glob",
-    "match": "*.{las,ptx}",
+    "match": "*.{las,ptx,bpf,bin}",
     "options": {
       "up": "+Z",
       "point-size": 5
+    }
+  },
+  {
+    "match-type": "glob",
+    "match": "*.sbet",
+    "options": {
+      "up": "+Z",
+      "point-size": 5,
+      "coloring-mode": "scivis"
+    }
+  },
+  {
+    "match-type": "glob",
+    "match": "*.{csd,qi}",
+    "options": {
+      "point-size": 5,
+      "coloring-mode": "scivis"
     }
   },
   {
