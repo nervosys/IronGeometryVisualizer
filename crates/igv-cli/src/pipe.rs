@@ -26,8 +26,8 @@ pub fn extension_for(bytes: &[u8], hint: Option<&str>) -> Result<String, String>
         return Err(format!("--force-reader: unknown reader '{h}' (see --list-formats)"));
     }
     let head = &bytes[..bytes.len().min(SNIFF_BYTES)];
-    // Native IFC shares STEP's `ISO-10303-21;` magic; distinguish it before `iron_formats::detect` claims STEP.
-    if let Some(ext @ "ifc") = igv_load::sniff_volume_extension(bytes) {
+    // Native IFC shares STEP's `ISO-10303-21;` magic and SLPK uses ZIP; check them before `iron_formats::detect`.
+    if let Some(ext @ ("ifc" | "slpk")) = igv_load::sniff_volume_extension(bytes) {
         return Ok(ext.to_string());
     }
     match iron_formats::detect(head, None) {
@@ -130,6 +130,9 @@ mod tests {
         assert_eq!(extension_for(b"x", Some("exo")).unwrap(), "ex2");
         assert_eq!(extension_for(b"x", Some("ifc")).unwrap(), "ifc");
         assert_eq!(extension_for(b"x", Some("abc")).unwrap(), "abc");
+        assert_eq!(extension_for(b"x", Some("slpk")).unwrap(), "slpk");
+        assert_eq!(extension_for(b"x", Some("vtkhdf")).unwrap(), "vtkhdf");
+        assert_eq!(extension_for(b"x", Some("vdb")).unwrap(), "vdb");
         assert!(extension_for(b"x", Some("nonsense")).is_err());
     }
 
@@ -174,6 +177,13 @@ mod tests {
         assert_eq!(extension_for(b"CDF\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", None).unwrap(), "nc");
         assert_eq!(extension_for(b"Ogawa\xff\x00\x01\x10\x00\x00\x00\x00\x00\x00\x00", None).unwrap(), "abc");
         assert_eq!(extension_for(b"ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\n", None).unwrap(), "ifc");
+        let mut h5 = b"\x89HDF\r\n\x1a\n".to_vec();
+        h5.resize(48, 0);
+        assert_eq!(extension_for(&h5, None).unwrap(), "vtkhdf");
+        let mut vdb = b" BDV\x00\x00\x00\x00".to_vec();
+        vdb.resize(64, 0);
+        assert_eq!(extension_for(&vdb, None).unwrap(), "vdb");
+        assert_eq!(extension_for(b"PK\x03\x04............................3dSceneLayer.json", None).unwrap(), "slpk");
         // A hint overrides the content.
         assert_eq!(extension_for(ASCII_STL, Some("obj")).unwrap(), "obj");
     }

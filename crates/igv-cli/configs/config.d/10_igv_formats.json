@@ -16,7 +16,7 @@
   },
   {
     "match-type": "glob",
-    "match": "*.{vtp,vtu,vtr,vti,vts,vtm,dcm,nc,cdf,ncdf,e,ex2,exo,g}",
+    "match": "*.{vtp,vtu,vtr,vti,vts,vtm,vtkhdf,dcm,nc,cdf,ncdf,e,ex2,exo,g}",
     "options": {
       "coloring-mode": "scivis"
     }
@@ -38,7 +38,7 @@
   },
   {
     "match-type": "glob",
-    "match": "*.sbet",
+    "match": "*.{sbet,slpk}",
     "options": {
       "up": "+Z",
       "point-size": 5,
@@ -59,6 +59,14 @@
     "options": {
       "up": "+Z",
       "camera-direction": "-1,1,-0.5"
+    }
+  },
+  {
+    "match-type": "glob",
+    "match": "*.vdb",
+    "options": {
+      "volume": true,
+      "volume-inverse": true
     }
   }
 ]

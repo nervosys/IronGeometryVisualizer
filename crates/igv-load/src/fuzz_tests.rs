@@ -313,8 +313,8 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     let exts = [
         "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtr", "vts", "vtm", "mhd", "mha",
         "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "bpf", "bin", "csd", "qi", "sbet", "gml", "wrl", "x", "nc",
-        "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "dxf", "step", "usda", "splat", "spz", "3mf", "png", "jpg", "bmp",
-        "tga", "hdr", "webp", "exr", "tif",
+        "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "slpk", "vtkhdf", "vdb", "dxf", "step", "usda", "splat", "spz",
+        "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -436,6 +436,20 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     cyclic_abc.extend_from_slice(&4u64.to_le_bytes());
     cyclic_abc.extend_from_slice(&0u32.to_le_bytes());
     assert!(crate::alembic::load(&dir.join("cyclic.abc"), &cyclic_abc, None).is_err());
+    // Hostile SLPK (bad ZIP / huge entry count), VTKHDF (corrupt HDF5 header), and OpenVDB (huge grid count / bad Blosc).
+    assert!(crate::slpk::load(&dir.join("bad.slpk"), b"PK\x03\x04truncated", None).is_err());
+    let mut hostile_h5 = b"\x89HDF\r\n\x1a\n\x00\x00\x00\x00\x00\x08\x08\x00".to_vec();
+    hostile_h5.resize(80, 0xFF);
+    assert!(crate::vtkhdf::load(&dir.join("bad.vtkhdf"), &hostile_h5, None).is_err());
+    let mut hostile_vdb = b" BDV\x00\x00\x00\x00".to_vec();
+    hostile_vdb.extend_from_slice(&224u32.to_le_bytes());
+    hostile_vdb.extend_from_slice(&4u32.to_le_bytes());
+    hostile_vdb.extend_from_slice(&0u32.to_le_bytes());
+    hostile_vdb.push(1); // has_offsets
+    hostile_vdb.extend_from_slice(&[b'0'; 36]);
+    hostile_vdb.extend_from_slice(&0u32.to_le_bytes()); // 0 file meta
+    hostile_vdb.extend_from_slice(&999_999u32.to_le_bytes()); // huge grid count
+    assert!(crate::vdb::load(&dir.join("bad.vdb"), &hostile_vdb, None, None).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

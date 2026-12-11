@@ -22,12 +22,15 @@ mod netcdf;
 mod nrrd;
 mod physicality;
 mod pointcloud;
+mod slpk;
 mod splats;
 mod stl;
+mod vdb;
 mod vol_common;
 mod vrml;
 mod vti;
 mod vtk;
+mod vtkhdf;
 mod vtm;
 mod weld;
 
@@ -121,6 +124,15 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if alembic::is_alembic_hint(hint) {
         return Some("abc");
     }
+    if slpk::is_slpk_hint(hint) {
+        return Some("slpk");
+    }
+    if vtkhdf::is_vtkhdf_hint(hint) {
+        return Some("vtkhdf");
+    }
+    if vdb::is_vdb_hint(hint) {
+        return Some("vdb");
+    }
     if hint.trim().trim_start_matches('.').eq_ignore_ascii_case("vtm") {
         return Some("vtm");
     }
@@ -168,6 +180,15 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     if ifc::looks_like_ifc(bytes) {
         return Some("ifc");
     }
+    if slpk::looks_like_slpk(bytes) {
+        return Some("slpk");
+    }
+    if vtkhdf::looks_like_hdf5(bytes) {
+        return Some("vtkhdf");
+    }
+    if vdb::looks_like_vdb(bytes) {
+        return Some("vdb");
+    }
     // Use lossy UTF-8 so inline binary `<AppendedData>` (VTK XML) or `LOCAL` binary payloads (MHA) after a short ASCII
     // header do not prevent sniffing.
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
@@ -199,6 +220,7 @@ pub(crate) struct LoadParams {
     pub stl_weld: bool,
     pub skip_soup_weld: bool,
     pub quake_mdl_skin_index: usize,
+    pub vdb_downsampling_factor: Option<f64>,
 }
 
 impl Default for LoadParams {
@@ -211,6 +233,7 @@ impl Default for LoadParams {
             stl_weld: true,
             skip_soup_weld: false,
             quake_mdl_skin_index: 0,
+            vdb_downsampling_factor: None,
         }
     }
 }
@@ -261,6 +284,11 @@ impl LoadParams {
         }
         if let Some(si) = get("QuakeMDL.skin_index").and_then(|s| s.parse::<usize>().ok()) {
             out.quake_mdl_skin_index = si;
+        }
+        if let Some(ds) =
+            get("VDB.downsampling_factor").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
+        {
+            out.vdb_downsampling_factor = Some(ds);
         }
         out
     }
@@ -413,6 +441,18 @@ impl ConverterLoader {
         if forced.is_some_and(alembic::is_alembic_hint) || (forced.is_none() && alembic::is_alembic_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return alembic::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(slpk::is_slpk_hint) || (forced.is_none() && slpk::is_slpk_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return slpk::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(vtkhdf::is_vtkhdf_hint) || (forced.is_none() && vtkhdf::is_vtkhdf_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return vtkhdf::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(vdb::is_vdb_hint) || (forced.is_none() && vdb::is_vdb_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return vdb::load(path, &bytes, forced, params.vdb_downsampling_factor);
         }
         if let Some(hint) = forced {
             if let Some((fmt_name, fmt)) = img::format_for_hint(hint) {
@@ -725,6 +765,24 @@ impl Loader for ConverterLoader {
                 extensions: vec!["abc".into()],
                 carries: "Alembic Ogawa meshes, curves, cameras, and animations".into(),
                 animation_support: AnimationSupport::Unique,
+            },
+            FormatInfo {
+                name: "Esri SLPK".into(),
+                extensions: vec!["slpk".into()],
+                carries: "I3S Scene Layer Package point clouds (LEPCC XYZ & attributes)".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "VTKHDF".into(),
+                extensions: vec!["vtkhdf".into()],
+                carries: "HDF5 VTK PolyData, UnstructuredGrid, ImageData, AMR, and temporal Steps".into(),
+                animation_support: AnimationSupport::Unique,
+            },
+            FormatInfo {
+                name: "OpenVDB".into(),
+                extensions: vec!["vdb".into()],
+                carries: "Sparse 3D float/half-float volumes and PointDataGrid clouds".into(),
+                animation_support: AnimationSupport::None,
             },
             FormatInfo {
                 name: "FluidX3D binary VTK".into(),
@@ -1760,5 +1818,63 @@ mod f3d_parity_tests {
 
         assert!(loader.load(&root.join("invalid.abc")).is_err());
         assert!(loader.load(&root.join("invalid_truncated.abc")).is_err());
+    }
+
+    #[test]
+    fn batch16_slpk_vtkhdf_and_vdb_fixtures() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data");
+        if !root.is_dir() {
+            return;
+        }
+        let loader = ConverterLoader::new();
+
+        // 1. Esri SLPK (SMALL_AUTZEN_LAS_All.slpk): 106 LEPCC points + Elevation, INTENSITY, CLASS_CODE.
+        let slpk = loader.load(&root.join("SMALL_AUTZEN_LAS_All.slpk")).unwrap();
+        assert_eq!(slpk.points.len(), 1);
+        assert_eq!(slpk.points[0].positions.len(), 106);
+        assert!(slpk.points[0].scalars.iter().any(|s| s.name == "Elevation"));
+        assert!(slpk.points[0].scalars.iter().any(|s| s.name == "INTENSITY"));
+        assert!(slpk.points[0].scalars.iter().any(|s| s.name == "CLASS_CODE"));
+
+        // 2. VTKHDF: blob.vtkhdf (animated PolyData + SpatioTemporalHarmonics),
+        //    pdc_sphere_cone.vtkhdf (PartitionedDataSetCollection), amr.vtkhdf (OverlappingAMR).
+        let mut blob = loader.load(&root.join("blob.vtkhdf")).unwrap();
+        assert_eq!(blob.meshes.len(), 1);
+        assert_eq!(blob.meshes[0].positions.len(), 842);
+        assert!(blob.meshes[0].scalars.iter().any(|s| s.name == "SpatioTemporalHarmonics"));
+        assert!(!blob.morphs.is_empty(), "blob.vtkhdf must attach Steps morph animation");
+        assert_eq!(blob.animations.len(), 1);
+        let bp0 = blob.meshes[0].positions.clone();
+        assert!(blob.evaluate_animation(&[0], 0.5));
+        assert_ne!(bp0, blob.meshes[0].positions, "blob.vtkhdf must animate across Steps");
+
+        let pdc = loader.load(&root.join("pdc_sphere_cone.vtkhdf")).unwrap();
+        assert_eq!(pdc.meshes.len(), 2, "pdc_sphere_cone.vtkhdf should load Sphere1 + Cone1");
+        assert!(pdc.meshes.iter().any(|m| m.normals.is_some()));
+
+        let amr = loader.load(&root.join("amr.vtkhdf")).unwrap();
+        assert_eq!(amr.meshes.len(), 3, "amr.vtkhdf should load 1 Level0 + 2 Level1 boxes");
+        assert!(amr.meshes[0].scalars.iter().any(|s| s.name == "Gaussian-Pulse"));
+
+        // 3. OpenVDB: icosahedron.vdb (level-set HalfFloat ImageVolume + VDB.downsampling_factor),
+        //    sphere_points.vdb (Blosc-LZ4 PointDataGrid with 9,802 points on unit sphere).
+        let ico = loader.load(&root.join("icosahedron.vdb")).unwrap();
+        assert_eq!(ico.image_volumes.len(), 1);
+        assert_eq!(ico.image_volumes[0].dims, [143, 149, 165]);
+        let ivals = &ico.image_volumes[0].scalars[0].values;
+        assert!(ivals[0] > 0.0, "icosahedron.vdb exterior corner must be +bg, got {}", ivals[0]);
+        let center_idx = 71 + 143 * (74 + 149 * 82);
+        assert!(ivals[center_idx] < 0.0, "icosahedron.vdb interior center must be -bg, got {}", ivals[center_idx]);
+        let mut ds_opts = BTreeMap::new();
+        ds_opts.insert("VDB.downsampling_factor".into(), "0.1".into());
+        let ico_ds = loader.load_with_options(&root.join("icosahedron.vdb"), None, &ds_opts).unwrap();
+        assert_eq!(ico_ds.image_volumes[0].dims, [14, 15, 17]);
+
+        let sp = loader.load(&root.join("sphere_points.vdb")).unwrap();
+        assert_eq!(sp.points.len(), 1);
+        assert_eq!(sp.points[0].positions.len(), 9802);
+        // Verify points lie on the unit sphere (radius ~= 1.0).
+        let r0 = glam::Vec3::from(sp.points[0].positions[0]).length();
+        assert!((r0 - 1.0).abs() < 0.02, "expected sphere radius ~1.0, got {r0}");
     }
 }
