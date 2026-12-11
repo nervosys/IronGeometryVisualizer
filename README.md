@@ -4,7 +4,7 @@ A fast, lightweight, agent-first 3D file viewer in Rust. It reimplements what F3
 loads files through [IronGeometryConverter](../IronGeometryConverter), renders with physically based
 raster shading on any GPU, adds real-time path tracing on NVIDIA RTX, and plugs into the Physicality suite.
 
-Status: early (0.1). F3D parity (see [docs/F3D_PARITY.md](docs/F3D_PARITY.md)): **96%** options (125/130 mapped, 1 partial), **100%** interactions (76/76 mapped), **100%** commands (47/47 mapped), and **83%** formats (44/53: 21 via converter + 23 via `igv-load`, including all 6 VTK XML formats, all 3 medical formats, and 8/9 PDAL lidar formats). See [PLAN.md](PLAN.md) for the roadmap.
+Status: early (0.1). F3D parity (see [docs/F3D_PARITY.md](docs/F3D_PARITY.md)): **96%** options (125/130 mapped, 1 partial), **100%** interactions (76/76 mapped), **100%** commands (47/47 mapped), and **91%** formats (48/53: 21 via converter + 27 via `igv-load`, including all 6 VTK XML formats, NetCDF-3, EXODUS II, IFC, Alembic Ogawa, all 3 medical formats, and 8/9 PDAL lidar formats). See [PLAN.md](PLAN.md) for the roadmap.
 
 ## Use
 
@@ -51,7 +51,7 @@ commands. Planar datasets open as surfaces. The `calculate` command can derive f
 `report` with named boundary meshes to get area, field means, signed flux, or a difference between patches.
 Run `igv --describe` for command names and parameters.
 
-`-v` (`--volume`) renders 3D volumes directly on the GPU: regular image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`)
+`-v` (`--volume`) renders 3D volumes directly on the GPU: regular image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.nc`/`.cdf`/`.ncdf`)
 upload directly to a 3D texture and automatically hide their outer shell mesh so the interior is visible immediately,
 while unstructured tetrahedra are resampled onto a regular grid and ray marched. Colour comes from the colormap and
 transparency from F3D's opacity ramp (`-i` inverts it, `--volume-opacity-map` and `--volume-opacity-file` replace it).

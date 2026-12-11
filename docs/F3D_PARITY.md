@@ -25,7 +25,7 @@ Sources (read-only):
 | 1. Options (`03-OPTIONS.md`) | 130 | 125 | 1 | 4 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 76 | 0 | 0 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 44 supported (`yes`: 21 converter + 23 via `igv-load`) | — | 9 not supported (`no`) |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 48 supported (`yes`: 21 converter + 27 via `igv-load`) | — | 5 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 23 | 1 | 0 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 11 | 0 | 0 |
 
@@ -370,16 +370,16 @@ layer); both are listed.
 
 ## 4. Formats (`02-SUPPORTED_FORMATS.md`)
 
-Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `dicom`, `mdl`, `pointcloud`, `lidar_bin`, `citygml`, `vrml`, `directx`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
-`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm`, `.vti`, `.vtr`, `.vts`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` (TerraScan), `.csd`, `.qi`, `.sbet`, `.gml`, `.wrl`/`.vrml`, `.x`, and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
+Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `dicom`, `mdl`, `pointcloud`, `lidar_bin`, `citygml`, `vrml`, `directx`, `netcdf`, `exodus`, `ifc`, `alembic`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
+`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm`, `.vti`, `.vtr`, `.vts`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` (TerraScan), `.csd`, `.qi`, `.sbet`, `.gml`, `.wrl`/`.vrml`, `.x`, `.nc`/`.cdf`/`.ncdf` (NetCDF-3), `.e`/`.ex2`/`.exo`/`.g` (EXODUS II), `.ifc` (IFC2x3/IFC4), `.abc` (Alembic Ogawa), and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
 
 | Format | Extensions | F3D plugin | igv / IronGeometryConverter support | Phase |
 |---|---|---|---|---|
 | Legacy VTK | `.vtk` | `native` | yes (`VtkLegacy`) | 1 |
 | VTK XML | `.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm` | `native` | yes (all 6: `.vtp`, `.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`) | 1 |
 | VTKHDF | `.vtkhdf` | `hdf` | no | 8 |
-| EXODUS II | `.e`, `.ex2`, `.exo`, `.g` | `hdf` | no | 8 |
-| NetCDF | `.nc`, `.cdf`, `.ncdf` | `hdf` | no | 8 |
+| EXODUS II | `.e`, `.ex2`, `.exo`, `.g` | `hdf` | yes (`igv-load/src/exodus.rs`, NetCDF-3 EXODUS II HEX/TET/WEDGE/PYRAMID/QUAD/TRI meshes, boundary shell, 3D `VolumeMesh`, nodal & element fields) | 8 |
+| NetCDF | `.nc`, `.cdf`, `.ncdf` | `hdf` | yes (`igv-load/src/netcdf.rs`, NetCDF-3 Classic & 64-bit Offset 2D/3D gridded `ImageVolume` & surface shells; Exodus `.nc` auto-delegation) | 8 |
 | Polygon File Format | `.ply` | `native` | yes (`PlyAscii`, `PlyBinary`) | 1 |
 | Standard Triangle Language | `.stl` | `native` | yes (`StlAscii`, `StlBinary`) | 1 |
 | DICOM | `.dcm` | `native` | yes (`igv-load/src/dicom.rs`, uncompressed 8/16-bit MONOCHROME1/2 & RGB, 2D slice & multi-frame 3D `ImageVolume`) | 8 |
@@ -401,7 +401,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | OpenCASCADE BRep | `.brep` | `occt` | yes (`OcctBrep`, detected by content; exact B-reps, CAD colours; also `.brp`) | 1 |
 | FreeCAD | `.FCStd` | `occt` | yes (`FreeCad`, the converter's own port; exact B-reps, CAD colours; F3D's test data has no sample) | 1 |
 | OpenCASCADE XBF | `.xbf` | `occt` | no | 8 |
-| Alembic | `.abc` | `alembic` | no | 8 |
+| Alembic | `.abc` | `alembic` | yes (`igv-load/src/alembic.rs`, Ogawa `IXform` hierarchy & TRS animation, `IPolyMesh`/`ISubD` with UVs/normals/morph animation, `ICurves`, `IPoints`, `ICamera`) | 8 |
 | Wavefront OBJ | `.obj` | `native` | yes (`Obj`) | 1 |
 | glTF 2.0 | `.gltf` | `native` | yes (`Gltf`) | 1 |
 | glTF 2.0 binary | `.glb` | `native` | yes (`Glb`) | 1 |
@@ -416,7 +416,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | 3D Manufacturing Format | `.3mf` | `assimp` | yes (`ThreeMf`) | 1 |
 | Universal Scene Description | `.usd`, `.usda`, `.usdc`, `.usdz` | `usd` | yes (`Usda` ASCII, geometry only; binary `.usdc`/`.usdz`/`.usd` as `UsdBinary`: meshes, Xform hierarchy, UsdPreviewSurface materials, GeomSubset materials, textures read from the `.usdz` package; any build). Texture V is flipped for both; Z-up stages use the stage's up axis; materials are drawn double-sided as F3D does | 1 |
 | VDB | `.vdb` | `vdb` | no | 8 |
-| Industry Foundation Classes | `.ifc` | `webifc` | no | 8 |
+| Industry Foundation Classes | `.ifc` | `webifc` | yes (`igv-load/src/ifc.rs`, IFC2x3/IFC4 STEP placements, B-reps, face/polygonal sets, extrusions, half-space boolean clipping, mapped items & surface styles) | 8 |
 | 3D Gaussian splatting | `.splat` | `native` | yes (`Splat`) | 1 |
 | Compressed 3D Gaussian splatting | `.spz` | `native` | yes (`Spz`) | 1 |
 | LASer lidar | `.las`, `.laz` | `pdal` | yes for `.las` (`igv-load/src/pointcloud.rs`, uncompressed LAS 1.0–1.4, RGB, Intensity, Classification); no for `.laz` | 8 |
