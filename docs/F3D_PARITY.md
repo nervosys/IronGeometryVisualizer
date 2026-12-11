@@ -25,7 +25,7 @@ Sources (read-only):
 | 1. Options (`03-OPTIONS.md`) | 130 | 125 | 1 | 4 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 76 | 0 | 0 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 31 supported (`yes`: 21 converter + 10 via `igv-load`) | — | 22 not supported (`no`) |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 36 supported (`yes`: 21 converter + 15 via `igv-load`) | — | 17 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 23 | 1 | 0 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 11 | 0 | 0 |
 
@@ -325,7 +325,7 @@ layer); both are listed.
 | `reset option.name` | Reset an option to its default | `reset` (F3D name or igv key) | 2 | mapped |
 | `clear` | Clear the console | `clear` typed in the app console clears its scrollback; in a command script it does nothing. igv's own `clear` command (empties the scene) is `remove_file_groups` there and stays `clear` in the JSON interface (note 18) | 5 | mapped |
 | `print option.name` | Print one option's value | `print` | 2 | mapped |
-| `set_reader_option Reader.option value` | Set a reader option | `set_reader_option` command, F3D script, and `-D Reader.option=value` (applied to `OCCT.linear_deflection`/`angular_deflection`/`relative_deflection`/`read_wire`, `IGV.surface_samples`/`curve_samples`, `STL.weld`, and stored for all `Reader.option` keys) | 8 | mapped |
+| `set_reader_option Reader.option value` | Set a reader option | `set_reader_option` command, F3D script, and `-D Reader.option=value` (applied to `OCCT.linear_deflection`/`angular_deflection`/`relative_deflection`/`read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`/`curve_samples`, `STL.weld`, and stored for all `Reader.option` keys) | 8 | mapped |
 | `cycle_anti_aliasing` | Cycle anti-aliasing mode | `cycle_anti_aliasing` (none, fxaa, ssaa, taa) | 3 | mapped |
 | `cycle_animation` | Cycle the animation index | `cycle_animation` (cycles `0..N-1`, `all` (`-1`), `none`; key W) | 5 | mapped |
 | `cycle_coloring field/array/component` | Cycle colouring | `cycle_coloring` `{target}` (see note 20) | 6 | mapped |
@@ -370,19 +370,19 @@ layer); both are listed.
 
 ## 4. Formats (`02-SUPPORTED_FORMATS.md`)
 
-Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
-`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm` multiblock manifests, `.vti` VTK ImageData, `.mhd`/`.mha` MetaImage, `.nrrd`/`.nhdr` NRRD, and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
+Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `dicom`, `mdl`, `pointcloud`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
+`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm`, `.vti`, `.vtr`, `.vts`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`, and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
 
 | Format | Extensions | F3D plugin | igv / IronGeometryConverter support | Phase |
 |---|---|---|---|---|
 | Legacy VTK | `.vtk` | `native` | yes (`VtkLegacy`) | 1 |
-| VTK XML | `.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm` | `native` | yes for `.vtp`, `.vtu` (`VtkPolyData`, `VtkUnstructured`), `.vti` (`igv-load/src/vti.rs`, direct 3D image volume + shell mesh), and `.vtm` (`igv-load`); no for `.vtr`, `.vts` | 1 |
+| VTK XML | `.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm` | `native` | yes (all 6: `.vtp`, `.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`) | 1 |
 | VTKHDF | `.vtkhdf` | `hdf` | no | 8 |
 | EXODUS II | `.e`, `.ex2`, `.exo`, `.g` | `hdf` | no | 8 |
 | NetCDF | `.nc`, `.cdf`, `.ncdf` | `hdf` | no | 8 |
 | Polygon File Format | `.ply` | `native` | yes (`PlyAscii`, `PlyBinary`) | 1 |
 | Standard Triangle Language | `.stl` | `native` | yes (`StlAscii`, `StlBinary`) | 1 |
-| DICOM | `.dcm` | `native` | no | 8 |
+| DICOM | `.dcm` | `native` | yes (`igv-load/src/dicom.rs`, uncompressed 8/16-bit MONOCHROME1/2 & RGB, 2D slice & multi-frame 3D `ImageVolume`) | 8 |
 | NRRD | `.nrrd`, `.nhdr` | `native` | yes (`igv-load/src/nrrd.rs`, 2D RGB/scalar images and 3D volumes, raw/ascii/gzip, attached/detached) | 8 |
 | MetaHeader MetaIO | `.mhd`, `.mha` | `native` | yes (`igv-load/src/metaimage.rs`, 2D/3D MetaImage, raw/ascii/zlib, `LOCAL` or sibling data) | 8 |
 | Tag Image File Format 2D/3D | `.tif`, `.tiff` | `native` | yes (2D via `igv-load/src/img.rs`, unlit aspect-correct quad) | 8 |
@@ -393,9 +393,9 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | HDR Radiance Image | `.hdr` | `native` | yes (`igv-load/src/img.rs`, tone-mapped quad; Drop sets HDRI, Ctrl+Drop opens as scene) | 8 |
 | WebP Image | `.webp` | `native` | yes (`igv-load/src/img.rs`, unlit aspect-correct quad with alpha) | 8 |
 | OpenEXR Image | `.exr` | `native` | yes (`igv-load/src/img.rs`, tone-mapped quad; Drop sets HDRI, Ctrl+Drop opens as scene) | 8 |
-| QuakeMDL | `.mdl` | `native` | no | 8 |
+| QuakeMDL | `.mdl` | `native` | yes (`igv-load/src/mdl.rs`, `IDPO` v6, single/group skins, `QuakeMDL.skin_index`, frame morph animation clips) | 8 |
 | CityGML | `.gml` | `native` | no | 8 |
-| Point Cloud | `.pts` | `native` | no (`Xyz` is plain XYZ; `.pts` routes to it by extension only) | 8 |
+| Point Cloud | `.pts` | `native` | yes (`igv-load/src/pointcloud.rs`, ASCII count header, XYZ + optional intensity & RGB) | 8 |
 | STEP | `.step`, `.stp`, `.stpnc`, `.p21`, `.210` | `occt` | yes (`Step`; `.step`, `.stp`, `.p21` only) | 1 |
 | IGES | `.iges`, `.igs` | `occt` | yes (`Iges`; the converter's own reader, every build) | 1 |
 | OpenCASCADE BRep | `.brep` | `occt` | yes (`OcctBrep`, detected by content; exact B-reps, CAD colours; also `.brp`) | 1 |
@@ -419,12 +419,12 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | Industry Foundation Classes | `.ifc` | `webifc` | no | 8 |
 | 3D Gaussian splatting | `.splat` | `native` | yes (`Splat`) | 1 |
 | Compressed 3D Gaussian splatting | `.spz` | `native` | yes (`Spz`) | 1 |
-| LASer lidar | `.las`, `.laz` | `pdal` | no | 8 |
+| LASer lidar | `.las`, `.laz` | `pdal` | yes for `.las` (`igv-load/src/pointcloud.rs`, uncompressed LAS 1.0–1.4, RGB, Intensity, Classification); no for `.laz` | 8 |
 | Binary Point File | `.bpf` | `pdal` | no | 8 |
 | TerraScan binary | `.bin` | `pdal` | no | 8 |
 | Optech Corrected Sensor Data | `.csd` | `pdal` | no | 8 |
 | Point Cloud Data | `.pcd` | `pdal` | yes (`Pcd`, ASCII) | 1 |
-| Leica Cyclone | `.ptx` | `pdal` | no | 8 |
+| Leica Cyclone | `.ptx` | `pdal` | yes (`igv-load/src/pointcloud.rs`, multi-scan registered PTX with 4x4 transform, intensity & RGB) | 8 |
 | Airborne Topographic Mapper QFIT | `.qi` | `pdal` | no | 8 |
 | Smoothed Best Estimate of Trajectory | `.sbet` | `pdal` | no | 8 |
 | Esri Scene Layer Package | `.slpk` | `pdal` | no | 8 |
@@ -473,7 +473,7 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 | Piping | 03, 02 | stdin with `-` (needs `--force-reader` on older VTK), stdout with `--output=-` | 1 | mapped |
 | HDRI cache | 03 | Cache dir `%LOCALAPPDATA%\igv\hdri_cache`, `$XDG_CACHE_HOME/igv/hdri_cache`, `~/Library/Caches/igv/hdri_cache` (`IGVHDRI1` SH9 + prefiltered cubemap mips; disable via `IGV_NO_HDRI_CACHE`) | 3 | mapped |
 | Screenshot directories | 04 | Default `%USERPROFILE%\Pictures\F3D`, `$XDG_PICTURES_DIR` or `~/F3D` | 1 | mapped |
-| Reader options | 02 | Per-reader `-D`/`set_reader_option`: `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `IGV.surface_samples`, `IGV.curve_samples`, `STL.weld`, plus generic `Reader.option` storage forwarded to `Loader::load_with_options` | 8 | mapped |
+| Reader options | 02 | Per-reader `-D`/`set_reader_option`: `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, `STL.weld`, plus generic `Reader.option` storage forwarded to `Loader::load_with_options` | 8 | mapped |
 | Rendering precedence | 03 | Raytracing overrides volume, which overrides point sprites (RTX skips volumes; active `--volume` suppresses `--point-sprites` on wgpu, noted in `FrameMeta`) | 6 | mapped |
 | Colour space | 03 | Colour options are sRGB, converted to linear internally (`srgb_to_linear` in `igv-cli/src/main.rs` and `Conv::Srgb3`/`Conv::SrgbBackground` in `igv-command/src/optmap.rs`; overlay `--font-color`/`--backdrop-color` stay display sRGB) | 1 | mapped |
 | CLI option syntax | 03 | `--opt=true/false` (and `1/0/yes/no/on/off`) across all CLI boolean and mode flags (`Option<bool>` with `require_equals = true`), implicit values (`-y`, `-a`, `-t`, `-p`, `--point-sprites`, `--verbose`), short-flag clustering (`-gx`, `-scy`), `-D`/`-R` syntax, and F3D `--opt value` pitfall; `--flag=false` overrides config files while `!` imperative config still wins | 1 | mapped |
@@ -597,3 +597,8 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - `igv_scene::ImageVolume` (`Scene::image_volumes`) stores regular 3D grids (`dims`, `origin`, `spacing`, `scalars`, optional `shell_mesh`) alongside `Scene::volumes`; `image_volume_grid` copies directly when dimensions fit `volume_resolution` and trilinearly downsamples when larger (supporting both point and cell arrays). `igv-render-wgpu` uploads `ImageVolume` directly to the `Rg16Float` 3D texture (sync and background worker) and hides `shell_mesh` instances automatically whenever volume rendering is active.
     - `igv-load` implements native readers for MetaImage (`.mhd`/`.mha`, `LOCAL` + sibling raw, ASCII/binary, zlib), NRRD (`.nrrd`/`.nhdr`, `NRRD0001`..`NRRD0005`, `raw`/`ascii`/`gzip`, `little`/`big`, 2D RGB images + 3D volumes), and VTK XML ImageData (`.vti`, ASCII/binary/appended raw & base64, `vtkZLibDataCompressor` split-base64 headers, `UInt32`/`UInt64` headers, `PointData`/`CellData` with active `Scalars="..."` ordering), all wired into `--list-readers`, `--force-reader`, `.vtm` manifests, stdin piping (`igv -`), and the native file dialog.
     - `igv_scene::AnimationSupport` (`none`/`unique`/`single`/`multi`) is populated on every `FormatInfo` (matching F3D `02-SUPPORTED_FORMATS.md`) and `mixed_animation_support_warning` emits a warning to logs, `scene.provenance`, and `open` JSON (`animation_warning`) whenever a multi-file group mixes `SINGLE` and non-`SINGLE` animated files.
+30. **Structured VTK XML (`.vtr`/`.vts`), DICOM (`.dcm`), Quake MDL (`.mdl`), and Lidar/Point Clouds (`.pts`/`.ptx`/`.las`).**
+    - `igv-load/src/vti.rs` now handles all three structured VTK XML types (`ImageData` `.vti`, `RectilinearGrid` `.vtr`, `StructuredGrid` `.vts`) with both `vtkZLibDataCompressor` and `vtkLZMADataCompressor` (`lzma-rs`, already in `Cargo.lock`), fixing exact-block-multiple `last_block_size == 0` headers; `.vtr` and `.vts` emit both outward-wound outer boundary meshes and tetrahedralized `VolumeMesh` cells (`Scene::volumes`) for `-v` volume rendering and CFD filters, completing 100% of the VTK XML row (`.vtp`, `.vtu`, `.vtr`, `.vti`, `.vts`, `.vtm`).
+    - `igv-load/src/dicom.rs` reads Part-10 and raw uncompressed DICOM (`.dcm`) in Explicit/Implicit VR LE and Explicit VR BE, 8/16-bit signed/unsigned `MONOCHROME1`/`MONOCHROME2`/`RGB`, `RescaleSlope`/`Intercept`, `PixelSpacing`, and multi-frame 3D `ImageVolume` stacks, completing 100% of Medical formats (`DICOM`, `NRRD`, `MetaImage`).
+    - `igv-load/src/mdl.rs` reads Quake 1 `IDPO` v6 `.mdl` models with single/group skins, `QuakeMDL.skin_index` reader option, Quake 256-color palette decoding, seam UV splitting, outward CCW winding, and `MorphBinding` + named `AnimationClip` tracks (`AnimationSupport::Single`).
+    - `igv-load/src/pointcloud.rs` reads `.pts` (count-header ASCII), `.ptx` (Leica Cyclone multi-scan registered grids with 4x4 transforms), and uncompressed ASPRS `.las` 1.0–1.4 (preserving UTM precision via `PointData::origin`, linear RGB `colors`, `Intensity`, `Classification`, and `NormalizedColor`). All formats wire into `--list-readers`, `--force-reader`, stdin piping/sniffing (`pipe.rs`), `10_igv_formats.json`, and the native file dialog.

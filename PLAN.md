@@ -343,11 +343,11 @@ From the todo rows in `docs/F3D_PARITY.md` sections 1–3.
         step-length correction. With translucent meshes the volume joins the weighted blended OIT as one layer.
         `-v` forces colouring (first array), V runs `toggle_volume_rendering`, I toggles `volume_inverse` (the
         info panel moved to Shift + I). Golden `cfd_volume`, `cfd_volume_inverse`.
-  - [x] Image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`): `igv_scene::ImageVolume` (`Scene::image_volumes`) and
-        native `igv-load` readers (`vti.rs`, `metaimage.rs`, `nrrd.rs`) skip tetrahedron resampling and upload regular
-        3D grids directly to the `Rg16Float` 3D texture (trilinearly downsampling only above `volume_resolution`), while
-        auto-hiding the 6-face outer `shell_mesh` under `-v`. Stdin piping (`igv -`) sniffs `.nrrd`, `.vti`, and `.mha`.
-        DICOM and VDB remain todo.
+  - [x] Image volumes (`.vti`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, multi-frame `.dcm`): `igv_scene::ImageVolume`
+        (`Scene::image_volumes`) and native `igv-load` readers (`vti.rs`, `metaimage.rs`, `nrrd.rs`, `dicom.rs`) skip
+        tetrahedron resampling and upload regular 3D grids directly to the `Rg16Float` 3D texture (trilinearly
+        downsampling only above `volume_resolution`), while auto-hiding the 6-face outer `shell_mesh` under `-v`. Stdin
+        piping (`igv -`) sniffs `.nrrd`, `.vti`, `.vtr`, `.vts`, `.mha`, `.dcm`, `.mdl`, and `.las`. OpenVDB remains todo.
   - [ ] RTX: volumes are not drawn there (F3D also gives ray tracing precedence over volume rendering); the frame
         notes it and the backend logs it once.
   - [ ] Differences from F3D: unstructured surfaces stay drawn with `-v` (while regular image-volume outer shells hide
@@ -508,13 +508,13 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [x] Images as scenes or backgrounds: PNG, JPEG, BMP, TGA, HDR, WebP, EXR, TIFF (`igv-load/src/img.rs` loads all 8 as
       unlit aspect-correct textured quads with alpha blending and HDR/EXR tone compression, wired into `--list-readers`,
       `--force-reader`, stdin sniffing, and the native file dialog; `.hdr`/`.exr` and Shift+Drop set HDRI backgrounds).
-- [~] VTK: `.vti` (VTK XML ImageData, ASCII/binary/appended/zlib) done in `igv-load/src/vti.rs`; VTKHDF, `.vtr`, `.vts`, Exodus II, and NetCDF remain todo.
-- [~] Medical: NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip, 2D RGB + 3D volume) and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib, `LOCAL`/sibling) done in `igv-load`; DICOM remains todo.
-- [ ] Meshes and scenes: VRML, DirectX `.x`, QuakeMDL, Alembic, Draco and CityGML.
+- [~] VTK: all 6 VTK XML formats done (`.vtp`/`.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`); VTKHDF, Exodus II, and NetCDF remain todo.
+- [x] Medical: DICOM (`.dcm`, uncompressed 8/16-bit 2D/3D), NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip), and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib) all done natively in `igv-load`.
+- [~] Meshes and scenes: QuakeMDL (`.mdl`, skins, `QuakeMDL.skin_index`, vertex morph animation clips) done in `igv-load/src/mdl.rs`; VRML, DirectX `.x`, Alembic, Draco and CityGML remain todo.
 - [ ] CAD and BIM: OCCT XBF and IFC.
-- [ ] Point clouds: LAS and LAZ, PTX, BPF, TerraScan, CSD, QFIT, SBET, plus E57 and PTS.
+- [~] Point clouds: `.pts`, `.ptx` (Leica Cyclone), and uncompressed `.las` 1.0–1.4 done in `igv-load/src/pointcloud.rs`; LAZ, BPF, TerraScan, CSD, QFIT, SBET, and E57 remain todo.
 - [ ] Other: OpenVDB and Esri SLPK.
-- [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
+- [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
 - [ ] Re-check the Rhino, PVZ, FCStd and ACIS loaders against real-world files once samples exist (M3).
 
 ### M11: distribution (phase 9)
