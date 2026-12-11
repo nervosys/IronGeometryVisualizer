@@ -25,7 +25,7 @@ Sources (read-only):
 | 1. Options (`03-OPTIONS.md`) | 130 | 125 | 1 | 4 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 76 | 0 | 0 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 36 supported (`yes`: 21 converter + 15 via `igv-load`) | — | 17 not supported (`no`) |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 44 supported (`yes`: 21 converter + 23 via `igv-load`) | — | 9 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 23 | 1 | 0 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 11 | 0 | 0 |
 
@@ -370,8 +370,8 @@ layer); both are listed.
 
 ## 4. Formats (`02-SUPPORTED_FORMATS.md`)
 
-Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `dicom`, `mdl`, `pointcloud`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
-`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm`, `.vti`, `.vtr`, `.vts`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`, and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
+Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm`, `vti`, `metaimage`, `nrrd`, `dicom`, `mdl`, `pointcloud`, `lidar_bin`, `citygml`, `vrml`, `directx`, `img`) loads the format. Converter variants: `StlAscii`/`StlBinary`, `PlyAscii`/`PlyBinary`,
+`Obj`, `Off`, `Gltf`, `Glb`, `Dxf`, `Step`, `Usda` (ASCII USD), `Pcd` (ASCII), `ThreeMf`, `Splat`, `Spz`, `Iges`, `UsdBinary`, `OcctBrep`, `FreeCad`, `Collada`, `ThreeDs`, `Fbx`, `VtkLegacy`, `VtkPolyData` and `VtkUnstructured`; `igv-load` adds `.vtm`, `.vti`, `.vtr`, `.vts`, `.mhd`/`.mha`, `.nrrd`/`.nhdr`, `.dcm`, `.mdl`, `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` (TerraScan), `.csd`, `.qi`, `.sbet`, `.gml`, `.wrl`/`.vrml`, `.x`, and 8 2D image formats (`PNG`, `JPEG`, `BMP`, `TGA`, `HDR`, `WebP`, `EXR`, `TIFF`). `Xyz` and `Igx` have no F3D row.
 
 | Format | Extensions | F3D plugin | igv / IronGeometryConverter support | Phase |
 |---|---|---|---|---|
@@ -394,7 +394,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | WebP Image | `.webp` | `native` | yes (`igv-load/src/img.rs`, unlit aspect-correct quad with alpha) | 8 |
 | OpenEXR Image | `.exr` | `native` | yes (`igv-load/src/img.rs`, tone-mapped quad; Drop sets HDRI, Ctrl+Drop opens as scene) | 8 |
 | QuakeMDL | `.mdl` | `native` | yes (`igv-load/src/mdl.rs`, `IDPO` v6, single/group skins, `QuakeMDL.skin_index`, frame morph animation clips) | 8 |
-| CityGML | `.gml` | `native` | no | 8 |
+| CityGML | `.gml` | `native` | yes (`igv-load/src/citygml.rs`, ear-clipped 3D building polygons + `X3DMaterial`, UTM precision via `origin`) | 8 |
 | Point Cloud | `.pts` | `native` | yes (`igv-load/src/pointcloud.rs`, ASCII count header, XYZ + optional intensity & RGB) | 8 |
 | STEP | `.step`, `.stp`, `.stpnc`, `.p21`, `.210` | `occt` | yes (`Step`; `.step`, `.stp`, `.p21` only) | 1 |
 | IGES | `.iges`, `.igs` | `occt` | yes (`Iges`; the converter's own reader, every build) | 1 |
@@ -407,12 +407,12 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | glTF 2.0 binary | `.glb` | `native` | yes (`Glb`) | 1 |
 | Draco | `.drc` | `draco` | no | 8 |
 | Autodesk 3D Studio | `.3ds` | `native` | yes (`ThreeDs`) | 1 |
-| VRML | `.wrl`, `.vrml` | `native` | no | 8 |
+| VRML | `.wrl`, `.vrml` | `native` | yes (`igv-load/src/vrml.rs`, VRML 2.0/97 scene graphs, `DEF`/`USE`, `Transform`, `Material`, `IndexedFaceSet` & primitives) | 8 |
 | Autodesk Filmbox | `.fbx` | `assimp` | yes (`Fbx`) | 1 |
 | COLLADA | `.dae` | `assimp` | yes (`Collada`) | 1 |
 | Object File Format | `.off` | `assimp` | yes (`Off`) | 1 |
 | Drawing Exchange Format | `.dxf` | `assimp` | yes (`Dxf`) | 1 |
-| DirectX | `.x` | `assimp` | no | 8 |
+| DirectX | `.x` | `assimp` | yes (`igv-load/src/directx.rs`, ASCII `xof txt`, `Frame` hierarchy, `Mesh`, `SkinWeights` LBS + `--armature`, `AnimationSet`) | 8 |
 | 3D Manufacturing Format | `.3mf` | `assimp` | yes (`ThreeMf`) | 1 |
 | Universal Scene Description | `.usd`, `.usda`, `.usdc`, `.usdz` | `usd` | yes (`Usda` ASCII, geometry only; binary `.usdc`/`.usdz`/`.usd` as `UsdBinary`: meshes, Xform hierarchy, UsdPreviewSurface materials, GeomSubset materials, textures read from the `.usdz` package; any build). Texture V is flipped for both; Z-up stages use the stage's up axis; materials are drawn double-sided as F3D does | 1 |
 | VDB | `.vdb` | `vdb` | no | 8 |
@@ -420,13 +420,13 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | 3D Gaussian splatting | `.splat` | `native` | yes (`Splat`) | 1 |
 | Compressed 3D Gaussian splatting | `.spz` | `native` | yes (`Spz`) | 1 |
 | LASer lidar | `.las`, `.laz` | `pdal` | yes for `.las` (`igv-load/src/pointcloud.rs`, uncompressed LAS 1.0–1.4, RGB, Intensity, Classification); no for `.laz` | 8 |
-| Binary Point File | `.bpf` | `pdal` | no | 8 |
-| TerraScan binary | `.bin` | `pdal` | no | 8 |
-| Optech Corrected Sensor Data | `.csd` | `pdal` | no | 8 |
+| Binary Point File | `.bpf` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, BPF v1–v3, interleaved/non-interleaved, raw/zlib, Intensity & RGB) | 8 |
+| TerraScan binary | `.bin` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, `20010712`/`20020715` `CXYZ` header, RGB, Intensity, Classification) | 8 |
+| Optech Corrected Sensor Data | `.csd` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, 69-byte airborne pulses projected to local ENU + Intensity) | 8 |
 | Point Cloud Data | `.pcd` | `pdal` | yes (`Pcd`, ASCII) | 1 |
 | Leica Cyclone | `.ptx` | `pdal` | yes (`igv-load/src/pointcloud.rs`, multi-scan registered PTX with 4x4 transform, intensity & RGB) | 8 |
-| Airborne Topographic Mapper QFIT | `.qi` | `pdal` | no | 8 |
-| Smoothed Best Estimate of Trajectory | `.sbet` | `pdal` | no | 8 |
+| Airborne Topographic Mapper QFIT | `.qi` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, 10/12/14-word big/little-endian tracks + Intensity) | 8 |
+| Smoothed Best Estimate of Trajectory | `.sbet` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, 17-double 136-byte trajectory records + `GpsTime`) | 8 |
 | Esri Scene Layer Package | `.slpk` | `pdal` | no | 8 |
 
 Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (IronGeometryConverter container).
@@ -602,3 +602,6 @@ Notes on configuration, templating and piping (`crates/igv-cli/src/{config,outpu
     - `igv-load/src/dicom.rs` reads Part-10 and raw uncompressed DICOM (`.dcm`) in Explicit/Implicit VR LE and Explicit VR BE, 8/16-bit signed/unsigned `MONOCHROME1`/`MONOCHROME2`/`RGB`, `RescaleSlope`/`Intercept`, `PixelSpacing`, and multi-frame 3D `ImageVolume` stacks, completing 100% of Medical formats (`DICOM`, `NRRD`, `MetaImage`).
     - `igv-load/src/mdl.rs` reads Quake 1 `IDPO` v6 `.mdl` models with single/group skins, `QuakeMDL.skin_index` reader option, Quake 256-color palette decoding, seam UV splitting, outward CCW winding, and `MorphBinding` + named `AnimationClip` tracks (`AnimationSupport::Single`).
     - `igv-load/src/pointcloud.rs` reads `.pts` (count-header ASCII), `.ptx` (Leica Cyclone multi-scan registered grids with 4x4 transforms), and uncompressed ASPRS `.las` 1.0–1.4 (preserving UTM precision via `PointData::origin`, linear RGB `colors`, `Intensity`, `Classification`, and `NormalizedColor`). All formats wire into `--list-readers`, `--force-reader`, stdin piping/sniffing (`pipe.rs`), `10_igv_formats.json`, and the native file dialog.
+31. **PDAL binary lidar (`.bpf`, `.bin`, `.csd`, `.qi`, `.sbet`), CityGML (`.gml`), VRML 2.0 (`.wrl`), and DirectX (`.x`).**
+    - `igv-load/src/lidar_bin.rs` adds native readers for NGA `.bpf` (v1–v3, raw/zlib, interleaved/non-interleaved), TerraScan `.bin` (`CXYZ` magic-guarded so non-TerraScan `.bin` files still return `UnsupportedFormat`), Optech `.csd` (airborne pulse projection into local metric ENU), NASA ATM `.qi` (10/12/14-word BE/LE), and Applanix `.sbet` (17-double trajectory records with `GpsTime`), covering 8 of F3D's 9 PDAL formats.
+    - `igv-load/src/citygml.rs` triangulates arbitrary 3D CityGML `<Polygon>` rings on their Newell plane via ear clipping with `X3DMaterial` lookup and `f64` UTM origin centering; `igv-load/src/vrml.rs` parses VRML 2.0/97 scene graphs (`DEF`/`USE`, `Transform`, `Group`/`Switch`/`LOD`, `Material`, `ImageTexture`, `IndexedFaceSet`, and `Box`/`Sphere`/`Cylinder`/`Cone`); `igv-load/src/directx.rs` parses ASCII `xof txt` `Frame` hierarchies, `Mesh`/`MeshNormals`/`MeshTextureCoords`/`MeshMaterialList`, `SkinWeights` (wired into `Scene::skins` for LBS + `--armature`), and `AnimationSet`/`AnimationKey` (`AnimationSupport::Single`). All 8 formats wire into `--list-readers`, `--force-reader`, stdin sniffing, `10_igv_formats.json`, and the native file dialog.

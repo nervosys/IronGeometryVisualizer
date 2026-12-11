@@ -510,9 +510,9 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
       `--force-reader`, stdin sniffing, and the native file dialog; `.hdr`/`.exr` and Shift+Drop set HDRI backgrounds).
 - [~] VTK: all 6 VTK XML formats done (`.vtp`/`.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`); VTKHDF, Exodus II, and NetCDF remain todo.
 - [x] Medical: DICOM (`.dcm`, uncompressed 8/16-bit 2D/3D), NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip), and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib) all done natively in `igv-load`.
-- [~] Meshes and scenes: QuakeMDL (`.mdl`, skins, `QuakeMDL.skin_index`, vertex morph animation clips) done in `igv-load/src/mdl.rs`; VRML, DirectX `.x`, Alembic, Draco and CityGML remain todo.
+- [~] Meshes and scenes: QuakeMDL (`.mdl`), CityGML (`.gml`), VRML 2.0 (`.wrl`/`.vrml`), and DirectX (`.x` with `SkinWeights` + `AnimationSet`) done natively in `igv-load`; Alembic and Draco remain todo.
 - [ ] CAD and BIM: OCCT XBF and IFC.
-- [~] Point clouds: `.pts`, `.ptx` (Leica Cyclone), and uncompressed `.las` 1.0–1.4 done in `igv-load/src/pointcloud.rs`; LAZ, BPF, TerraScan, CSD, QFIT, SBET, and E57 remain todo.
+- [~] Point clouds: `.pts`, `.ptx`, `.las` (uncompressed), `.bpf`, `.bin` (TerraScan), `.csd`, `.qi`, and `.sbet` done natively in `igv-load` (8/9 PDAL formats); LAZ and E57 remain todo.
 - [ ] Other: OpenVDB and Esri SLPK.
 - [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
 - [ ] Re-check the Rhino, PVZ, FCStd and ACIS loaders against real-world files once samples exist (M3).
