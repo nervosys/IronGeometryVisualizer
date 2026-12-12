@@ -147,7 +147,7 @@ Numbers are from a desktop with two RTX 3090 Ti GPUs. See `bench/out/results.md`
 
 | | |
 |---|---|
-| Binary size | 15.7 MB lean, 142 MB with native CAD (F3D 4.0 install: 190 MB) |
+| Binary size | 26 MB lean, about 140 MB with native CAD (F3D 4.0 install: 190 MB); release zip 11 MB lean |
 | Load a 1M-triangle binary STL | ~200 ms |
 | Raster, 1M triangles, 1920x1080 | ~4 ms/frame (10M: ~12 ms/frame) |
 | Path tracing, 1M triangles, 1920x1080 | ~3 ms per sample per pixel |

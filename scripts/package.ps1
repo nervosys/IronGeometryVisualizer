@@ -11,7 +11,7 @@
   sources on both sides so the release is reproducible; the script refuses to run on a dirty tree unless -AllowDirty.
 
 .PARAMETER Lean
-  Build without native CAD (`--no-default-features --features window,rtx`): about 17 MB instead of about 140 MB, and
+  Build without native CAD (`--no-default-features --features window,rtx`): about 26 MB instead of about 140 MB, and
   far quicker and lighter to compile.
 
 .PARAMETER TargetDir
