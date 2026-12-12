@@ -1,0 +1,54 @@
+# Changelog
+
+All notable changes to igv are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/),
+and versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - unreleased
+
+First public release: a fast, agent-first 3D file viewer that reimplements F3D's viewer behaviour in Rust.
+Parity with F3D, from [docs/F3D_PARITY.md](docs/F3D_PARITY.md): options 96%, interactions 100%, commands 100%,
+formats 96% (51 of 53).
+
+### Viewer
+
+- Interactive window (winit + egui) with F3D's key and mouse bindings, overlays, console, drag and drop, watch
+  mode, native file dialog and interaction recording and playback.
+- Headless rendering to PNG with F3D's option names (`--output`, `--resolution`, `--up`, `--edges`, `--grid`,
+  `--hdri-file`, `--coloring-array`, ...), config files and F3D command scripts.
+- Agent interface: MCP and JSON-RPC server on stdio (`--mcp`), typed commands with JSON schemas, scene diffs in
+  tool results, and `--describe` for capabilities.
+- Embedding: C ABI (`igv-ffi`, `include/igv.h`) and zero-dependency Python `ctypes` bindings.
+
+### Rendering
+
+- Physically based raster renderer on wgpu: image-based lighting, shadows, SSAO, FXAA, SSAA and TAA, order-independent
+  translucency and stochastic blending, edges, grid and axes grid with labels, point sprites, Gaussian splats (GPU
+  radix sort), scalar colouring with colour maps, depth display, background blur, final shaders and per-instance
+  frustum culling.
+- NVIDIA RTX path tracer (Vulkan ray tracing): hardware BVH, next-event estimation with MIS, HDRI importance
+  sampling, rough transmission and volume absorption, ray-traced Gaussian splats and an à-trous denoiser. Falls back
+  cleanly without ray-tracing hardware.
+- Animation: glTF skinning, morph targets and animations, cameras, F3D animation support levels, playback, and
+  `{frame}` multi-frame export; armature overlay.
+
+### Scientific visualisation and CFD
+
+- Unstructured VTK volumes, slices, clips, iso-surfaces and contours, probes, line and boundary plots, surface
+  reports and a field calculator with vector calculus (`grad`, `div`, `curl`, `Q`, `lambda2`, helicity).
+- Streamlines, field lines, pathlines, streaklines and timelines; glyphs, animated flow and line integral
+  convolution.
+- Time series (`.series` manifests and file groups) with a filter pipeline that follows each snapshot, solver-time
+  playback and a colour range shared across time.
+- Direct volume rendering of unstructured and image volumes.
+
+### Formats
+
+- Through IronGeometryConverter: glTF/GLB, OBJ, STL, PLY, PCD, 3MF, FBX, COLLADA, 3DS, USD/USDZ, STEP, IGES, BREP,
+  ACIS, FreeCAD, Rhino, Creo View and the native CAD formats (`native-cad` build).
+- Native in igv: all six VTK XML formats and legacy VTK, VTKHDF, NetCDF-3, EXODUS II, OpenVDB, DICOM, NRRD, MetaImage,
+  IFC, Alembic (Ogawa), VRML 2.0, DirectX `.x`, QuakeMDL, CityGML, the PDAL point-cloud formats and Esri SLPK,
+  eight 2D image formats, `.splat` and `.spz` Gaussian splats.
+
+### Known gaps
+
+See the README's "Known gaps" section.
