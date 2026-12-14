@@ -1139,3 +1139,16 @@ fn usd_materials_are_double_sided_like_f3d() {
     let s = ConverterLoader::new().load(&p).unwrap();
     assert!(!s.materials.is_empty() && s.materials.iter().all(|m| m.double_sided));
 }
+
+#[test]
+fn occt_options_accept_f3d_per_reader_names() {
+    let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    };
+    let p = LoadParams::from_map(&map(&[("XBF.angular_deflection", "1"), ("STEP.read_wire", "false")]));
+    assert!((p.tess.angle_tolerance - 1.0).abs() < 1e-12);
+    assert!(!p.read_wire);
+    // `OCCT.*` still wins over a per-reader name.
+    let p = LoadParams::from_map(&map(&[("OCCT.read_wire", "true"), ("IGES.read_wire", "false")]));
+    assert!(p.read_wire);
+}

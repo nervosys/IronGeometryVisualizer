@@ -25,7 +25,7 @@ Sources (read-only):
 | 1. Options (`03-OPTIONS.md`) | 130 | 125 | 1 | 4 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 76 | 0 | 0 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 51 supported (`yes`: 21 converter + 30 via `igv-load`) | — | 2 not supported (`no`) |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 52 supported (`yes`: 21 converter + 31 via `igv-load`) | — | 1 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 23 | 1 | 0 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 11 | 0 | 0 |
 
@@ -400,7 +400,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | IGES | `.iges`, `.igs` | `occt` | yes (`Iges`; the converter's own reader, every build) | 1 |
 | OpenCASCADE BRep | `.brep` | `occt` | yes (`OcctBrep`, detected by content; exact B-reps, CAD colours; also `.brp`) | 1 |
 | FreeCAD | `.FCStd` | `occt` | yes (`FreeCad`, the converter's own port; exact B-reps, CAD colours; F3D's test data has no sample) | 1 |
-| OpenCASCADE XBF | `.xbf` | `occt` | no | 8 |
+| OpenCASCADE XBF | `.xbf` | `occt` | yes (`igv-load/src/xbf.rs`, `BinXCAFDrivers` OCAF container with `BinTools` v4 shapes, XCAF colours, names, locations and length unit; exact B-reps through the shared OCCT tessellation, `XBF.*`/`OCCT.*` options, stdin with `--force-reader=XBF`; some XCAF face colours on `xcaf-colors.xbf` still differ from F3D) | 8 |
 | Alembic | `.abc` | `alembic` | yes (`igv-load/src/alembic.rs`, Ogawa `IXform` hierarchy & TRS animation, `IPolyMesh`/`ISubD` with UVs/normals/morph animation, `ICurves`, `IPoints`, `ICamera`) | 8 |
 | Wavefront OBJ | `.obj` | `native` | yes (`Obj`) | 1 |
 | glTF 2.0 | `.gltf` | `native` | yes (`Gltf`) | 1 |

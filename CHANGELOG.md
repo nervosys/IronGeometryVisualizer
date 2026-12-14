@@ -7,7 +7,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 First public release: a fast, agent-first 3D file viewer that reimplements F3D's viewer behaviour in Rust.
 Parity with F3D, from [docs/F3D_PARITY.md](docs/F3D_PARITY.md): options 96%, interactions 100%, commands 100%,
-formats 96% (51 of 53).
+formats 98% (52 of 53).
 
 ### Viewer
 
@@ -46,8 +46,10 @@ formats 96% (51 of 53).
 - Through IronGeometryConverter: glTF/GLB, OBJ, STL, PLY, PCD, 3MF, FBX, COLLADA, 3DS, USD/USDZ, STEP, IGES, BREP,
   ACIS, FreeCAD, Rhino, Creo View and the native CAD formats (`native-cad` build).
 - Native in igv: all six VTK XML formats and legacy VTK, VTKHDF, NetCDF-3, EXODUS II, OpenVDB, DICOM, NRRD, MetaImage,
-  IFC, Alembic (Ogawa), VRML 2.0, DirectX `.x`, QuakeMDL, CityGML, the PDAL point-cloud formats and Esri SLPK,
-  eight 2D image formats, `.splat` and `.spz` Gaussian splats.
+  IFC, OpenCASCADE XBF, Alembic (Ogawa), VRML 2.0, DirectX `.x`, QuakeMDL, CityGML, the PDAL point-cloud formats and
+  Esri SLPK, eight 2D image formats, `.splat` and `.spz` Gaussian splats.
+- F3D's per-reader OCCT option names (`-D STEP.linear_deflection=...`, `XBF.*`, `IGES.*`, `BREP.*`) now apply, as
+  aliases of `OCCT.*`.
 
 ### Known gaps
 

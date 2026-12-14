@@ -211,6 +211,7 @@ pub fn is_reader_option_name(name: &str) -> bool {
             | "step"
             | "iges"
             | "brep"
+            | "xbf"
             | "fbx"
             | "dae"
     )

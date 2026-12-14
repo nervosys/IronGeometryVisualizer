@@ -33,6 +33,7 @@ mod vtk;
 mod vtkhdf;
 mod vtm;
 mod weld;
+mod xbf;
 
 use glam::DMat4;
 use igc_core::Vec3;
@@ -121,6 +122,9 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if ifc::is_ifc_hint(hint) {
         return Some("ifc");
     }
+    if xbf::is_xbf_hint(hint) {
+        return Some("xbf");
+    }
     if alembic::is_alembic_hint(hint) {
         return Some("abc");
     }
@@ -179,6 +183,9 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if ifc::looks_like_ifc(bytes) {
         return Some("ifc");
+    }
+    if xbf::looks_like_xbf(bytes) {
+        return Some("xbf");
     }
     if slpk::looks_like_slpk(bytes) {
         return Some("slpk");
@@ -247,6 +254,11 @@ impl LoadParams {
         let get = |needle: &str| -> Option<&str> {
             opts.iter().find(|(k, _)| k.eq_ignore_ascii_case(needle)).map(|(_, v)| v.trim())
         };
+        // F3D names the OCCT plugin's options per reader (`STEP.linear_deflection`, `XBF.read_wire`, ...) as well as
+        // `OCCT.*`; igv tessellates every OCCT format the same way, so any of them sets the shared value.
+        let get_occt = |opt: &str| -> Option<&str> {
+            ["OCCT", "STEP", "IGES", "BREP", "XBF"].iter().find_map(|r| get(&format!("{r}.{opt}")))
+        };
         let parse_bool = |s: &str| -> Option<bool> {
             match s.to_ascii_lowercase().as_str() {
                 "true" | "1" | "yes" | "on" => Some(true),
@@ -254,9 +266,9 @@ impl LoadParams {
                 _ => None,
             }
         };
-        let relative = get("OCCT.relative_deflection").and_then(parse_bool).unwrap_or(false);
+        let relative = get_occt("relative_deflection").and_then(parse_bool).unwrap_or(false);
         if let Some(ld) =
-            get("OCCT.linear_deflection").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
+            get_occt("linear_deflection").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
         {
             if relative {
                 out.tess.chord_tolerance = ld.clamp(1e-6, 1.0);
@@ -266,11 +278,11 @@ impl LoadParams {
             }
         }
         if let Some(ad) =
-            get("OCCT.angular_deflection").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
+            get_occt("angular_deflection").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
         {
             out.tess.angle_tolerance = ad.clamp(0.01, std::f64::consts::PI);
         }
-        if let Some(rw) = get("OCCT.read_wire").and_then(parse_bool) {
+        if let Some(rw) = get_occt("read_wire").and_then(parse_bool) {
             out.read_wire = rw;
         }
         if let Some(ss) = get("IGV.surface_samples").and_then(|s| s.parse::<usize>().ok()) {
@@ -295,8 +307,8 @@ impl LoadParams {
 }
 const KNOWN_EXTENSIONS: &[&str] = &[
     "stl", "obj", "ply", "off", "gltf", "glb", "xyz", "pts", "asc", "pcd", "dxf", "step", "stp", "p21", "usda", "usd",
-    "usdc", "usdz", "igx", "splat", "spz", "3mf", "dae", "3ds", "fbx", "vtk", "vtp", "vtu", "igs", "iges", "sat",
-    "sab", "smt", "smb", "brep", "brp", "fcstd", "pvz", "3dm",
+    "usdc", "usdz", "igx", "splat", "spz", "3mf", "dae", "3ds", "fbx", "vtk", "vtp", "vtu", "igs", "iges", "xbf",
+    "sat", "sab", "smt", "smb", "brep", "brp", "fcstd", "pvz", "3dm",
 ];
 
 /// Loader backed by IronGeometryConverter's full format registry.
@@ -437,6 +449,10 @@ impl ConverterLoader {
         if forced.is_some_and(ifc::is_ifc_hint) || (forced.is_none() && ifc::is_ifc_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return ifc::load(path, &bytes, forced);
+        }
+        if forced.is_some_and(xbf::is_xbf_hint) || (forced.is_none() && xbf::is_xbf_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return xbf::load(&bytes, path, &params);
         }
         if forced.is_some_and(alembic::is_alembic_hint) || (forced.is_none() && alembic::is_alembic_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;

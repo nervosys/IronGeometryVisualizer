@@ -4,7 +4,7 @@ A fast, lightweight, agent-first 3D file viewer in Rust. It reimplements what F3
 loads files through [IronGeometryConverter](https://github.com/nervosys/IronGeometryConverter), renders with physically based
 raster shading on any GPU, adds real-time path tracing on NVIDIA RTX, and plugs into the Physicality suite.
 
-Status: early (0.1). F3D parity (see [docs/F3D_PARITY.md](docs/F3D_PARITY.md)): **96%** options (125/130 mapped, 1 partial), **100%** interactions (76/76 mapped), **100%** commands (47/47 mapped), and **96%** formats (51/53: 21 via converter + 30 via `igv-load`, including all 6 VTK XML formats, all 3 HDF scientific formats, OpenVDB, IFC, Alembic Ogawa, all 3 medical formats, and all 9 PDAL lidar formats). See [PLAN.md](PLAN.md) for the roadmap.
+Status: early (0.1). F3D parity (see [docs/F3D_PARITY.md](docs/F3D_PARITY.md)): **96%** options (125/130 mapped, 1 partial), **100%** interactions (76/76 mapped), **100%** commands (47/47 mapped), and **98%** formats (52/53: 21 via converter + 31 via `igv-load`, including all 6 VTK XML formats, all 3 HDF scientific formats, OpenVDB, IFC, OpenCASCADE XBF, Alembic Ogawa, all 3 medical formats, and all 9 PDAL lidar formats). See [PLAN.md](PLAN.md) for the roadmap.
 
 ## Use
 
@@ -160,10 +160,11 @@ Numbers are from a desktop with two RTX 3090 Ti GPUs. See `bench/out/results.md`
 
 See the end of PLAN.md ("Status") for the current list. The main gaps:
 
-- Formats: Draco (`.drc`, and Draco-compressed glTF), compressed LAS (`.laz`) and OCCT XBF are not read yet (see
+- Formats: Draco (`.drc`, and Draco-compressed glTF) and compressed LAS (`.laz`) are not read yet (see
   docs/F3D_PARITY.md, section 4). IGES, binary USD and the proprietary CAD formats need the `native-cad` build.
 - STEP colours: MAPPED_ITEM and product colours, non-RGB colour specs and per-face colours on faceted solids are not
-  read yet. Per-face materials are in progress. IGES colours are per body only.
+  read yet. Per-face materials are in progress. IGES colours are per body only. Some XCAF face colours in XBF files
+  (F3D's `xcaf-colors.xbf`) still differ from F3D.
 - Rendering: meshlets, GPU occlusion culling and LOD are not done (per-instance frustum culling is). The RTX backend
   does not draw volumes, as F3D gives ray tracing precedence over volume rendering.
 - RTX: Intel OIDN, OptiX and DLSS-RR are not wired in. The built-in a-trous denoiser ships.
