@@ -59,32 +59,23 @@ if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $exe = if ($IsWindows -or $env:OS -eq "Windows_NT") { "igv.exe" } else { "igv" }
 $bin = Join-Path $TargetDir "release/$exe"
 
-# Third-party licences: walk the resolve graph from igv-cli for the features actually built (normal dependencies only).
-$filterArgs = @("--format-version", "1", "--locked", "--filter-platform", $target) + $featureArgs
-$resolved = cargo metadata @filterArgs | ConvertFrom-Json
-$byId = @{}
-foreach ($p in $resolved.packages) { $byId[$p.id] = $p }
-$nodes = @{}
-foreach ($n in $resolved.resolve.nodes) { $nodes[$n.id] = $n }
-$start = ($resolved.packages | Where-Object { $_.name -eq "igv-cli" }).id
-$seen = @{}
-$stack = [System.Collections.Generic.Stack[string]]::new()
-$stack.Push($start)
-while ($stack.Count -gt 0) {
-    $id = $stack.Pop()
-    if ($seen.ContainsKey($id)) { continue }
-    $seen[$id] = $true
-    foreach ($d in $nodes[$id].deps) {
-        $normal = $d.dep_kinds | Where-Object { $null -eq $_.kind }
-        if ($normal) { $stack.Push($d.pkg) }
-    }
+# Third-party licences: every crate igv-cli links for the features actually built (normal dependencies only). `cargo
+# tree` resolves features for igv-cli alone; `cargo metadata` unifies them across the workspace and over-lists.
+$treeArgs = @("tree", "--locked", "-p", "igv-cli", "-e", "normal", "--prefix", "none", "--target", $target,
+    "-f", "{p}`t{l}`t{r}") + $featureArgs
+$lines = cargo @treeArgs
+if ($LASTEXITCODE -ne 0) { throw "cargo tree failed" }
+$byKey = @{}
+foreach ($line in $lines) {
+    $cols = ($line -replace " \(\*\)$", "").Split("`t")
+    $id = $cols[0].Trim().Split(" ")
+    if ($id.Count -lt 2) { continue }
+    $name = $id[0]; $ver = $id[1].TrimStart("v")
+    $local = $cols[0] -match "\((?![^)]*registry)[A-Za-z]:\\|\(/"
+    $src = if ($cols.Count -gt 2 -and $cols[2].Trim()) { $cols[2].Trim() } elseif ($local) { "workspace / path dependency" } else { "crates.io" }
+    $byKey["$name $ver"] = [pscustomobject]@{ Name = $name; Version = $ver; License = $cols[1].Trim(); Source = $src }
 }
-$rows = foreach ($id in $seen.Keys) {
-    $p = $byId[$id]
-    $src = if ($p.repository) { $p.repository } elseif ($p.source) { $p.source } else { "workspace / path dependency" }
-    [pscustomobject]@{ Name = $p.name; Version = $p.version; License = $p.license; Source = $src }
-}
-$rows = $rows | Sort-Object Name, Version
+$rows = $byKey.Values | Sort-Object Name, Version
 $noLicence = @($rows | Where-Object { [string]::IsNullOrWhiteSpace($_.License) })
 
 $stage = Join-Path $root "dist/igv-$version-$target$(if ($Lean) { '-lean' })"
