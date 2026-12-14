@@ -1,8 +1,8 @@
 //! Converter `Material` -> `PbrMaterial`, plus texture decoding.
 
+use igc_formats::gltf::{EmbeddedImage, parse_embedded_reference};
+use igc_geom::Material;
 use igv_scene::{AlphaMode, PbrMaterial, Texture, TextureTransforms, UvTransform};
-use iron_formats::gltf::{EmbeddedImage, parse_embedded_reference};
-use iron_geom::Material;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

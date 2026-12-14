@@ -10,9 +10,9 @@ repository.workspace = true
 
 [dependencies]
 igv-scene.workspace = true
-iron-core.workspace = true
-iron-geom.workspace = true
-iron-formats.workspace = true
+igc-core.workspace = true
+igc-geom.workspace = true
+igc-formats.workspace = true
 image.workspace = true
 rayon.workspace = true
 memmap2 = "0.9"
@@ -26,9 +26,9 @@ log.workspace = true
 [features]
 default = ["native-cad", "threemf", "spz"]
 # 3MF packages (zip + XML).
-threemf = ["iron-formats/threemf"]
+threemf = ["igc-formats/threemf"]
 # Niantic SPZ Gaussian splats (gzip).
-spz = ["iron-formats/spz"]
+spz = ["igc-formats/spz"]
 # Native CAD formats via cadmpeg (SolidWorks, CATIA, NX, Creo, Inventor, Fusion 360, Rhino, FreeCAD, IGES, ACIS,
 # binary USD). Large: see bench/out/results.md for its cost in binary size.
-native-cad = ["iron-formats/native-cad"]
+native-cad = ["igc-formats/native-cad"]

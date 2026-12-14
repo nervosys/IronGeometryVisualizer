@@ -1,5 +1,5 @@
+use igc_formats::vtk::{VtkArray, VtkGrid};
 use igv_scene::{Aabb, Geometry, MeshData, ScalarArray, ScalarLocation, Scene, VolumeMesh};
-use iron_formats::vtk::{VtkArray, VtkGrid};
 use std::collections::HashMap;
 
 const VTK_LINE: u8 = 3;

@@ -2,11 +2,11 @@
 //!
 //! The converter loads from a path, so a model read from stdin is spooled to a temporary file whose extension
 //! tells the loader the format. The extension comes from `--force-reader` (a format name or extension) or, without
-//! it, from the converter's content sniffing (`iron_formats::detect` on the first bytes). The temporary file is
+//! it, from the converter's content sniffing (`igc_formats::detect` on the first bytes). The temporary file is
 //! deleted when the guard is dropped.
 
-use iron_formats::Format;
-use iron_formats::format::SNIFF_BYTES;
+use igc_formats::Format;
+use igc_formats::format::SNIFF_BYTES;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -26,11 +26,11 @@ pub fn extension_for(bytes: &[u8], hint: Option<&str>) -> Result<String, String>
         return Err(format!("--force-reader: unknown reader '{h}' (see --list-formats)"));
     }
     let head = &bytes[..bytes.len().min(SNIFF_BYTES)];
-    // Native IFC shares STEP's `ISO-10303-21;` magic and SLPK uses ZIP; check them before `iron_formats::detect`.
+    // Native IFC shares STEP's `ISO-10303-21;` magic and SLPK uses ZIP; check them before `igc_formats::detect`.
     if let Some(ext @ ("ifc" | "slpk")) = igv_load::sniff_volume_extension(bytes) {
         return Ok(ext.to_string());
     }
-    match iron_formats::detect(head, None) {
+    match igc_formats::detect(head, None) {
         Ok(d) => Ok(d.format.extension().to_string()),
         Err(e) => {
             if let Some(ext) = igv_load::img::sniff_extension(bytes).or_else(|| igv_load::sniff_volume_extension(bytes))

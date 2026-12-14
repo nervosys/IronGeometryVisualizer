@@ -1,8 +1,8 @@
 use super::*;
+use igc_core::{CoordinateFrame, Mat4, Transform, Vec3};
+use igc_formats::{ExportContext, Format};
+use igc_geom::{Document, GeometryRef, Material, Node, PointCloud, primitives};
 use igv_scene::{AlphaMode, Geometry, LoadError, Loader};
-use iron_core::{CoordinateFrame, Mat4, Transform, Vec3};
-use iron_formats::{ExportContext, Format};
-use iron_geom::{Document, GeometryRef, Material, Node, PointCloud, primitives};
 use std::path::PathBuf;
 
 fn dir(name: &str) -> PathBuf {
@@ -158,7 +158,7 @@ fn point_cloud_with_intensity() {
     let mut doc = Document::new(CoordinateFrame::UNITLESS_Z_UP);
     let mut c =
         PointCloud::from_points(vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(-4.0, 5.0, 6.0), Vec3::new(0.5, 0.25, 0.125)]);
-    c.attributes.set("intensity", iron_geom::Domain::Vertex, iron_geom::AttributeData::Scalar(vec![0.0, 0.5, 1.0]));
+    c.attributes.set("intensity", igc_geom::Domain::Vertex, igc_geom::AttributeData::Scalar(vec![0.0, 0.5, 1.0]));
     let id = doc.add_cloud(c);
     let mut n = Node::new("scan");
     n.geometry.push(GeometryRef::PointCloud(id));
@@ -178,7 +178,7 @@ fn nurbs_surface_is_tessellated() {
     let d = dir("nurbs");
     let mut doc = Document::new(CoordinateFrame::CAD_MM);
     let cps: Vec<Vec3<f64>> = (0..3).flat_map(|i| (0..3).map(move |j| Vec3::new(i as f64, j as f64, 0.0))).collect();
-    let surf = iron_geom::NurbsSurface::b_spline(2, 2, 3, 3, cps).unwrap();
+    let surf = igc_geom::NurbsSurface::b_spline(2, 2, 3, 3, cps).unwrap();
     doc.add_surface(surf);
     let scene = convert_document(doc, &d, &d.join("x.igx"));
     assert!(scene.meshes[0].triangle_count() > 0);
@@ -275,14 +275,14 @@ fn hidden_nodes_hide_their_subtree() {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Explode an indexed mesh into a soup: one vertex per corner, identity indices, no attributes.
-fn soup_of(m: &iron_geom::Mesh<f64>) -> iron_geom::Mesh<f64> {
+fn soup_of(m: &igc_geom::Mesh<f64>) -> igc_geom::Mesh<f64> {
     let tri = m.triangulated();
     let positions: Vec<Vec3<f64>> = tri.indices.iter().map(|&i| tri.positions[i as usize]).collect();
     let indices: Vec<u32> = (0..positions.len() as u32).collect();
-    iron_geom::Mesh::from_triangles(positions, indices)
+    igc_geom::Mesh::from_triangles(positions, indices)
 }
 
-fn load_soup(m: iron_geom::Mesh<f64>) -> Scene {
+fn load_soup(m: igc_geom::Mesh<f64>) -> Scene {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let d = dir(&format!("soup-scratch-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut doc = Document::new(CoordinateFrame::UNITLESS_Z_UP);
@@ -402,12 +402,12 @@ fn soup_with_face_data_is_welded_and_keeps_it() {
     let mut soup = soup_of(&cube);
     let faces = soup.num_faces();
     let values: Vec<f64> = (0..faces).map(|f| f as f64 * 1.5).collect();
-    soup.attributes.set("pressure", iron_geom::Domain::Face, iron_geom::AttributeData::Scalar(values.clone()));
+    soup.attributes.set("pressure", igc_geom::Domain::Face, igc_geom::AttributeData::Scalar(values.clone()));
     // The stated per-face normals are ignored (the winding is authoritative), exactly as for STL.
     soup.attributes.set(
         "normal",
-        iron_geom::Domain::Face,
-        iron_geom::AttributeData::Vec3(vec![Vec3::new(0.0, 0.0, 1.0); faces]),
+        igc_geom::Domain::Face,
+        igc_geom::AttributeData::Vec3(vec![Vec3::new(0.0, 0.0, 1.0); faces]),
     );
     let scene = load_soup(soup);
     let m = &scene.meshes[0];
@@ -428,8 +428,8 @@ fn soup_with_vertex_or_corner_data_is_not_welded() {
     let n = a.positions.len();
     a.attributes.set(
         "color",
-        iron_geom::Domain::Vertex,
-        iron_geom::AttributeData::Vec3((0..n).map(|i| Vec3::new(i as f64 / n as f64, 0.5, 0.25)).collect()),
+        igc_geom::Domain::Vertex,
+        igc_geom::AttributeData::Vec3((0..n).map(|i| Vec3::new(i as f64 / n as f64, 0.5, 0.25)).collect()),
     );
     let sa = load_soup(a);
     assert_eq!(sa.meshes[0].positions.len(), 36);
@@ -438,8 +438,8 @@ fn soup_with_vertex_or_corner_data_is_not_welded() {
     let mut b = soup_of(&cube);
     b.attributes.set(
         "uv",
-        iron_geom::Domain::Corner,
-        iron_geom::AttributeData::Vec2((0..n).map(|i| iron_core::Vec2::new(i as f64, 0.0)).collect()),
+        igc_geom::Domain::Corner,
+        igc_geom::AttributeData::Vec2((0..n).map(|i| igc_core::Vec2::new(i as f64, 0.0)).collect()),
     );
     let sb = load_soup(b);
     assert_eq!(sb.meshes[0].positions.len(), 36);
@@ -474,7 +474,7 @@ fn roof_check(n: usize) {
         }
     }
     let idx: Vec<u32> = (0..tris.len() as u32).collect();
-    let mesh = iron_geom::Mesh::from_triangles(tris, idx);
+    let mesh = igc_geom::Mesh::from_triangles(tris, idx);
     let first = load_soup(mesh.clone());
     let second = load_soup(mesh);
     assert_eq!(first.meshes[0], second.meshes[0], "parallel weld and normals are deterministic");
@@ -647,7 +647,7 @@ fn plain_point_ply_stays_a_point_cloud() {
     let d = dir("splat-negative");
     let mut doc = Document::new(CoordinateFrame::UNITLESS_Z_UP);
     let mut cloud = PointCloud::from_points(vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0)]).with_name("scan");
-    cloud.attributes.set("opacity", iron_geom::Domain::Vertex, iron_geom::AttributeData::Scalar(vec![0.1, 0.2]));
+    cloud.attributes.set("opacity", igc_geom::Domain::Vertex, igc_geom::AttributeData::Scalar(vec![0.1, 0.2]));
     let id = doc.add_cloud(cloud);
     let mut node = Node::new("scan");
     node.geometry.push(GeometryRef::PointCloud(id));
@@ -881,7 +881,7 @@ fn obj_with_two_usemtl_groups_gets_two_materials() {
 
 #[test]
 fn face_without_a_material_falls_back_to_the_node_material() {
-    use iron_geom::{AttributeData, Domain, attribute::names};
+    use igc_geom::{AttributeData, Domain, attribute::names};
     let d = dir("face-fallback");
     let mut doc = Document::new(CoordinateFrame::UNITLESS_Z_UP);
     let red = doc.add_material(Material { base_color: [1.0, 0.0, 0.0, 1.0], ..Default::default() });

@@ -1,15 +1,15 @@
 //! Extract glTF 2.0 / GLB scene cameras, node transform hierarchy, keyframe animations, morph targets, and skins.
 //!
-//! Runs alongside `iron-formats::GltfImporter` without modifying the converter: reads the glTF JSON +
+//! Runs alongside `igc-formats::GltfImporter` without modifying the converter: reads the glTF JSON +
 //! binary buffers (GLB BIN chunk, `data:` base64 URIs, or sibling `.bin` files) with strict bounds
 //! checks so hostile inputs never panic or over-allocate.
 
 use glam::{DMat4, DQuat, DVec3};
+use igc_formats::Format;
 use igv_scene::{
     AnimationChannel, AnimationClip, ChannelPath, Geometry, Interpolation, MorphBinding, MorphTarget, Scene,
     SceneCamera, SceneNode, SkinBinding,
 };
-use iron_formats::Format;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Component, Path};
@@ -21,7 +21,7 @@ const MAX_ACCESSOR_COUNT: usize = 4_000_000;
 const MAX_SKIN_JOINTS: usize = 4096;
 const MAX_MORPH_TARGETS: usize = 256;
 
-/// Metadata captured from `iron_geom::Document::scene.nodes` while building `Scene::instances`,
+/// Metadata captured from `igc_geom::Document::scene.nodes` while building `Scene::instances`,
 /// used to align glTF node indices 1-to-1 with `Scene::instances`.
 pub(crate) struct DocNodeLink {
     pub parent: Option<usize>,
@@ -158,7 +158,7 @@ pub(crate) fn attach(
     }
 }
 
-/// Mirror `iron-formats::gltf::shares_vertices` so we know when multiple primitives merged into one vertex set.
+/// Mirror `igc-formats::gltf::shares_vertices` so we know when multiple primitives merged into one vertex set.
 fn shares_vertices(list: &[Value]) -> bool {
     list.len() > 1
         && json_usize(&list[0]["attributes"]["POSITION"]).is_some()
@@ -545,7 +545,7 @@ fn parse_node(idx: usize, entry: &Value) -> SceneNode {
     }
 }
 
-/// Mirror `iron-formats::gltf::build_nodes`'s exact pre-order DFS to connect glTF node indices
+/// Mirror `igc-formats::gltf::build_nodes`'s exact pre-order DFS to connect glTF node indices
 /// to their `Scene::instances` and parent indices.
 fn bind_instances_and_parents(
     raw_nodes: &[Value],

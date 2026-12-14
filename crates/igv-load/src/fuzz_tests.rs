@@ -6,9 +6,9 @@
 //! or a typed `Err` — never panic or exhaust memory.
 
 use crate::{ConverterLoader, fluidx3d, gltf_extra, img, physicality, stl, vtm};
+use igc_formats::Format;
 use igv_scene::Loader;
 use image::ImageFormat;
-use iron_formats::Format;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 

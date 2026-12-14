@@ -3,7 +3,7 @@ name: CI
 # Required repository configuration
 # ---------------------------------
 # igv depends on IronGeometryConverter through PATH dependencies that live OUTSIDE this repository
-# (root Cargo.toml: iron-core = { path = "../IronGeometryConverter/crates/iron-core" }, ...).
+# (root Cargo.toml: igc-core = { path = "../IronGeometryConverter/crates/igc-core" }, ...).
 # CI cannot see those directories, so this workflow checks them out at the same relative locations:
 #     ci-root/modeling/geometry/IronGeometryVisualizer       (this repository)
 #     ci-root/modeling/geometry/IronGeometryConverter        (converter)

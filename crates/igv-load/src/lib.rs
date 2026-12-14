@@ -35,18 +35,18 @@ mod vtm;
 mod weld;
 
 use glam::DMat4;
+use igc_core::Vec3;
+use igc_core::{IronError, LengthUnit};
+use igc_formats::gltf::{EmbeddedImage, GltfImporter};
+use igc_formats::usdc::UsdBinaryImporter;
+use igc_formats::vtk::VtkImporter;
+use igc_formats::{Format, ImportContext, Registry};
+use igc_geom::brep::Curve;
+use igc_geom::{Brep, Document, GeometryRef, TessellationOptions};
 use igv_scene::{
     AnimationSupport, FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, Scene,
     animation_support_for_extension,
 };
-use iron_core::Vec3;
-use iron_core::{IronError, LengthUnit};
-use iron_formats::gltf::{EmbeddedImage, GltfImporter};
-use iron_formats::usdc::UsdBinaryImporter;
-use iron_formats::vtk::VtkImporter;
-use iron_formats::{Format, ImportContext, Registry};
-use iron_geom::brep::Curve;
-use iron_geom::{Brep, Document, GeometryRef, TessellationOptions};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -329,7 +329,7 @@ impl ConverterLoader {
             return Ok(candidates[0]);
         }
         let synthetic = format!("forced.{ext}");
-        if let Ok(det) = iron_formats::detect(head, Some(Path::new(&synthetic))) {
+        if let Ok(det) = igc_formats::detect(head, Some(Path::new(&synthetic))) {
             if candidates.contains(&det.format) {
                 return Ok(det.format);
             }
@@ -470,7 +470,7 @@ impl ConverterLoader {
         }
         let (format, provenance_line, bytes) = if let Some(hint) = forced {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
-            let head = &bytes[..bytes.len().min(iron_formats::format::SNIFF_BYTES)];
+            let head = &bytes[..bytes.len().min(igc_formats::format::SNIFF_BYTES)];
             let format = Self::resolve_forced_format(hint, head)?;
             if let Some(e) = native_cad_unavailable(format) {
                 return Err(e);
@@ -478,7 +478,7 @@ impl ConverterLoader {
             let line = format!("loaded {} as {} (forced by --force-reader={hint})", path.display(), format.name());
             (format, line, bytes)
         } else {
-            let detection = iron_formats::detect_path(path).map_err(|e| map_error(e, path))?;
+            let detection = igc_formats::detect_path(path).map_err(|e| map_error(e, path))?;
             if let Some(e) = native_cad_unavailable(detection.format) {
                 return Err(e);
             }
@@ -846,8 +846,8 @@ pub(crate) fn working_set_mb() -> (f64, f64) {
 /// frame, name and provenance the converter would produce, then swapping in the real mesh, so metadata and
 /// instances stay identical to the converter path.
 fn load_binary_stl(path: &Path) -> Option<Scene> {
-    use iron_core::{CoordinateFrame, Vec3};
-    use iron_geom::Mesh;
+    use igc_core::{CoordinateFrame, Vec3};
+    use igc_geom::Mesh;
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("imported");
     tmark("stl: begin");
     let loaded = match stl::load_binary(path, name) {
@@ -934,7 +934,7 @@ fn map_io(e: &std::io::Error, path: &Path) -> LoadError {
 
 /// Native-CAD formats need the `native-cad` feature; without it the converter has no reader for them.
 fn native_cad_unavailable(format: Format) -> Option<LoadError> {
-    // IGES is read by the converter's built-in `iron_cad::iges` port in every build.
+    // IGES is read by the converter's built-in `igc_cad::iges` port in every build.
     if format.is_native_cad() && format != Format::Iges && !cfg!(feature = "native-cad") {
         Some(LoadError::UnsupportedFormat(format!(
             "{} files need the `native-cad` feature; this igv build was compiled without it (rebuild with default features)",
@@ -970,8 +970,8 @@ fn unit_abbrev(u: LengthUnit) -> Option<&'static str> {
     })
 }
 
-fn axis_str(a: iron_core::Axis) -> &'static str {
-    use iron_core::Axis::*;
+fn axis_str(a: igc_core::Axis) -> &'static str {
+    use igc_core::Axis::*;
     match a {
         XPos => "+x",
         XNeg => "-x",
@@ -1180,7 +1180,7 @@ fn convert_document_with_images_and_params(
             scene.meshes.push(md.into());
             mesh_remaps.push(None);
             // Curves carry no id of their own; they are keyed by position in the arena.
-            geom.entry(GeometryRef::Curve(iron_core::EntityId(i as u64 + 1)))
+            geom.entry(GeometryRef::Curve(igc_core::EntityId(i as u64 + 1)))
                 .or_default()
                 .push((Geometry::Mesh(scene.meshes.len() - 1), None));
         }
@@ -1192,7 +1192,7 @@ fn convert_document_with_images_and_params(
                 &mut scene,
                 &mut mesh_remaps,
                 md,
-                geom.entry(GeometryRef::Surface(iron_core::EntityId(i as u64 + 1))).or_default(),
+                geom.entry(GeometryRef::Surface(igc_core::EntityId(i as u64 + 1))).or_default(),
             );
         }
     }

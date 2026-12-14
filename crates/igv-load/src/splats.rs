@@ -9,8 +9,8 @@
 //! * `f_rest_*` is stored channel-major (all R coefficients, then G, then B) and is reordered here into one RGB
 //!   triple per coefficient, which is what the renderer evaluates.
 
+use igc_geom::{AttributeData, Domain, PointCloud};
 use igv_scene::SplatData;
-use iron_geom::{AttributeData, Domain, PointCloud};
 use rayon::prelude::*;
 
 const C0: f32 = 0.282_094_79;

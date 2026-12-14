@@ -1,9 +1,9 @@
 //! Converter `Mesh`/`PointCloud`/curve data -> `igv_scene` geometry.
 
 use crate::weld;
+use igc_core::Vec3;
+use igc_geom::{AttributeData, Domain, Mesh, PointCloud};
 use igv_scene::{MeshData, PointData, ScalarArray, ScalarLocation};
-use iron_core::Vec3;
-use iron_geom::{AttributeData, Domain, Mesh, PointCloud};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -393,7 +393,7 @@ pub(crate) fn split_by_material_with_remap(
     let per_tri: Option<Vec<Option<usize>>> = md
         .scalars
         .iter()
-        .find(|s| s.name == iron_geom::attribute::names::MATERIAL && s.location == ScalarLocation::Cell)
+        .find(|s| s.name == igc_geom::attribute::names::MATERIAL && s.location == ScalarLocation::Cell)
         .filter(|s| s.components == 1 && s.values.len() == tri_count)
         .map(|s| {
             s.values

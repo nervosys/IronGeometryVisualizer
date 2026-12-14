@@ -1,8 +1,8 @@
 //! Extraction of Physicality provenance metadata and caveat banners from exported VTU and glTF/GLB files
 //! (`physicality-viz-core::export::{export_vtu, export_gltf}`).
 
+use igc_formats::Format;
 use igv_scene::Scene;
-use iron_formats::Format;
 use serde_json::Value;
 use std::sync::Arc;
 

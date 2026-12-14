@@ -46,9 +46,9 @@ igv-agent = { path = "crates/igv-agent" }
 igv-app = { path = "crates/igv-app" }
 
 # IronGeometryConverter.
-iron-core = { path = "../IronGeometryConverter/crates/iron-core" }
-iron-geom = { path = "../IronGeometryConverter/crates/iron-geom" }
-iron-formats = { path = "../IronGeometryConverter/crates/iron-formats", default-features = false }
+igc-core = { path = "../IronGeometryConverter/crates/igc-core" }
+igc-geom = { path = "../IronGeometryConverter/crates/igc-geom" }
+igc-formats = { path = "../IronGeometryConverter/crates/igc-formats", default-features = false }
 
 # Physicality suite.
 physicality-viz-core = { path = "../../integrated/PhysicalityUnified/crates/physicality-viz-core" }
