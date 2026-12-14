@@ -51,6 +51,11 @@ formats 98% (52 of 53).
 - F3D's per-reader OCCT option names (`-D STEP.linear_deflection=...`, `XBF.*`, `IGES.*`, `BREP.*`) now apply, as
   aliases of `OCCT.*`.
 
+### Building
+
+- Rust 1.88 or later. A plain clone builds: IronGeometryConverter is a pinned git dependency, and
+  `igv-physicality` (which needs the private Physicality suite) is a separate workspace.
+
 ### Known gaps
 
 See the README's "Known gaps" section.
