@@ -1,28 +1,34 @@
+# igv-physicality is its own workspace: it needs the private Physicality suite checked out at
+# ../../../../integrated/PhysicalityUnified (modeling/integrated/ next to modeling/geometry/), which a plain clone of
+# igv does not have. Build and test it from this directory: `cargo test`.
+[workspace]
+
 [package]
 name = "igv-physicality"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-authors.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+authors = ["Nervosys"]
+repository = "https://github.com/nervosys/IronGeometryVisualizer"
+publish = false
 
 [features]
 default = ["wgpu"]
 wgpu = ["dep:igv-render-wgpu", "dep:wgpu"]
 
 [dependencies]
-igv-scene.workspace = true
-igv-command.workspace = true
-igv-render-wgpu = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true }
-physicality-viz-core.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+igv-scene = { path = "../igv-scene" }
+igv-command = { path = "../igv-command" }
+igv-render-wgpu = { path = "../igv-render-wgpu", optional = true }
+wgpu = { version = "24", optional = true }
+physicality-viz-core = { path = "../../../../integrated/PhysicalityUnified/crates/physicality-viz-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 physicality-core = { path = "../../../../integrated/PhysicalityUnified/crates/physicality-core" }
 nalgebra = "0.33"
 
 [dev-dependencies]
 igv-load = { path = "../igv-load", default-features = false }
-pollster.workspace = true
+pollster = "0.4"
 physicality-cad = { path = "../../../../integrated/PhysicalityUnified/crates/physicality-cad" }

@@ -117,6 +117,10 @@ cargo build -p igv-cli --release                       # full: window + RTX + na
 cargo build -p igv-cli --release --no-default-features --features window,rtx   # lean, no native CAD
 ```
 
+Needs Rust 1.88 or later. IronGeometryConverter is fetched from GitHub at the commit pinned in `Cargo.toml`; to
+build against a local checkout instead, see the `[patch]` note there. `crates/igv-physicality` is a separate
+workspace that needs the Physicality suite (not public); build it from its own directory.
+
 Features of `igv-cli`: `window` (winit + egui), `rtx` (Vulkan ray tracing; falls back cleanly at run time
 without RT hardware), `native-cad` (CATIA, SolidWorks, NX, Creo, Inventor, Fusion 360, Rhino, FreeCAD, IGES,
 ACIS, binary USD via IronGeometryConverter and cadmpeg). 3MF, `.splat` and `.spz` are read in every build. The lean
@@ -136,7 +140,7 @@ SDK when present; precompiled SPIR-V is committed as a fallback.
 | `igv-agent` | MCP and JSON-RPC server |
 | `igv-app` | Interactive window (F3D key and mouse bindings, overlays, console, drag and drop, watch mode) |
 | `igv-cli` | The `igv` binary |
-| `igv-physicality` | Physicality `Renderer` (including shared-device `wgpu` embedding), `viz.*` tool forwarding bridge, geometric findings/caveat overlays, and VTU/glTF provenance interchange (built with `-p igv-physicality`) |
+| `igv-physicality` | Physicality `Renderer` (including shared-device `wgpu` embedding), `viz.*` tool forwarding bridge, geometric findings/caveat overlays, and VTU/glTF provenance interchange (a separate workspace; needs the Physicality suite) |
 | `igv-bench` | Benchmarks against F3D on the same machine |
 | `igv-ffi` | C ABI (`include/igv.h`) and zero-dependency Python `ctypes` bindings for embedding |
 | `igv-regress` | Golden-image regression suites for the wgpu and RTX backends |

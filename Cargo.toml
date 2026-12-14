@@ -9,12 +9,13 @@ members = [
     "crates/igv-agent",
     "crates/igv-app",
     "crates/igv-cli",
-    "crates/igv-physicality",
     "crates/igv-bench",
     "crates/igv-regress",
     "crates/igv-ffi",
 ]
-# igv-physicality pulls the Physicality CAD/CAM stack; build it explicitly with -p.
+# igv-physicality needs the private Physicality suite, so it is its own workspace (build it from its directory);
+# keeping it out of this one lets a plain clone of igv build.
+exclude = ["crates/igv-physicality"]
 default-members = [
     "crates/igv-scene",
     "crates/igv-load",
@@ -31,7 +32,7 @@ default-members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 authors = ["Nervosys"]
 repository = "https://github.com/nervosys/IronGeometryVisualizer"
@@ -45,13 +46,15 @@ igv-render-rtx = { path = "crates/igv-render-rtx" }
 igv-agent = { path = "crates/igv-agent" }
 igv-app = { path = "crates/igv-app" }
 
-# IronGeometryConverter.
-igc-core = { path = "../IronGeometryConverter/crates/igc-core" }
-igc-geom = { path = "../IronGeometryConverter/crates/igc-geom" }
-igc-formats = { path = "../IronGeometryConverter/crates/igc-formats", default-features = false }
-
-# Physicality suite.
-physicality-viz-core = { path = "../../integrated/PhysicalityUnified/crates/physicality-viz-core" }
+# IronGeometryConverter, pinned to a commit. To build against a local checkout instead, add to
+# .cargo/config.toml (not committed):
+#   [patch."https://github.com/nervosys/IronGeometryConverter"]
+#   igc-core = { path = "../IronGeometryConverter/crates/igc-core" }
+#   igc-geom = { path = "../IronGeometryConverter/crates/igc-geom" }
+#   igc-formats = { path = "../IronGeometryConverter/crates/igc-formats" }
+igc-core = { git = "https://github.com/nervosys/IronGeometryConverter", rev = "2cac289137a037fefb91a806ee78b3949d98b04d" }
+igc-geom = { git = "https://github.com/nervosys/IronGeometryConverter", rev = "2cac289137a037fefb91a806ee78b3949d98b04d" }
+igc-formats = { git = "https://github.com/nervosys/IronGeometryConverter", rev = "2cac289137a037fefb91a806ee78b3949d98b04d", default-features = false }
 
 # Versions aligned with physicality-gui so devices and textures can be shared.
 wgpu = "24"

@@ -1,9 +1,9 @@
 # cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/). Run: cargo deny check
-# The dependency graph includes PATH dependencies outside this repository (IronGeometryConverter and
-# PhysicalityUnified); they are workspace-like members for licensing purposes and are allowed below.
+# The graph covers this workspace only. IronGeometryConverter comes from GitHub (allowed under [sources]).
+# igv-physicality is a separate workspace (crates/igv-physicality) and is not checked here: it links the
+# AGPL-3.0-or-later Physicality suite, so a distributed igv-physicality binary falls under AGPL-3.0.
 
 [graph]
-# igv-physicality is a workspace member, so its Physicality path dependencies are part of the graph.
 all-features = false
 
 [advisories]
@@ -32,31 +32,6 @@ allow = [
 ]
 confidence-threshold = 0.9
 
-# The Physicality suite (path dependencies, same owner) is AGPL-3.0-or-later. It is only pulled in by the
-# non-default igv-physicality crate; a distributed igv-physicality binary therefore falls under AGPL-3.0.
-# The default workspace build does not include it.
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-or-later"]
-crate = "physicality-cad"
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-or-later"]
-crate = "physicality-cam"
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-or-later"]
-crate = "physicality-core"
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-or-later"]
-crate = "physicality-diff"
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-or-later"]
-crate = "physicality-geometry"
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-or-later"]
-crate = "physicality-sketch"
-[[licenses.exceptions]]
-allow = ["AGPL-3.0-or-later"]
-crate = "physicality-viz-core"
-
 # egui's bundled default fonts (Hack, Ubuntu-Light, NotoEmoji, emoji-icon-font): font licences, not code licences.
 [[licenses.exceptions]]
 allow = ["OFL-1.1", "Ubuntu-font-1.0"]
@@ -71,5 +46,5 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# No git dependencies are expected. Path dependencies (converter, Physicality) are always permitted.
-allow-git = []
+# IronGeometryConverter is pinned by commit in the root Cargo.toml.
+allow-git = ["https://github.com/nervosys/IronGeometryConverter"]
