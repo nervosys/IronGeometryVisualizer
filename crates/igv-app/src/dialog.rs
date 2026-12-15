@@ -8,6 +8,8 @@ pub fn pick_files() -> Result<Vec<String>, String> {
 /// Parse the null-separated UTF-16 buffer returned by Win32 `GetOpenFileNameW` with `OFN_ALLOWMULTISELECT`.
 /// Single selection: `["C:\\dir\\file.stl", ""]` -> `["C:\\dir\\file.stl"]`.
 /// Multi selection: `["C:\\dir", "a.stl", "b.obj", ""]` -> `["C:\\dir\\a.stl", "C:\\dir\\b.obj"]`.
+/// Pure parsing, so it is built (and unit-tested) on every platform; only the Windows picker calls it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_win32_file_buffer(buf: &[u16]) -> Vec<String> {
     let mut parts = Vec::new();
     let mut start = 0usize;
