@@ -53,7 +53,7 @@ formats 98% (52 of 53).
 
 ### Building
 
-- Rust 1.88 or later. A plain clone builds: IronGeometryConverter is a pinned git dependency, and
+- Rust 1.88 or later. A plain clone builds: IronGeometryConverter (igc-* 0.1.0) comes from crates.io, and
   `igv-physicality` (which needs the private Physicality suite) is a separate workspace.
 
 ### Known gaps

@@ -117,8 +117,8 @@ cargo build -p igv-cli --release                       # full: window + RTX + na
 cargo build -p igv-cli --release --no-default-features --features window,rtx   # lean, no native CAD
 ```
 
-Needs Rust 1.88 or later. IronGeometryConverter is fetched from GitHub at the commit pinned in `Cargo.toml`; to
-build against a local checkout instead, see the `[patch]` note there. `crates/igv-physicality` is a separate
+Needs Rust 1.88 or later. IronGeometryConverter (the `igc-*` crates) comes from crates.io; to build against a
+local checkout instead, see the `[patch.crates-io]` note in `Cargo.toml`. `crates/igv-physicality` is a separate
 workspace that needs the Physicality suite (not public); build it from its own directory.
 
 Features of `igv-cli`: `window` (winit + egui), `rtx` (Vulkan ray tracing; falls back cleanly at run time

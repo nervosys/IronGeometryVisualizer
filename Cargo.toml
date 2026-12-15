@@ -46,15 +46,15 @@ igv-render-rtx = { path = "crates/igv-render-rtx" }
 igv-agent = { path = "crates/igv-agent" }
 igv-app = { path = "crates/igv-app" }
 
-# IronGeometryConverter, pinned to a commit. To build against a local checkout instead, add to
+# IronGeometryConverter from crates.io. To build against a local checkout instead, add to
 # .cargo/config.toml (not committed):
-#   [patch."https://github.com/nervosys/IronGeometryConverter"]
+#   [patch.crates-io]
 #   igc-core = { path = "../IronGeometryConverter/crates/igc-core" }
 #   igc-geom = { path = "../IronGeometryConverter/crates/igc-geom" }
 #   igc-formats = { path = "../IronGeometryConverter/crates/igc-formats" }
-igc-core = { git = "https://github.com/nervosys/IronGeometryConverter", rev = "2cac289137a037fefb91a806ee78b3949d98b04d" }
-igc-geom = { git = "https://github.com/nervosys/IronGeometryConverter", rev = "2cac289137a037fefb91a806ee78b3949d98b04d" }
-igc-formats = { git = "https://github.com/nervosys/IronGeometryConverter", rev = "2cac289137a037fefb91a806ee78b3949d98b04d", default-features = false }
+igc-core = "0.1.0"
+igc-geom = "0.1.0"
+igc-formats = { version = "0.1.0", default-features = false }
 
 # Versions aligned with physicality-gui so devices and textures can be shared.
 wgpu = "24"

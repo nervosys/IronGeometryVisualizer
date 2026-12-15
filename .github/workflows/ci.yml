@@ -1,7 +1,6 @@
 name: CI
 
-# igv takes IronGeometryConverter from GitHub as a pinned git dependency (root Cargo.toml), so a plain checkout
-# builds. igv-physicality is a separate workspace that needs the private Physicality suite; it is not built here.
+# igv takes IronGeometryConverter (igc-*) from crates.io, so a plain checkout builds. igv-physicality is a separate workspace that needs the private Physicality suite; it is not built here.
 
 on:
   push:

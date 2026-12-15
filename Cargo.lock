@@ -1585,12 +1585,14 @@ dependencies = [
 [[package]]
 name = "igc-autodiff"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8da28044428e59ebaebb1f834b8e00c37d0ab7413ae2a263394aa870326c7009"
 
 [[package]]
 name = "igc-cad"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c781c812d41acd2f55a495cb3ce2aa37bd58a9d87f5d5961ceee5880e138df87"
 dependencies = [
  "igc-codec",
  "igc-core",
@@ -1600,12 +1602,14 @@ dependencies = [
 [[package]]
 name = "igc-codec"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c751a39f269be81e603631e33016dac39374fd57a14e66ff266ad68fc2dd1264"
 
 [[package]]
 name = "igc-core"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fcf7668f267126ca7fe8760fbce3ce143b5de59897a445f2036491dba1a7192"
 dependencies = [
  "igc-autodiff",
  "serde",
@@ -1615,7 +1619,8 @@ dependencies = [
 [[package]]
 name = "igc-formats"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353c8cdbcf109959e6ffba7fae1fe11b3ae104079ada714060642db9347fbe20"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -1635,7 +1640,8 @@ dependencies = [
 [[package]]
 name = "igc-geom"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "deaa792c0e4f8628b73c91da13769afa0a7180234c4c0ef40f505acaf1883fb7"
 dependencies = [
  "igc-autodiff",
  "igc-core",
@@ -1645,7 +1651,8 @@ dependencies = [
 [[package]]
 name = "igc-ops"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d0c09d0ccde2b9809282b60eda81fb94e797a674a6948b6ddab9220568a9b66"
 dependencies = [
  "igc-autodiff",
  "igc-core",
@@ -1656,7 +1663,8 @@ dependencies = [
 [[package]]
 name = "igc-store"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronGeometryConverter?rev=2cac289137a037fefb91a806ee78b3949d98b04d#2cac289137a037fefb91a806ee78b3949d98b04d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be6830de64a334546b27226ec9d35fba895b1c3e03d1ea523b066a3ddb3d7d3c"
 dependencies = [
  "blake3",
  "igc-autodiff",

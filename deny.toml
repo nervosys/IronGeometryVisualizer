@@ -1,5 +1,5 @@
 # cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/). Run: cargo deny check
-# The graph covers this workspace only. IronGeometryConverter comes from GitHub (allowed under [sources]).
+# The graph covers this workspace only. IronGeometryConverter (igc-*) comes from crates.io.
 # igv-physicality is a separate workspace (crates/igv-physicality) and is not checked here: it links the
 # AGPL-3.0-or-later Physicality suite, so a distributed igv-physicality binary falls under AGPL-3.0.
 
@@ -46,5 +46,4 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# IronGeometryConverter is pinned by commit in the root Cargo.toml.
-allow-git = ["https://github.com/nervosys/IronGeometryConverter"]
+allow-git = []
