@@ -1152,3 +1152,33 @@ fn occt_options_accept_f3d_per_reader_names() {
     let p = LoadParams::from_map(&map(&[("OCCT.read_wire", "true"), ("IGES.read_wire", "false")]));
     assert!(p.read_wire);
 }
+
+/// F3D's OCCT `Colors` cell array: a triangle takes its own material (the converter's per-triangle `material` index),
+/// else the instance's, else white; colours are sRGB bytes.
+#[test]
+fn occt_face_colors_follow_triangle_then_instance_materials() {
+    let mut scene = Scene::new("occt");
+    scene.materials.push(igv_scene::PbrMaterial { base_color: [1.0, 0.0, 0.0, 1.0], ..Default::default() });
+    scene.materials.push(igv_scene::PbrMaterial { base_color: [0.2, 0.2, 0.2, 1.0], ..Default::default() });
+    let tri = |n: u32| MeshData {
+        name: "m".into(),
+        positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        indices: (0..n).flat_map(|_| [0, 1, 2]).collect(),
+        ..Default::default()
+    };
+    let mut mixed = tri(2);
+    mixed.scalars.push(ScalarArray {
+        name: igc_geom::attribute::names::MATERIAL.into(),
+        location: ScalarLocation::Cell,
+        components: 1,
+        values: vec![0.0, -1.0],
+        units: None,
+    });
+    let a = scene.add_mesh(mixed, Some(1));
+    let b = scene.add_mesh(tri(1), None);
+    add_occt_face_colors(&mut scene);
+    let colors = |mi: usize| scene.meshes[mi].scalars.iter().find(|s| s.name == "Colors").unwrap().values.clone();
+    // Triangle 0 is red; triangle 1 has no material of its own and takes the instance's grey (sRGB 124).
+    assert_eq!(colors(a), vec![255.0, 0.0, 0.0, 124.0, 124.0, 124.0]);
+    assert_eq!(colors(b), vec![255.0, 255.0, 255.0]);
+}

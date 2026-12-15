@@ -45,7 +45,7 @@ use igc_formats::{Format, ImportContext, Registry};
 use igc_geom::brep::Curve;
 use igc_geom::{Brep, Document, GeometryRef, TessellationOptions};
 use igv_scene::{
-    AnimationSupport, FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, Scene,
+    AnimationSupport, FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, ScalarArray, ScalarLocation, Scene,
     animation_support_for_extension,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -568,6 +568,9 @@ impl ConverterLoader {
             lines.add_to(&mut scene);
         }
         phys.apply(&mut scene);
+        if matches!(format, Format::Step | Format::Iges | Format::OcctBrep) {
+            add_occt_face_colors(&mut scene);
+        }
         if format == Format::Dxf {
             apply_dxf_default_material(&mut scene);
         }
@@ -922,6 +925,59 @@ fn apply_dxf_default_material(scene: &mut Scene) {
     scene.materials.push(m);
     for i in &mut scene.instances {
         i.material.get_or_insert(0);
+    }
+}
+
+/// F3D's OCCT reader (STEP, IGES, BREP, XBF) gives every part a cell array named `Colors`: one RGB triple per
+/// triangle, the face's XCAF surface colour as sRGB bytes, or white for a face without one. F3D's XCAF tests colour
+/// by it (`-csy`: cell data, scalar colouring, direct scalars). Build the same array from each triangle's material:
+/// the converter's per-triangle `material` index when the mesh has one, else the instance's material.
+pub(crate) fn add_occt_face_colors(scene: &mut Scene) {
+    let bases: Vec<[f32; 4]> = scene.materials.iter().map(|m| m.base_color).collect();
+    let mut inst_mat: Vec<Option<usize>> = vec![None; scene.meshes.len()];
+    let mut seen = vec![false; scene.meshes.len()];
+    for inst in &scene.instances {
+        if let Geometry::Mesh(mi) = inst.geometry
+            && let Some(s) = seen.get_mut(mi)
+            && !*s
+        {
+            *s = true;
+            inst_mat[mi] = inst.material;
+        }
+    }
+    let byte = |c: f32| (linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0).round();
+    let rgb = |m: Option<usize>| match m.and_then(|m| bases.get(m)) {
+        Some(c) => [byte(c[0]), byte(c[1]), byte(c[2])],
+        None => [255.0; 3],
+    };
+    for (mi, mesh) in scene.meshes.iter_mut().enumerate() {
+        let tris = mesh.indices.len() / 3;
+        if tris == 0 || mesh.scalars.iter().any(|s| s.name == "Colors" && s.location == ScalarLocation::Cell) {
+            continue;
+        }
+        let per_tri = mesh
+            .scalars
+            .iter()
+            .find(|s| s.name == igc_geom::attribute::names::MATERIAL && s.location == ScalarLocation::Cell)
+            .filter(|s| s.components == 1 && s.values.len() == tris);
+        let values: Vec<f32> = match per_tri {
+            Some(s) => s
+                .values
+                .iter()
+                .flat_map(|&v| rgb((v >= 0.0 && v.is_finite()).then_some(v as usize).or(inst_mat[mi])))
+                .collect(),
+            None => {
+                let c = rgb(inst_mat[mi]);
+                (0..tris).flat_map(|_| c).collect()
+            }
+        };
+        std::sync::Arc::make_mut(mesh).scalars.push(ScalarArray {
+            name: "Colors".into(),
+            location: ScalarLocation::Cell,
+            components: 3,
+            values,
+            units: None,
+        });
     }
 }
 
