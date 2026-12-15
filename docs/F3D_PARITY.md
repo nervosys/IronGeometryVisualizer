@@ -419,7 +419,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | Industry Foundation Classes | `.ifc` | `webifc` | yes (`igv-load/src/ifc.rs`, IFC2x3/IFC4 STEP placements, B-reps, face/polygonal sets, extrusions, half-space boolean clipping, mapped items & surface styles) | 8 |
 | 3D Gaussian splatting | `.splat` | `native` | yes (`Splat`) | 1 |
 | Compressed 3D Gaussian splatting | `.spz` | `native` | yes (`Spz`) | 1 |
-| LASer lidar | `.las`, `.laz` | `pdal` | yes for `.las` (`igv-load/src/pointcloud.rs`, uncompressed LAS 1.0–1.4, RGB, Intensity, Classification); no for `.laz` | 8 |
+| LASer lidar | `.las`, `.laz` | `pdal` | yes (`igv-load/src/pointcloud.rs`, LAS 1.0–1.4, RGB, Intensity, Classification; `.laz` and COPC through the pure-Rust `laz` crate, chunk-parallel) | 8 |
 | Binary Point File | `.bpf` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, BPF v1–v3, interleaved/non-interleaved, raw/zlib, Intensity & RGB) | 8 |
 | TerraScan binary | `.bin` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, `20010712`/`20020715` `CXYZ` header, RGB, Intensity, Classification) | 8 |
 | Optech Corrected Sensor Data | `.csd` | `pdal` | yes (`igv-load/src/lidar_bin.rs`, 69-byte airborne pulses projected to local ENU + Intensity) | 8 |

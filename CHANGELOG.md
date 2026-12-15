@@ -7,6 +7,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Formats
 
+- `.laz` (LASzip-compressed LAS, and COPC, which is LAZ) is read natively with the pure-Rust `laz` crate, decompressing
+  chunks in parallel.
 - STEP, IGES, BREP and XBF parts carry F3D's per-cell `Colors` array (the face's colour, white when unset), so F3D's
   XCAF colour views (`-csy`) work. `xcaf-colors.xbf` now matches F3D face for face.
 

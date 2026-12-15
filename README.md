@@ -167,11 +167,11 @@ Numbers are from a desktop with two RTX 3090 Ti GPUs. See `bench/out/results.md`
 
 See the end of PLAN.md ("Status") for the current list. The main gaps:
 
-- Formats: Draco (`.drc`, and Draco-compressed glTF) and compressed LAS (`.laz`) are not read yet (see
-  docs/F3D_PARITY.md, section 4). IGES, binary USD and the proprietary CAD formats need the `native-cad` build.
+- Formats: Draco (`.drc`, and Draco-compressed glTF) is not read yet (see docs/F3D_PARITY.md, section 4). IGES, binary USD and the proprietary CAD formats need the `native-cad` build.
 - STEP colours: MAPPED_ITEM and product colours, non-RGB colour specs and per-face colours on faceted solids are not
-  read yet. Per-face materials are in progress. IGES colours are per body only. On F3D's `xcaf-colors.stp`, several
-  compound, shape and face colour combinations still differ from F3D (`xcaf-colors.xbf` matches).
+  read yet. Per-face materials are in progress. IGES colours are per body only. On F3D's `xcaf-colors.stp` the face
+  colours match F3D, but edges are drawn black (F3D colours them from XCAF curve colours) and the 64 products load as
+  four merged meshes; both wait on the converter (igc 0.2.0). `xcaf-colors.xbf` matches.
 - Rendering: meshlets, GPU occlusion culling and LOD are not done (per-instance frustum culling is). The RTX backend
   does not draw volumes, as F3D gives ray tracing precedence over volume rendering.
 - RTX: Intel OIDN, OptiX and DLSS-RR are not wired in. The built-in a-trous denoiser ships.

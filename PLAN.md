@@ -513,7 +513,7 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [~] Meshes and scenes: QuakeMDL (`.mdl`), CityGML (`.gml`), VRML 2.0 (`.wrl`/`.vrml`), DirectX (`.x` with `SkinWeights` + `AnimationSet`), and Alembic Ogawa (`.abc` with `IXform`/`IPolyMesh`/`ICurves`/`ICamera` + animations) done natively in `igv-load`; Draco remains todo.
 - [x] CAD and BIM: IFC2x3/IFC4 (`.ifc`) and OCCT XBF (`.xbf`, `igv-load/src/xbf.rs`) done natively in `igv-load`. XCAF colours: every OCCT-family part carries F3D's per-cell `Colors` array, and `xcaf-colors.xbf` matches F3D;
       `xcaf-colors.stp` still differs in the converter's STEP colour resolution.
-- [x] Point clouds: all 9 F3D PDAL formats done (`.pcd` via converter; `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` TerraScan, `.csd`, `.qi`, `.sbet`, and `.slpk` Esri I3S/LEPCC natively in `igv-load`; `.laz` compressed LAS remains todo).
+- [x] Point clouds: all 9 F3D PDAL formats done (`.pcd` via converter; `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` TerraScan, `.csd`, `.qi`, `.sbet`, and `.slpk` Esri I3S/LEPCC natively in `igv-load`; `.laz` and COPC through the `laz` crate, decompressed chunk-parallel).
 - [ ] Other: OpenVDB and Esri SLPK.
 - [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
 - [ ] Re-check the Rhino, PVZ, FCStd and ACIS loaders against real-world files once samples exist (M3).
@@ -542,7 +542,7 @@ animation, and file series. Time-stamped data goes onto the existing timeline: p
 (`igv-scene/src/animation.rs`), per-frame clouds and splats become file-series snapshots, and robot joints become nodes
 in the transform hierarchy. All readers are native Rust in `igv-load`, each with fixtures, a load test and fuzz cases.
 
-- [ ] **LiDAR.** `.laz` and COPC (pure-Rust `laz` crate), E57 (structured scans with poses, intensity and colour),
+- [ ] **LiDAR.** `.laz` and COPC done (pure-Rust `laz` crate, chunk-parallel). Still to do: E57 (structured scans with poses, intensity and colour),
       KITTI Velodyne `.bin` frames (sniffed apart from TerraScan `.bin`), and per-point GPS time as a scalar for
       colouring and time filtering.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting`; splat

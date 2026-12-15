@@ -1,8 +1,8 @@
 //! Native point-cloud readers for:
 //! - `.pts` (ASCII Leica/general PTS with optional point-count header, `x y z [intensity [r g b]]`)
 //! - `.ptx` (Leica Cyclone ASCII multi-scan PTX with 4x4 registration transform, intensity, and optional RGB)
-//! - `.las` (ASPRS LAS 1.0–1.4 uncompressed binary lidar point clouds, point formats 0–10, scale/offset, intensity,
-//!   classification, and 16-bit RGB; LAZ-compressed bit 7 returns a clear `UnsupportedFormat` error)
+//! - `.las` / `.laz` (ASPRS LAS 1.0–1.4 binary lidar point clouds, point formats 0–10, scale/offset, intensity,
+//!   classification, and 16-bit RGB; `.laz` is LASzip-compressed and decompressed chunk-parallel by the `laz` crate)
 
 use glam::{DMat4, DVec3};
 use igv_scene::{Aabb, LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_to_linear};
@@ -19,7 +19,9 @@ pub(crate) fn is_ptx_path(path: &Path) -> bool {
 }
 
 pub(crate) fn is_las_path(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("las"))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("las") || e.eq_ignore_ascii_case("laz"))
 }
 
 pub(crate) fn is_pts_hint(hint: &str) -> bool {
@@ -32,7 +34,8 @@ pub(crate) fn is_ptx_hint(hint: &str) -> bool {
 }
 
 pub(crate) fn is_las_hint(hint: &str) -> bool {
-    hint.trim().trim_start_matches('.').eq_ignore_ascii_case("las")
+    let h = hint.trim().trim_start_matches('.');
+    h.eq_ignore_ascii_case("las") || h.eq_ignore_ascii_case("laz")
 }
 
 pub(crate) fn looks_like_las(bytes: &[u8]) -> bool {
@@ -346,7 +349,60 @@ fn las_class_offset(fmt: u8) -> usize {
     if fmt >= 6 { 16 } else { 15 }
 }
 
-/// Load an uncompressed ASPRS LAS 1.0–1.4 lidar point cloud (`.las`).
+/// The LASzip VLR (user id `laszip encoded`, record 22204) among the header's variable-length records.
+fn laszip_vlr(bytes: &[u8], header_size: usize, count: usize) -> Option<laz::LazVlr> {
+    let mut at = header_size;
+    for _ in 0..count.min(65_535) {
+        let head = bytes.get(at..at.checked_add(54)?)?;
+        let user = head[2..18].split(|&b| b == 0).next().unwrap_or(&[]);
+        let record = u16::from_le_bytes([head[18], head[19]]);
+        let len = u16::from_le_bytes([head[20], head[21]]) as usize;
+        let data = bytes.get(at + 54..(at + 54).checked_add(len)?)?;
+        if user == laz::LazVlr::USER_ID.as_bytes() && record == laz::LazVlr::RECORD_ID {
+            return laz::LazVlr::read_from(data).ok();
+        }
+        at += 54 + len;
+    }
+    None
+}
+
+/// Decompress a `.laz` file's point records into `count * rec_len` raw LAS records. Chunks are decompressed in
+/// parallel when the file has a chunk table (every LASzip writer since 2.x adds one); otherwise sequentially.
+fn decompress_laz(
+    path: &Path,
+    bytes: &[u8],
+    vlr: laz::LazVlr,
+    offset_to_points: usize,
+    count: usize,
+    rec_len: usize,
+) -> Result<Vec<u8>, LoadError> {
+    let bad =
+        |e: &dyn std::fmt::Display| LoadError::Parse(format!("{}: LAZ decompression failed: {e}", path.display()));
+    if vlr.items_size() as usize != rec_len {
+        return Err(LoadError::Parse(format!(
+            "{}: LAZ items are {} bytes but the header says {rec_len}",
+            path.display(),
+            vlr.items_size()
+        )));
+    }
+    let len = count.checked_mul(rec_len).ok_or_else(|| LoadError::Parse("LAZ point data size overflows".into()))?;
+    let mut out = vec![0u8; len];
+    let at = |p: usize| {
+        let mut c = std::io::Cursor::new(bytes);
+        c.set_position(p as u64);
+        c
+    };
+    match laz::ParLasZipDecompressor::new(at(offset_to_points), vlr.clone()) {
+        Ok(mut d) => d.decompress_many(&mut out).map_err(|e| bad(&e))?,
+        Err(_) => {
+            let mut d = laz::LasZipDecompressor::new(at(offset_to_points), vlr).map_err(|e| bad(&e))?;
+            d.decompress_many(&mut out).map_err(|e| bad(&e))?;
+        }
+    }
+    Ok(out)
+}
+
+/// Load an ASPRS LAS 1.0–1.4 lidar point cloud (`.las`, or LASzip-compressed `.laz`).
 pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Scene, LoadError> {
     if bytes.len() < 227 || &bytes[0..4] != b"LASF" {
         return Err(LoadError::Parse(format!("{}: missing 'LASF' header", path.display())));
@@ -356,12 +412,8 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
     let header_size = read_u16_le(bytes, 94).unwrap_or(0) as usize;
     let offset_to_points = read_u32_le(bytes, 96).unwrap_or(0) as usize;
     let raw_fmt = bytes[104];
-    if raw_fmt & 0x80 != 0 || raw_fmt & 0x40 != 0 {
-        return Err(LoadError::UnsupportedFormat(format!(
-            "{}: LASzip/compressed LAS (.laz) is not supported yet",
-            path.display()
-        )));
-    }
+    // LASzip sets bit 7 of the point format (bit 6 on some older writers).
+    let compressed = raw_fmt & 0xC0 != 0;
     let pt_fmt = raw_fmt & 0x3F;
     let rec_len = read_u16_le(bytes, 105).unwrap_or(0) as usize;
     let legacy_count = read_u32_le(bytes, 107).unwrap_or(0) as u64;
@@ -388,13 +440,23 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
     let data_end = offset_to_points
         .checked_add(data_bytes)
         .ok_or_else(|| LoadError::Parse("LAS point data offset overflows".into()))?;
-    if offset_to_points < 227 || data_end > bytes.len() {
+    if offset_to_points < 227 || offset_to_points >= bytes.len() || (!compressed && data_end > bytes.len()) {
         return Err(LoadError::Parse(format!(
             "{}: truncated LAS point data (need bytes {offset_to_points}..{data_end}, file is {})",
             path.display(),
             bytes.len()
         )));
     }
+    let decompressed;
+    let records: &[u8] = if compressed {
+        let nvlr = read_u32_le(bytes, 100).unwrap_or(0) as usize;
+        let vlr = laszip_vlr(bytes, header_size, nvlr)
+            .ok_or_else(|| LoadError::Parse(format!("{}: compressed LAS without a LASzip VLR", path.display())))?;
+        decompressed = decompress_laz(path, bytes, vlr, offset_to_points, pt_count, rec_len)?;
+        &decompressed
+    } else {
+        &bytes[offset_to_points..data_end]
+    };
 
     let scale = [
         read_f64_le(bytes, 131).unwrap_or(1.0),
@@ -418,7 +480,6 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
     let mut classifications = Vec::with_capacity(pt_count);
     let mut raw_rgb: Vec<[u16; 3]> = if rgb_off.is_some() { Vec::with_capacity(pt_count) } else { Vec::new() };
 
-    let records = &bytes[offset_to_points..data_end];
     for rec in records.chunks_exact(rec_len) {
         let xi = read_i32_le(rec, 0).unwrap_or(0);
         let yi = read_i32_le(rec, 4).unwrap_or(0);
@@ -476,9 +537,106 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
     ];
 
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("las");
+    let kind = if compressed { "LAZ" } else { "LAS" };
     let provenance = match forced {
-        Some(h) => format!("loaded {} as LAS {ver_maj}.{ver_min} (forced by --force-reader={h})", path.display()),
-        None => format!("loaded {} as LAS {ver_maj}.{ver_min} (fmt {pt_fmt}, {pt_count} points)", path.display()),
+        Some(h) => format!("loaded {} as {kind} {ver_maj}.{ver_min} (forced by --force-reader={h})", path.display()),
+        None => format!("loaded {} as {kind} {ver_maj}.{ver_min} (fmt {pt_fmt}, {pt_count} points)", path.display()),
     };
-    build_point_cloud_scene(stem, "LAS", &world_pts, colors_srgb, scalars, Some("+z"), provenance)
+    build_point_cloud_scene(stem, kind, &world_pts, colors_srgb, scalars, Some("+z"), provenance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A LAS 1.2 header (227 bytes) for `n` point-format-2 records (26 bytes: XYZ, intensity, flags, class,
+    /// angle, user data, source id, RGB) at `offset`, with `nvlr` VLRs.
+    fn las12_header(n: usize, fmt: u8, offset: usize, nvlr: u32) -> Vec<u8> {
+        let mut h = vec![0u8; 227];
+        h[0..4].copy_from_slice(b"LASF");
+        h[24] = 1;
+        h[25] = 2;
+        h[94..96].copy_from_slice(&227u16.to_le_bytes());
+        h[96..100].copy_from_slice(&(offset as u32).to_le_bytes());
+        h[100..104].copy_from_slice(&nvlr.to_le_bytes());
+        h[104] = fmt;
+        h[105..107].copy_from_slice(&26u16.to_le_bytes());
+        h[107..111].copy_from_slice(&(n as u32).to_le_bytes());
+        for (i, v) in [0.01f64, 0.01, 0.001, 500_000.0, 4_000_000.0, 100.0].iter().enumerate() {
+            h[131 + 8 * i..139 + 8 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        h
+    }
+
+    /// Compressing a LAS file with LASzip and loading the `.laz` gives exactly the points of the `.las`. Enough
+    /// points for several 50 000-point chunks, so the chunk-parallel path is used.
+    #[test]
+    fn laz_round_trip_matches_las() {
+        let n = 120_000usize;
+        let mut recs = vec![0u8; n * 26];
+        for (i, r) in recs.as_chunks_mut::<26>().0.iter_mut().enumerate() {
+            let i32v = |k: usize| ((i * k) % 100_003) as i32 - 50_000;
+            r[0..4].copy_from_slice(&i32v(7).to_le_bytes());
+            r[4..8].copy_from_slice(&i32v(13).to_le_bytes());
+            r[8..12].copy_from_slice(&i32v(3).to_le_bytes());
+            r[12..14].copy_from_slice(&((i % 4096) as u16).to_le_bytes());
+            r[15] = (i % 7) as u8;
+            for c in 0..3 {
+                r[20 + 2 * c..22 + 2 * c].copy_from_slice(&(((i * (c + 3)) % 65_536) as u16).to_le_bytes());
+            }
+        }
+        let mut las = las12_header(n, 2, 227, 0);
+        las.extend_from_slice(&recs);
+
+        let items = laz::LazItemRecordBuilder::default_for_point_format_id(2, 0).unwrap();
+        let vlr = laz::LazVlr::from_laz_items(items);
+        let mut vlr_data = Vec::new();
+        vlr.write_to(&mut vlr_data).unwrap();
+        let offset = 227 + 54 + vlr_data.len();
+        let mut file = las12_header(n, 2 | 0x80, offset, 1);
+        let mut vh = vec![0u8; 54];
+        vh[2..2 + laz::LazVlr::USER_ID.len()].copy_from_slice(laz::LazVlr::USER_ID.as_bytes());
+        vh[18..20].copy_from_slice(&laz::LazVlr::RECORD_ID.to_le_bytes());
+        vh[20..22].copy_from_slice(&(vlr_data.len() as u16).to_le_bytes());
+        file.extend_from_slice(&vh);
+        file.extend_from_slice(&vlr_data);
+        let mut cur = std::io::Cursor::new(file);
+        cur.set_position(offset as u64);
+        let mut comp = laz::LasZipCompressor::new(&mut cur, vlr).unwrap();
+        comp.compress_many(&recs).unwrap();
+        comp.done().unwrap();
+        drop(comp);
+        let laz_bytes = cur.into_inner();
+        assert!(laz_bytes.len() < las.len(), "LAZ should be smaller");
+
+        let a = load_las(Path::new("t.las"), &las, None).unwrap();
+        let b = load_las(Path::new("t.laz"), &laz_bytes, None).unwrap();
+        let (pa, pb) = (&a.points[0], &b.points[0]);
+        assert_eq!(pa.positions.len(), n);
+        assert_eq!(pa.origin, pb.origin);
+        assert_eq!(pa.positions, pb.positions);
+        assert_eq!(pa.colors, pb.colors);
+        assert_eq!(pa.scalars, pb.scalars);
+    }
+
+    /// A compressed header with no LASzip VLR, or a truncated stream, is an error, not a panic.
+    #[test]
+    fn broken_laz_is_an_error() {
+        let mut f = las12_header(10, 2 | 0x80, 227, 0);
+        f.extend_from_slice(&[0u8; 64]);
+        assert!(load_las(Path::new("t.laz"), &f, None).is_err());
+        let items = laz::LazItemRecordBuilder::default_for_point_format_id(2, 0).unwrap();
+        let mut vlr_data = Vec::new();
+        laz::LazVlr::from_laz_items(items).write_to(&mut vlr_data).unwrap();
+        let offset = 227 + 54 + vlr_data.len();
+        let mut g = las12_header(1000, 2 | 0x80, offset, 1);
+        let mut vh = vec![0u8; 54];
+        vh[2..16].copy_from_slice(b"laszip encoded");
+        vh[18..20].copy_from_slice(&22204u16.to_le_bytes());
+        vh[20..22].copy_from_slice(&(vlr_data.len() as u16).to_le_bytes());
+        g.extend_from_slice(&vh);
+        g.extend_from_slice(&vlr_data);
+        g.extend_from_slice(&[7u8; 40]);
+        assert!(load_las(Path::new("t.laz"), &g, None).is_err());
+    }
 }

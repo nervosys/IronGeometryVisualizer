@@ -19,6 +19,8 @@ memmap2 = "0.9"
 roxmltree = "0.21"
 flate2 = "1.1"
 lzma-rs = "0.3"
+# LASzip decompression for `.laz` (pure Rust port of LASzip).
+laz = { version = "0.14", features = ["parallel"] }
 serde_json.workspace = true
 glam.workspace = true
 log.workspace = true

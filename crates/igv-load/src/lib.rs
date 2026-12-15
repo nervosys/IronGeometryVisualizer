@@ -710,8 +710,8 @@ impl Loader for ConverterLoader {
             },
             FormatInfo {
                 name: "LAS Lidar".into(),
-                extensions: vec!["las".into()],
-                carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB".into(),
+                extensions: vec!["las".into(), "laz".into()],
+                carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB; LASzip-compressed .laz".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
@@ -1750,6 +1750,11 @@ mod f3d_parity_tests {
         assert!(las.points[0].scalars.iter().any(|s| s.name == "Intensity"));
         assert!(las.points[0].scalars.iter().any(|s| s.name == "Classification"));
         assert!(las.points[0].origin[0] > 600_000.0, "LAS UTM coordinates must preserve precision via origin");
+
+        // LASzip-compressed: F3D's TestLAZ sample (LAS 1.2, point format 3 with RGB).
+        let laz = loader.load(&root.join("simple.laz")).unwrap();
+        assert_eq!(laz.points[0].positions.len(), 1065);
+        assert!(laz.points[0].colors.is_some());
     }
 
     #[test]
