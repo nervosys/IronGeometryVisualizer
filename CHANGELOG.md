@@ -3,7 +3,17 @@
 All notable changes to igv are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - unreleased
+## [Unreleased]
+
+### Building
+
+- IronGeometryConverter (`igc-*` 0.1.0) now comes from crates.io instead of a pinned GitHub commit. To build against
+  a local checkout, use the `[patch.crates-io]` note in `Cargo.toml`.
+- `.cargo/config.toml` no longer sets a machine-specific target directory, which broke `cargo test` on Linux; builds
+  go to `./target` unless `CARGO_TARGET_DIR` is set.
+- CI passes on Linux: clippy fixes for the Rust 1.88 lints, and igv-load's features are listed explicitly.
+
+## [0.1.0] - 2026-12-14
 
 First public release: a fast, agent-first 3D file viewer that reimplements F3D's viewer behaviour in Rust.
 Parity with F3D, from [docs/F3D_PARITY.md](docs/F3D_PARITY.md): options 96%, interactions 100%, commands 100%,
@@ -53,7 +63,7 @@ formats 98% (52 of 53).
 
 ### Building
 
-- Rust 1.88 or later. A plain clone builds: IronGeometryConverter (igc-* 0.1.0) comes from crates.io, and
+- Rust 1.88 or later. A plain clone builds: IronGeometryConverter is a pinned git dependency, and
   `igv-physicality` (which needs the private Physicality suite) is a separate workspace.
 
 ### Known gaps
