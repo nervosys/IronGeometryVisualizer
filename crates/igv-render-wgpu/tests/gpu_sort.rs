@@ -37,7 +37,7 @@ fn cloud(n: usize, seed: u64, grid: bool) -> SplatData {
         sd.scales.push([0.01; 3]);
         sd.rotations.push([1.0, 0.0, 0.0, 0.0]);
         // A few percent are invisible.
-        sd.opacities.push(if rng.next() % 16 == 0 { 0.0 } else { 0.5 });
+        sd.opacities.push(if rng.next().is_multiple_of(16) { 0.0 } else { 0.5 });
         sd.colors.push([1.0; 3]);
     }
     sd

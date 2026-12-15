@@ -1286,10 +1286,10 @@ impl Session {
             arrays_at(all, cells).iter().map(|a| json!({"name": a.name, "components": a.components})).collect()
         };
         let mut text = describe(all, &st);
-        if self.options.scalar_coloring.is_some() {
-            if let Some(r) = self.options.scalar_range {
-                text += &format!(", range [{}, {}]", r[0], r[1]);
-            }
+        if self.options.scalar_coloring.is_some()
+            && let Some(r) = self.options.scalar_range
+        {
+            text += &format!(", range [{}, {}]", r[0], r[1]);
         }
         json!({
             "enabled": st.array.is_some(),
@@ -1792,12 +1792,12 @@ impl Session {
     }
 
     pub fn reset_camera(&mut self) {
-        if let Some(idx) = self.options.camera_index {
-            if let Some(sc) = self.scene.cameras.get(idx as usize) {
-                let bounds = self.view_bounds();
-                self.camera = sc.to_camera(&bounds);
-                return;
-            }
+        if let Some(idx) = self.options.camera_index
+            && let Some(sc) = self.scene.cameras.get(idx as usize)
+        {
+            let bounds = self.view_bounds();
+            self.camera = sc.to_camera(&bounds);
+            return;
         }
         let proj = self.camera.projection;
         let fraction = self.options.fit_fraction();
@@ -2426,7 +2426,7 @@ mod tests {
         let mut s = session();
         s.options.width = 200;
         s.options.height = 100;
-        let ink = |img: &Image| img.rgba8.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let ink = |img: &Image| img.rgba8.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
         assert_eq!(ink(&s.render_frame(None).unwrap().image), 0);
         s.options.filename = true;
         let named = s.render_frame(None).unwrap().image.clone();

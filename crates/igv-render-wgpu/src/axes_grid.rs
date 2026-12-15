@@ -406,7 +406,9 @@ mod tests {
         stamp_labels(&mut img, &labels, &o);
         let rows: Vec<u32> = img
             .rgba8
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .filter(|(_, p)| p[..3] == [255, 255, 255])
             .map(|(i, _)| i as u32 / 80)

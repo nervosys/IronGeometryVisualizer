@@ -298,7 +298,11 @@ impl<'o> Run<'o> {
         let a = win.mesh;
         let pts = seeds.generate_with(a, win.ua)?;
         let max_mag = |u: &[f32]| {
-            u.chunks_exact(3).map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max)
+            u.as_chunks::<3>()
+                .0
+                .iter()
+                .map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt())
+                .fold(0.0, f64::max)
         };
         let min_speed = o.min_speed.unwrap_or(1e-6 * max_mag(win.ua).max(max_mag(win.ub)));
         let origin = DVec3::from(a.origin);
@@ -691,10 +695,10 @@ fn validate(o: &PathOptions) -> Result<(), String> {
             return Err(format!("{k} must be a finite number"));
         }
     }
-    if let (Some(s), Some(e)) = (o.start_time, o.end_time) {
-        if e <= s {
-            return Err(format!("end_time ({e}) must be after start_time ({s})"));
-        }
+    if let (Some(s), Some(e)) = (o.start_time, o.end_time)
+        && e <= s
+    {
+        return Err(format!("end_time ({e}) must be after start_time ({s})"));
     }
     match o.mode {
         TraceMode::Streakline => match o.release_interval {

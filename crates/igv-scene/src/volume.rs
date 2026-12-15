@@ -252,8 +252,9 @@ impl<'a> Out<'a> {
 
     fn finish(self, name: String, origin: [f64; 3]) -> MeshData {
         let p = &self.pool.out;
-        let v3 = |d: &Vec<f32>| -> Vec<[f32; 3]> { d.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect() };
-        let v4 = |d: &Vec<f32>| -> Vec<[f32; 4]> { d.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect() };
+        let v3 = |d: &Vec<f32>| -> Vec<[f32; 3]> { d.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect() };
+        let v4 =
+            |d: &Vec<f32>| -> Vec<[f32; 4]> { d.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2], c[3]]).collect() };
         let mut m = MeshData {
             name,
             origin,
@@ -275,7 +276,7 @@ impl<'a> Out<'a> {
                     }
                     m.normals = Some(n);
                 }
-                Extra::Uvs => m.uvs = Some(d.chunks_exact(2).map(|c| [c[0], c[1]]).collect()),
+                Extra::Uvs => m.uvs = Some(d.as_chunks::<2>().0.iter().map(|c| [c[0], c[1]]).collect()),
                 Extra::Colors => m.colors = Some(v4(d)),
                 Extra::Tangents => m.tangents = Some(v4(d)),
             }
@@ -667,7 +668,7 @@ pub fn slice_mesh(mesh: &MeshData, plane: &Plane) -> MeshData {
 /// Line segments where the per-vertex values `d` cross zero (positive against non-positive) on each triangle.
 fn cut_mesh(mesh: &MeshData, d: &[f64], name: String) -> MeshData {
     let mut out = mesh_out(mesh, false);
-    for t in mesh.indices.chunks_exact(3) {
+    for t in mesh.indices.as_chunks::<3>().0 {
         if t.iter().any(|&i| i as usize >= d.len()) {
             continue;
         }
@@ -698,7 +699,7 @@ fn cut_mesh(mesh: &MeshData, d: &[f64], name: String) -> MeshData {
 pub fn clip_mesh(mesh: &MeshData, plane: &Plane) -> MeshData {
     let d = plane.distances(&mesh.positions, mesh.origin);
     let mut out = mesh_out(mesh, true);
-    for (ci, t) in mesh.indices.chunks_exact(3).enumerate() {
+    for (ci, t) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
         if t.iter().any(|&i| i as usize >= d.len()) {
             continue;
         }
@@ -762,7 +763,9 @@ mod tests {
 
     fn area(m: &MeshData) -> f64 {
         m.indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 let p = |i: u32| m.positions[i as usize].map(f64::from);
                 let c = cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])));
@@ -774,7 +777,9 @@ mod tests {
     /// Enclosed volume by the divergence theorem: positive only if every face is wound outward.
     fn enclosed_volume(m: &MeshData) -> f64 {
         m.indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 let p = |i: u32| m.positions[i as usize].map(f64::from);
                 dot(p(t[0]), cross(p(t[1]), p(t[2]))) / 6.0
@@ -947,7 +952,7 @@ mod tests {
         let level = point(l, "level");
         assert_eq!(level.units.as_deref(), Some("m"));
         let mut total = [0.0f64; 3];
-        for s in l.lines.chunks_exact(2) {
+        for s in l.lines.as_chunks::<2>().0 {
             let (a, b) = (l.positions[s[0] as usize], l.positions[s[1] as usize]);
             // every segment is vertical, on one level
             assert!((a[0] - b[0]).abs() < 1e-6);
@@ -1110,7 +1115,7 @@ mod tests {
     }
 
     fn enclosed_volume_z_up(m: &MeshData) -> bool {
-        m.indices.chunks_exact(3).all(|t| {
+        m.indices.as_chunks::<3>().0.iter().all(|t| {
             let p = |i: u32| m.positions[i as usize].map(f64::from);
             cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])))[2] > 0.0
         })

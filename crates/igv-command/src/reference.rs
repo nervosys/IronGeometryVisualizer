@@ -91,7 +91,8 @@ pub fn image_error(a: &Image, b: &Image) -> f64 {
         return 0.0;
     }
     let k = kernel();
-    let plane = |img: &Image, c: usize| img.rgba8.chunks_exact(4).map(|p| f64::from(p[c])).collect::<Vec<f64>>();
+    let plane =
+        |img: &Image, c: usize| img.rgba8.as_chunks::<4>().0.iter().map(|p| f64::from(p[c])).collect::<Vec<f64>>();
     let mean: f64 = (0..3).map(|c| channel_ssim(&plane(a, c), &plane(b, c), w, h, &k)).sum::<f64>() / 3.0;
     (1.0 - mean).max(0.0)
 }

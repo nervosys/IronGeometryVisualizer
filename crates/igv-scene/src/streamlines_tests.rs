@@ -265,7 +265,7 @@ fn tubes_surround_the_curve() {
     assert!(m.positions.iter().all(|p| (((p[1] - 0.5).powi(2) + (p[2] - 0.5).powi(2)).sqrt() - 0.05).abs() < 1e-5));
     // the winding agrees with the radial normals
     let n = m.normals.as_ref().unwrap();
-    for t in m.indices.chunks_exact(3) {
+    for t in m.indices.as_chunks::<3>().0 {
         let p = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
         let face = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
         let avg: DVec3 = t.iter().map(|&i| DVec3::from(n[i as usize].map(f64::from))).sum();

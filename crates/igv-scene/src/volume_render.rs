@@ -497,10 +497,10 @@ fn rasterise(sources: &[Source], out: &mut [f32], dims: [u32; 3], min: [f64; 3],
 /// clamping. An empty map or one with an odd number of entries falls back to the linear ramp (0 to 1, or 1 to 0
 /// inverted), as F3D does with a warning.
 pub fn opacity_table(map: &[f32], inverse: bool) -> Vec<f32> {
-    let mut pts: Vec<(f32, f32)> = if map.is_empty() || map.len() % 2 != 0 {
+    let mut pts: Vec<(f32, f32)> = if map.is_empty() || !map.len().is_multiple_of(2) {
         vec![(0.0, 0.0), (1.0, 1.0)]
     } else {
-        map.chunks_exact(2).filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| (p[0], p[1])).collect()
+        map.as_chunks::<2>().0.iter().filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| (p[0], p[1])).collect()
     };
     if pts.is_empty() {
         pts = vec![(0.0, 0.0), (1.0, 1.0)];
@@ -531,7 +531,7 @@ pub fn opacity_table(map: &[f32], inverse: bool) -> Vec<f32> {
 /// Whether a map is usable as given (an even, non-zero number of entries); otherwise [`opacity_table`] uses the
 /// default ramp.
 pub fn opacity_map_valid(map: &[f32]) -> bool {
-    !map.is_empty() && map.len() % 2 == 0
+    !map.is_empty() && map.len().is_multiple_of(2)
 }
 
 #[cfg(test)]

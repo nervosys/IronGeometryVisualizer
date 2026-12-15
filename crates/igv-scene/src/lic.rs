@@ -64,7 +64,7 @@ pub struct Lic {
 fn mesh_plane(mesh: &MeshData) -> Result<(DVec3, DVec3, DVec3, DVec3), String> {
     let p = |i: u32| DVec3::from(mesh.positions.get(i as usize).map_or([0.0; 3], |q| q.map(f64::from)));
     let crosses: Vec<DVec3> =
-        mesh.indices.chunks_exact(3).map(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]))).collect();
+        mesh.indices.as_chunks::<3>().0.iter().map(|t| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]))).collect();
     let largest = crosses.iter().copied().fold(DVec3::ZERO, |a, c| if c.length() > a.length() { c } else { a });
     let n: DVec3 = crosses.iter().map(|&c| if c.dot(largest) < 0.0 { -c } else { c }).sum();
     let n = n.try_normalize().ok_or_else(|| format!("mesh '{}' has no triangle area for LIC", mesh.name))?;
@@ -230,7 +230,7 @@ pub fn lic_mesh(mesh: &MeshData, field: &str, opts: &LicOptions) -> Result<Lic, 
     let pc: Vec<[f64; 2]> = st.iter().map(|p| [(p[0] - lo[0]) / px, (p[1] - lo[1]) / px]).collect();
 
     let mut r = Raster { w, h, dir: vec![[0.0; 2]; w * h], inside: vec![false; w * h] };
-    for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+    for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
         let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
         let (Some(pa), Some(pb), Some(pcc)) = (pc.get(a), pc.get(b), pc.get(c)) else { continue };
         let det = (pb[0] - pa[0]) * (pcc[1] - pa[1]) - (pcc[0] - pa[0]) * (pb[1] - pa[1]);
@@ -429,7 +429,7 @@ mod tests {
         }
         assert_eq!(l.texture.rgba8.len(), 64 * 64 * 4);
         assert!(l.texture.srgb);
-        assert!(l.texture.rgba8.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 255));
+        assert!(l.texture.rgba8.as_chunks::<4>().0.iter().all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 255));
         // contrast: mean near 0.5 and a real spread
         let mean = l.intensity.iter().sum::<f32>() / l.intensity.len() as f32;
         assert!((mean - 0.5).abs() < 0.05, "mean {mean}");

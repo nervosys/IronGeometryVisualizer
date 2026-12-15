@@ -305,10 +305,10 @@ pub fn convert(key: &str, conv: Conv, value: &str, current: &Value) -> Result<Va
                 Ok(json!(value))
             }
             _ => {
-                if !matches!(value, "0" | "1") {
-                    if let Ok(b) = parse_bool(value) {
-                        return Ok(json!(b));
-                    }
+                if !matches!(value, "0" | "1")
+                    && let Ok(b) = parse_bool(value)
+                {
+                    return Ok(json!(b));
                 }
                 if let Ok(n) = value.parse::<f64>() {
                     return Ok(if n.fract() == 0.0 && n >= 0.0 {

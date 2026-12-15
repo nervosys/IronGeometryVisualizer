@@ -234,10 +234,10 @@ pub fn stamp(image: &mut Image, text: &str, left: i64, cap_top: i64, scale: u32,
             }
             if inked(bx, by) {
                 blend(px, fg, 1.0);
-            } else if let Backing::Outline(o) = backing {
-                if (-r..=r).any(|dy| (-r..=r).any(|dx| inked(bx + dx, by + dy))) {
-                    blend(px, o, 0.85);
-                }
+            } else if let Backing::Outline(o) = backing
+                && (-r..=r).any(|dy| (-r..=r).any(|dx| inked(bx + dx, by + dy)))
+            {
+                blend(px, o, 0.85);
             }
         }
     }
@@ -386,7 +386,7 @@ mod tests {
 
     fn grey(w: u32, h: u32) -> Image {
         let mut img = Image::new(w, h);
-        for px in img.rgba8.chunks_exact_mut(4) {
+        for px in img.rgba8.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[128, 128, 128, 255]);
         }
         img
@@ -396,9 +396,11 @@ mod tests {
     fn changed(img: &Image) -> Vec<(u32, u32)> {
         let w = img.width;
         img.rgba8
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .filter(|(_, p)| *p != [128, 128, 128, 255])
+            .filter(|(_, p)| **p != [128, 128, 128, 255])
             .map(|(i, _)| (i as u32 % w, i as u32 / w))
             .collect()
     }

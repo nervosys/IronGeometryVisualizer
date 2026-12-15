@@ -15,7 +15,9 @@ pub(super) type Mat = [[f64; 3]; 3];
 
 /// The inverse edge matrix of every tetrahedron (`None` when degenerate).
 pub(super) fn inverse_edges(positions: &[[f32; 3]], conn: &[u32]) -> Vec<Option<DMat3>> {
-    conn.chunks_exact(4)
+    conn.as_chunks::<4>()
+        .0
+        .iter()
         .map(|t| {
             let p = |k: usize| positions.get(t[k] as usize).map(|q| DVec3::from(q.map(f64::from)));
             let (p0, p1, p2, p3) = (p(0)?, p(1)?, p(2)?, p(3)?);
@@ -38,7 +40,7 @@ pub(super) fn inverse_edges(positions: &[[f32; 3]], conn: &[u32]) -> Vec<Option<
 pub(super) fn tet_gradients(conn: &[u32], inv: &[Option<DMat3>], comps: usize, vals: &[f64]) -> (Vec<f64>, Vec<bool>) {
     let mut out = Vec::with_capacity(inv.len() * 3 * comps);
     let mut valid = Vec::with_capacity(inv.len());
-    for (t, m) in conn.chunks_exact(4).zip(inv) {
+    for (t, m) in conn.as_chunks::<4>().0.iter().zip(inv) {
         let Some(m) = m else {
             out.extend(std::iter::repeat_n(f64::NAN, 3 * comps));
             valid.push(false);

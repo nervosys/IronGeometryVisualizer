@@ -77,21 +77,21 @@ impl GroupOptions {
 /// The key naming the group `path` belongs to.
 pub fn group_key(path: &Path, mode: MultiFileMode, regex: Option<&Regex>) -> String {
     let s = path.to_string_lossy();
-    if let Some(re) = regex {
-        if let Some(caps) = re.captures(&s) {
-            // Replace each captured group with `*`; skip empty and nested groups (as F3D does).
-            let mut key = String::new();
-            let mut j = 0usize;
-            for m in caps.iter().skip(1).flatten() {
-                if m.start() != m.end() && m.start() >= j {
-                    key.push_str(&s[j..m.start()]);
-                    key.push('*');
-                    j = m.end();
-                }
+    if let Some(re) = regex
+        && let Some(caps) = re.captures(&s)
+    {
+        // Replace each captured group with `*`; skip empty and nested groups (as F3D does).
+        let mut key = String::new();
+        let mut j = 0usize;
+        for m in caps.iter().skip(1).flatten() {
+            if m.start() != m.end() && m.start() >= j {
+                key.push_str(&s[j..m.start()]);
+                key.push('*');
+                j = m.end();
             }
-            key.push_str(&s[j..]);
-            return key;
         }
+        key.push_str(&s[j..]);
+        return key;
     }
     match mode {
         MultiFileMode::All => String::new(),

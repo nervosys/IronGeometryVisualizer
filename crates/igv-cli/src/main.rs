@@ -823,10 +823,10 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         // Takes precedence over --colormap, as in F3D.
         o.insert("colormap".into(), json!(format!("file:{v}")));
     }
-    if let Some(v) = cli.colormap_discretization {
-        if v > 0 {
-            o.insert("colormap_discretization".into(), json!(v));
-        }
+    if let Some(v) = cli.colormap_discretization
+        && v > 0
+    {
+        o.insert("colormap_discretization".into(), json!(v));
     }
     if let Some(v) = &cli.final_shader {
         let code = match v.strip_prefix('@') {
@@ -1038,10 +1038,10 @@ fn finish_loaded_scene(cli: &Cli, session: &mut Session) -> Result<(), CommandEr
         return Ok(());
     }
     // A source that declares its up axis (e.g. Z-up CAD) sets the default unless --up was given.
-    if cli.up.is_none() {
-        if let Some(up) = session.scene.metadata.get("up").and_then(|u| igv_scene::UpAxis::parse(u)) {
-            session.execute("set_options", json!({"options": {"up": up}}))?;
-        }
+    if cli.up.is_none()
+        && let Some(up) = session.scene.metadata.get("up").and_then(|u| igv_scene::UpAxis::parse(u))
+    {
+        session.execute("set_options", json!({"options": {"up": up}}))?;
     }
     // Gaussian-splat scenes: F3D's splat preset (black background, -Y up for 3DGS captures), unless overridden.
     if !session.scene.splats.is_empty() {
@@ -1335,31 +1335,30 @@ fn bare_component_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Ve
                 i += 2;
                 continue;
             }
-        } else if let Some(s) = a.to_str() {
-            if s.starts_with('-')
-                && !s.starts_with("--")
-                && s.len() >= 3
-                && !s.contains('=')
-                && s[1..].chars().all(|c| BARE_SHORT.contains(&c))
-            {
-                let chars: Vec<char> = s[1..].chars().collect();
-                for (k, ch) in chars.iter().enumerate() {
-                    let is_last = k + 1 == chars.len();
-                    if *ch == 'y' {
-                        let has_value = is_last
-                            && args.get(i + 1).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<i32>().is_ok());
-                        if has_value {
-                            out.push("-y".into());
-                        } else {
-                            out.push(format!("--coloring-component={}", -2).into());
-                        }
+        } else if let Some(s) = a.to_str()
+            && s.starts_with('-')
+            && !s.starts_with("--")
+            && s.len() >= 3
+            && !s.contains('=')
+            && s[1..].chars().all(|c| BARE_SHORT.contains(&c))
+        {
+            let chars: Vec<char> = s[1..].chars().collect();
+            for (k, ch) in chars.iter().enumerate() {
+                let is_last = k + 1 == chars.len();
+                if *ch == 'y' {
+                    let has_value =
+                        is_last && args.get(i + 1).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<i32>().is_ok());
+                    if has_value {
+                        out.push("-y".into());
                     } else {
-                        out.push(format!("-{ch}").into());
+                        out.push(format!("--coloring-component={}", -2).into());
                     }
+                } else {
+                    out.push(format!("-{ch}").into());
                 }
-                i += 1;
-                continue;
             }
+            i += 1;
+            continue;
         }
         out.push(a.clone());
         i += 1;

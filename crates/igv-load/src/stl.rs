@@ -67,7 +67,7 @@ pub(crate) fn load_binary(path: &Path, name: &str) -> io::Result<Option<StlMesh>
         let (off, nbytes) = (HEADER + 4 + t0 * RECORD, out.len() / 3 * RECORD);
         // SAFETY: read-only mapping; see the module comment for the truncation caveat.
         let map = unsafe { memmap2::MmapOptions::new().offset(off as u64).len(nbytes).map(&file)? };
-        for (t, rec) in map.chunks_exact(RECORD).enumerate() {
+        for (t, rec) in map.as_chunks::<RECORD>().0.iter().enumerate() {
             for k in 0..3 {
                 let o = 12 + k * 12;
                 out[3 * t + k] = [f32_at(rec, o), f32_at(rec, o + 4), f32_at(rec, o + 8)];

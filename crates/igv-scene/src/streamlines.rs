@@ -557,7 +557,7 @@ pub fn patch_seeds(meshes: &[&MeshData], vol: &VolumeMesh, max_count: usize) -> 
     let mut found = Vec::new();
     for mesh in meshes {
         let m_origin = DVec3::from(mesh.origin);
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             let (Some(a), Some(b), Some(c)) = (
                 mesh.positions.get(tri[0] as usize),
                 mesh.positions.get(tri[1] as usize),
@@ -896,8 +896,12 @@ fn integrate(
     let b = vol.bounds();
     let diag = if b.is_empty() { 0.0 } else { b.diagonal() };
     let max_length = o.max_length.unwrap_or(10.0 * diag);
-    let max_mag =
-        vecs.chunks_exact(3).map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()).fold(0.0, f64::max);
+    let max_mag = vecs
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|v| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt())
+        .fold(0.0, f64::max);
     let min_speed = o.min_speed.unwrap_or(1e-6 * max_mag);
     let tracer = Tracer { vol, vecs, loc: Locator::new(vol) };
     let origin = DVec3::from(vol.origin);

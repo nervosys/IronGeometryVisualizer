@@ -431,8 +431,10 @@ fn rough_transmission_and_volume_absorption() {
     let diffs = smooth
         .image
         .rgba8
-        .chunks_exact(4)
-        .zip(frosted.image.rgba8.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(frosted.image.rgba8.as_chunks::<4>().0)
         .filter(|(a, b)| (i32::from(a[0]) - i32::from(b[0])).abs() > 12)
         .count();
     assert!(diffs > 200, "rough transmission should visually blur compared to smooth glass ({diffs} px)");

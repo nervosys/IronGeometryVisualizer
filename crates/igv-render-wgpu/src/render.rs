@@ -632,10 +632,10 @@ impl WgpuRenderer {
 
     /// World bounds shared by raster passes and viewport overlays. Camera and option changes reuse the scan.
     pub fn scene_bounds(&mut self, scene: &Scene) -> Aabb {
-        if let Some((revision, bounds)) = self.bounds_cache {
-            if revision == scene.revision {
-                return bounds;
-            }
+        if let Some((revision, bounds)) = self.bounds_cache
+            && revision == scene.revision
+        {
+            return bounds;
         }
         let bounds = scene.bounds();
         self.bounds_cache = Some((scene.revision, bounds));
@@ -795,8 +795,13 @@ impl WgpuRenderer {
     /// frame: colour = reflection, alpha = strength * reflection alpha * (1 - model coverage).
     fn reflection_overlay(refl: &Image, cover: &Image, strength: f32) -> Image {
         let mut out = Image::new(refl.width, refl.height);
-        for ((o, r), c) in
-            out.rgba8.chunks_exact_mut(4).zip(refl.rgba8.chunks_exact(4)).zip(cover.rgba8.chunks_exact(4))
+        for ((o, r), c) in out
+            .rgba8
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(refl.rgba8.as_chunks::<4>().0)
+            .zip(cover.rgba8.as_chunks::<4>().0)
         {
             let w = strength * (1.0 - f32::from(c[3]) / 255.0) * (f32::from(r[3]) / 255.0);
             o[..3].copy_from_slice(&r[..3]);
@@ -1206,15 +1211,15 @@ impl WgpuRenderer {
         approx: &mut Vec<String>,
     ) -> Result<Option<ResolvedScalars>, RenderError> {
         let Some(name) = options.scalar_coloring.as_deref() else {
-            if let Some(sg) = self.scene_gpu.as_mut() {
-                if self.scalar_cache.is_some() {
-                    for m in sg.meshes.iter_mut().flatten() {
-                        m.scalar = None;
-                    }
-                    for p in sg.points.iter_mut().flatten() {
-                        for c in &mut p.chunks {
-                            c.scalar = None;
-                        }
+            if let Some(sg) = self.scene_gpu.as_mut()
+                && self.scalar_cache.is_some()
+            {
+                for m in sg.meshes.iter_mut().flatten() {
+                    m.scalar = None;
+                }
+                for p in sg.points.iter_mut().flatten() {
+                    for c in &mut p.chunks {
+                        c.scalar = None;
                     }
                 }
             }
@@ -1265,25 +1270,25 @@ impl WgpuRenderer {
                 }
             };
             for (i, m) in scene.meshes.iter().enumerate() {
-                if let Some(Some(g)) = sg.meshes.get_mut(i) {
-                    if upload_mesh_scalars(&ctx, g, m, name, by_cells, comp) {
-                        merge(if direct {
-                            Some((0.0, 1.0))
-                        } else {
-                            find_array(&m.scalars, name, by_cells).and_then(|a| a.range(comp.index()))
-                        });
-                    }
+                if let Some(Some(g)) = sg.meshes.get_mut(i)
+                    && upload_mesh_scalars(&ctx, g, m, name, by_cells, comp)
+                {
+                    merge(if direct {
+                        Some((0.0, 1.0))
+                    } else {
+                        find_array(&m.scalars, name, by_cells).and_then(|a| a.range(comp.index()))
+                    });
                 }
             }
             for (i, p) in scene.points.iter().enumerate() {
-                if let Some(Some(g)) = sg.points.get_mut(i) {
-                    if upload_point_scalars(&ctx, g, p, name, by_cells, comp) {
-                        merge(if direct {
-                            Some((0.0, 1.0))
-                        } else {
-                            find_array(&p.scalars, name, by_cells).and_then(|a| a.range(comp.index()))
-                        });
-                    }
+                if let Some(Some(g)) = sg.points.get_mut(i)
+                    && upload_point_scalars(&ctx, g, p, name, by_cells, comp)
+                {
+                    merge(if direct {
+                        Some((0.0, 1.0))
+                    } else {
+                        find_array(&p.scalars, name, by_cells).and_then(|a| a.range(comp.index()))
+                    });
                 }
             }
             // Volume rendering colours the volumes with the same scale: their range joins the automatic one.
@@ -1592,11 +1597,11 @@ impl WgpuRenderer {
         }
         let fs_on = match final_src {
             Some(src) => {
-                if let Some((bad, msg)) = &self.final_shader_failed {
-                    if bad == src {
-                        // Known-bad source: do not recompile it every frame.
-                        return Err(RenderError::Unsupported(msg.clone()));
-                    }
+                if let Some((bad, msg)) = &self.final_shader_failed
+                    && bad == src
+                {
+                    // Known-bad source: do not recompile it every frame.
+                    return Err(RenderError::Unsupported(msg.clone()));
                 }
                 if self.final_shader.as_ref().map(|f| f.source()) != Some(src) {
                     match FinalShaderGpu::new(&self.device, src) {
@@ -2880,26 +2885,19 @@ impl WgpuRenderer {
             });
             self.cmap_bg_cache = Some((cmap_id, bg));
         }
-        if let Some(e) = &sky_env {
-            if let Some(equi_view) = e.equi_view.as_ref() {
-                if self.sky_bg_cache.as_ref().is_none_or(|(id, _)| *id != e.id) {
-                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("sky bg"),
-                        layout: &self.layouts.skybox,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(equi_view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.ibl.sampler),
-                            },
-                        ],
-                    });
-                    self.sky_bg_cache = Some((e.id, bg));
-                }
-            }
+        if let Some(e) = &sky_env
+            && let Some(equi_view) = e.equi_view.as_ref()
+            && self.sky_bg_cache.as_ref().is_none_or(|(id, _)| *id != e.id)
+        {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sky bg"),
+                layout: &self.layouts.skybox,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(equi_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.ibl.sampler) },
+                ],
+            });
+            self.sky_bg_cache = Some((e.id, bg));
         }
         if use_taa {
             let t = self.taa.as_mut().expect("taa");
@@ -3154,13 +3152,13 @@ impl WgpuRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if bokeh_bgs.is_none() {
-                if let Some(bg) = sky_bg {
-                    pass.set_pipeline(pipes.get(PipeKey::Sky { depth: true }));
-                    pass.set_bind_group(0, frame_bg, &[0]);
-                    pass.set_bind_group(1, bg, &[]);
-                    pass.draw(0..3, 0..1);
-                }
+            if bokeh_bgs.is_none()
+                && let Some(bg) = sky_bg
+            {
+                pass.set_pipeline(pipes.get(PipeKey::Sky { depth: true }));
+                pass.set_bind_group(0, frame_bg, &[0]);
+                pass.set_bind_group(1, bg, &[]);
+                pass.draw(0..3, 0..1);
             }
             // Opaque meshes, grouped by culling mode (sorted false before true, drawn double-sided first).
             for (slice, cull_back) in [(&opaque_runs[ds_split..], false), (&opaque_runs[..ds_split], true)] {
@@ -3823,8 +3821,14 @@ impl RenderBackend for WgpuRenderer {
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {
         let mut out = self.render_once(scene, camera, options)?;
         if let Some((refl, cover, strength)) = self.reflection_images(scene, camera, options)? {
-            for ((px, r), c) in
-                out.image.rgba8.chunks_exact_mut(4).zip(refl.rgba8.chunks_exact(4)).zip(cover.rgba8.chunks_exact(4))
+            for ((px, r), c) in out
+                .image
+                .rgba8
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(refl.rgba8.as_chunks::<4>().0)
+                .zip(cover.rgba8.as_chunks::<4>().0)
             {
                 let w = strength * (1.0 - f32::from(c[3]) / 255.0);
                 let ra = f32::from(r[3]) / 255.0;

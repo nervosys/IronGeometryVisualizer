@@ -357,7 +357,7 @@ fn soup_cube_keeps_sharp_edges() {
         assert!(axis == 1 && zero == 2, "normal {n:?} is not axis aligned (sharp edges lost)");
     }
     // Flat look: all three corners of every triangle share one normal, and it points away from the centre.
-    for t in m.indices.chunks_exact(3) {
+    for t in m.indices.as_chunks::<3>().0 {
         let (a, b, c) = (normals[t[0] as usize], normals[t[1] as usize], normals[t[2] as usize]);
         assert_eq!((a, b), (b, c));
         let centroid: [f32; 3] =

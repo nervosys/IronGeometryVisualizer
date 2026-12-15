@@ -283,7 +283,9 @@ pub(crate) fn composite(scene: &Scene, cam: &Cam, opts: &RenderOptions, depth: &
     // Premultiplied display-linear destination.
     let lut: Vec<f32> = (0..256).map(|v| srgb_decode(v as f32 / 255.0)).collect();
     let mut dst: Vec<[f32; 4]> = rgba8
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             let a = f32::from(p[3]) / 255.0;
             [lut[p[0] as usize] * a, lut[p[1] as usize] * a, lut[p[2] as usize] * a, a]

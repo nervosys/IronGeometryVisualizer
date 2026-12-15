@@ -286,22 +286,22 @@ impl<'a> NcFile<'a> {
         match v.ty {
             NcType::Byte | NcType::Char => raw.iter().for_each(|&b| out.push(f64::from(b as i8))),
             NcType::Short => {
-                for c in raw.chunks_exact(2) {
+                for c in raw.as_chunks::<2>().0 {
                     out.push(f64::from(i16::from_be_bytes([c[0], c[1]])));
                 }
             }
             NcType::Int => {
-                for c in raw.chunks_exact(4) {
+                for c in raw.as_chunks::<4>().0 {
                     out.push(f64::from(i32::from_be_bytes([c[0], c[1], c[2], c[3]])));
                 }
             }
             NcType::Float => {
-                for c in raw.chunks_exact(4) {
+                for c in raw.as_chunks::<4>().0 {
                     out.push(f64::from(f32::from_be_bytes([c[0], c[1], c[2], c[3]])));
                 }
             }
             NcType::Double => {
-                for c in raw.chunks_exact(8) {
+                for c in raw.as_chunks::<8>().0 {
                     out.push(f64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
                 }
             }
@@ -315,13 +315,13 @@ impl<'a> NcFile<'a> {
         match v.ty {
             NcType::Int => {
                 out.reserve(raw.len() / 4);
-                for c in raw.chunks_exact(4) {
+                for c in raw.as_chunks::<4>().0 {
                     out.push(i32::from_be_bytes([c[0], c[1], c[2], c[3]]));
                 }
             }
             NcType::Short => {
                 out.reserve(raw.len() / 2);
-                for c in raw.chunks_exact(2) {
+                for c in raw.as_chunks::<2>().0 {
                     out.push(i32::from(i16::from_be_bytes([c[0], c[1]])));
                 }
             }

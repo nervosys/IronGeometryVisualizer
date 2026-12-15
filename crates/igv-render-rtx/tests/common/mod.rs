@@ -56,7 +56,7 @@ pub fn rmse(a: &Image, b: &Image) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height));
     let mut s = 0.0;
     let mut n = 0.0;
-    for (pa, pb) in a.rgba8.chunks_exact(4).zip(b.rgba8.chunks_exact(4)) {
+    for (pa, pb) in a.rgba8.as_chunks::<4>().0.iter().zip(b.rgba8.as_chunks::<4>().0) {
         for c in 0..3 {
             let d = (f64::from(pa[c]) - f64::from(pb[c])) / 255.0;
             s += d * d;
@@ -94,7 +94,7 @@ pub fn mean_linear_disc(img: &Image, radius: f64) -> (f64, f64, f64) {
 
 pub fn mean_luma(img: &Image) -> f64 {
     let mut s = 0.0;
-    for p in img.rgba8.chunks_exact(4) {
+    for p in img.rgba8.as_chunks::<4>().0 {
         s += (f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0 / 255.0;
     }
     s / (img.rgba8.len() / 4) as f64
@@ -222,7 +222,7 @@ trait TapFlip {
 
 impl TapFlip for MeshData {
     fn tap_flip(mut self) -> Self {
-        for t in self.indices.chunks_exact_mut(3) {
+        for t in self.indices.as_chunks_mut::<3>().0 {
             t.swap(1, 2);
         }
         if let Some(n) = &mut self.normals {

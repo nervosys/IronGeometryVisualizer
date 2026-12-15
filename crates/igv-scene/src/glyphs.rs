@@ -160,7 +160,7 @@ pub fn glyphs_mesh(mesh: &MeshData, field: &str, opts: &GlyphOptions) -> Result<
         .iter()
         .find(|a| a.name == field)
         .ok_or_else(|| format!("mesh '{}' has no array '{field}'", mesh.name))?;
-    let mut cells = mesh.indices.chunks_exact(3).map(<[u32]>::to_vec);
+    let mut cells = mesh.indices.as_chunks::<3>().0.iter().map(|c| c.to_vec());
     let sites = sites_for(a, &mesh.positions, mesh.triangle_count(), &mut cells)?;
     Ok(build(
         format!("{} glyphs", mesh.name),

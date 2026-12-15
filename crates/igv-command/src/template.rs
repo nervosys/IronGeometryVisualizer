@@ -143,7 +143,7 @@ impl DateTime {
                 out.push('%');
                 break;
             };
-            let h12 = if self.hour % 12 == 0 { 12 } else { self.hour % 12 };
+            let h12 = if self.hour.is_multiple_of(12) { 12 } else { self.hour % 12 };
             match f {
                 'Y' => out += &format!("{:04}", self.year),
                 'y' => out += &format!("{:02}", self.year.rem_euclid(100)),

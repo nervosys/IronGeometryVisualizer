@@ -146,10 +146,10 @@ fn tools_call(session: &mut Session, params: &Value) -> Result<Value, Value> {
         Some(_) => return Err(json!("arguments must be an object")),
     };
     let mut inline = None;
-    if let Some(m) = args.as_object_mut() {
-        if let Some(v) = m.remove("inline") {
-            inline = v.as_bool();
-        }
+    if let Some(m) = args.as_object_mut()
+        && let Some(v) = m.remove("inline")
+    {
+        inline = v.as_bool();
     }
     if !specs().iter().any(|s| s.name == name) {
         return Ok(tool_error(&CommandError::new("unknown_command", format!("unknown tool `{name}`"))));
@@ -160,14 +160,15 @@ fn tools_call(session: &mut Session, params: &Value) -> Result<Value, Value> {
         Ok(result) => {
             let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
             let mut content = vec![json!({"type": "text", "text": text})];
-            if name == "render" && inline.unwrap_or(!has_path) {
-                if let Some(frame) = &session.last_frame {
-                    match encode_png(&frame.image) {
-                        Ok(png) => {
-                            content.push(json!({"type": "image", "data": base64_encode(&png), "mimeType": "image/png"}))
-                        }
-                        Err(e) => return Ok(tool_error(&e)),
+            if name == "render"
+                && inline.unwrap_or(!has_path)
+                && let Some(frame) = &session.last_frame
+            {
+                match encode_png(&frame.image) {
+                    Ok(png) => {
+                        content.push(json!({"type": "image", "data": base64_encode(&png), "mimeType": "image/png"}))
                     }
+                    Err(e) => return Ok(tool_error(&e)),
                 }
             }
             Ok(json!({"content": content, "structuredContent": result}))

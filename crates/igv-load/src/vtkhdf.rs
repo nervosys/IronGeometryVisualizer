@@ -908,14 +908,18 @@ fn copy_chunk(chunk: &[u8], cdims: &[usize], origin: &[usize], dims: &[u64], ele
 fn decode_numeric_f64(raw: &[u8], ty: &H5Type) -> Vec<f64> {
     match *ty {
         H5Type::Float { size: 4, big_endian } => raw
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3]];
                 f64::from(if big_endian { f32::from_be_bytes(a) } else { f32::from_le_bytes(a) })
             })
             .collect(),
         H5Type::Float { size: 8, big_endian } => raw
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 if big_endian { f64::from_be_bytes(a) } else { f64::from_le_bytes(a) }
@@ -925,7 +929,9 @@ fn decode_numeric_f64(raw: &[u8], ty: &H5Type) -> Vec<f64> {
             raw.iter().map(|&b| if signed { f64::from(b as i8) } else { f64::from(b) }).collect()
         }
         H5Type::Int { size: 2, signed, big_endian } => raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1]];
                 if signed {
@@ -936,7 +942,9 @@ fn decode_numeric_f64(raw: &[u8], ty: &H5Type) -> Vec<f64> {
             })
             .collect(),
         H5Type::Int { size: 4, signed, big_endian } => raw
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3]];
                 if signed {
@@ -947,7 +955,9 @@ fn decode_numeric_f64(raw: &[u8], ty: &H5Type) -> Vec<f64> {
             })
             .collect(),
         H5Type::Int { size: 8, signed, big_endian } => raw
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 if signed {
@@ -964,7 +974,9 @@ fn decode_numeric_f64(raw: &[u8], ty: &H5Type) -> Vec<f64> {
 fn decode_numeric_f32(raw: &[u8], ty: &H5Type) -> Vec<f32> {
     if let H5Type::Float { size: 4, big_endian } = *ty {
         return raw
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3]];
                 if big_endian { f32::from_be_bytes(a) } else { f32::from_le_bytes(a) }
@@ -977,14 +989,18 @@ fn decode_numeric_f32(raw: &[u8], ty: &H5Type) -> Vec<f32> {
 fn decode_numeric_i64(raw: &[u8], ty: &H5Type) -> Vec<i64> {
     match *ty {
         H5Type::Int { size: 8, signed: true, big_endian } => raw
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 if big_endian { i64::from_be_bytes(a) } else { i64::from_le_bytes(a) }
             })
             .collect(),
         H5Type::Int { size: 4, signed: true, big_endian } => raw
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let a = [c[0], c[1], c[2], c[3]];
                 i64::from(if big_endian { i32::from_be_bytes(a) } else { i32::from_le_bytes(a) })
@@ -1156,7 +1172,7 @@ fn load_polydata(
         return Ok(());
     };
     let (_, all_pts_flat) = h5.read_f32_dataset(pts_addr)?;
-    let all_pts: Vec<[f32; 3]> = all_pts_flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let all_pts: Vec<[f32; 3]> = all_pts_flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
     if all_pts.is_empty() {
         return Ok(());
     }
@@ -1247,7 +1263,7 @@ fn load_polydata(
     let mut authored_normals: Option<Vec<[f32; 3]>> = None;
     if let Some(ni) = scalars.iter().position(|a| a.name.eq_ignore_ascii_case("Normals") && a.components == 3) {
         let arr = scalars.remove(ni);
-        authored_normals = Some(arr.values.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect());
+        authored_normals = Some(arr.values.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect());
     }
 
     if indices.is_empty() && lines.is_empty() {
@@ -1366,7 +1382,7 @@ fn load_unstructured(h5: &Hdf5<'_>, grp_addr: u64, name: &str, scene: &mut Scene
         return Ok(());
     };
     let (_, pts_flat) = h5.read_f32_dataset(pts_addr)?;
-    let pts: Vec<[f32; 3]> = pts_flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let pts: Vec<[f32; 3]> = pts_flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
     if pts.is_empty() {
         return Ok(());
     }
@@ -1608,7 +1624,7 @@ fn load_amr(h5: &Hdf5<'_>, grp_addr: u64, name: &str, scene: &mut Scene) -> Resu
 
         let mut pt_cursor = 0usize;
         let mut cell_cursor = 0usize;
-        for (bi, b) in boxes_flat.chunks_exact(6).enumerate() {
+        for (bi, b) in boxes_flat.as_chunks::<6>().0.iter().enumerate() {
             let (lx, hx, ly, hy, lz, hz) = (b[0], b[1], b[2], b[3], b[4], b[5]);
             let (cx, cy, cz) =
                 ((hx - lx + 1).max(1) as usize, (hy - ly + 1).max(1) as usize, (hz - lz + 1).max(1) as usize);

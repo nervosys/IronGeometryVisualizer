@@ -100,7 +100,8 @@ fn overlays_and_options_change_the_image() {
         let edges = render(r, &scene, &cam, &o);
         assert!(diff_pixels(&base.image, &edges.image) > 200, "edges had no visible effect");
         // Edge colour (yellow: high R and G, low B) shows up.
-        let yellowish = edges.image.rgba8.chunks_exact(4).filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 120).count();
+        let yellowish =
+            edges.image.rgba8.as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 120).count();
         assert!(yellowish > 50, "no yellow edge pixels: {yellowish}");
         save_png("scene_edges", &edges.image);
 
@@ -429,7 +430,7 @@ fn anti_aliasing_modes_keep_dimensions_and_smooth_edges() {
         // Anti-aliased edges contain more distinct grey levels than the aliased one.
         let levels = |img: &igv_scene::Image| {
             let mut s = std::collections::BTreeSet::new();
-            for p in img.rgba8.chunks_exact(4) {
+            for p in img.rgba8.as_chunks::<4>().0 {
                 s.insert(p[0]);
             }
             s.len()
@@ -621,7 +622,7 @@ fn textures_normal_maps_alpha_mask_and_lights() {
         // Alpha mask cuts holes: the checker alpha channel is 0 on half the squares.
         let mut masked = Scene::new("masked");
         let mut t = checker(64, true);
-        for p in t.rgba8.chunks_exact_mut(4) {
+        for p in t.rgba8.as_chunks_mut::<4>().0 {
             p[3] = if p[0] > 100 { 255 } else { 0 };
         }
         masked.textures.push(t);
@@ -886,7 +887,7 @@ fn ten_million_triangles_render() {
 /// Mean absolute per-channel difference over pixels that are covered in either image.
 fn covered_diff(a: &igv_scene::Image, b: &igv_scene::Image) -> f32 {
     let (mut sum, mut n) = (0.0f32, 0usize);
-    for (p, q) in a.rgba8.chunks_exact(4).zip(b.rgba8.chunks_exact(4)) {
+    for (p, q) in a.rgba8.as_chunks::<4>().0.iter().zip(b.rgba8.as_chunks::<4>().0) {
         if p[..3] != BG && p[..3] != [0, 0, 0] || q[..3] != BG && q[..3] != [0, 0, 0] {
             sum += (0..3).map(|i| (f32::from(p[i]) - f32::from(q[i])).abs()).sum::<f32>() / 3.0;
             n += 1;
@@ -909,7 +910,9 @@ fn meshes_without_normals_are_flat_shaded_from_screen_derivatives() {
         let mut shared = MeshData { name: "shared".into(), positions: corners, ..Default::default() };
         for t in &reference
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 // Map each reference corner back to its shared-corner index through its position.
                 let key = |i: u32| {
@@ -1288,15 +1291,15 @@ fn transparent_background_gives_straight_alpha() {
             let (a, b) = (pixel(&out.image, 64, 64), pixel(&opaque.image, 64, 64));
             assert!((0..3).all(|i| (i32::from(a[i]) - i32::from(b[i])).abs() <= 2), "{a:?} vs {b:?}");
             // The silhouette has partial alpha somewhere only when anti-aliased; either way it is non-trivial.
-            let partial = out.image.rgba8.chunks_exact(4).filter(|p| p[3] > 0 && p[3] < 255).count();
-            let opaque_px = out.image.rgba8.chunks_exact(4).filter(|p| p[3] == 255).count();
+            let partial = out.image.rgba8.as_chunks::<4>().0.iter().filter(|p| p[3] > 0 && p[3] < 255).count();
+            let opaque_px = out.image.rgba8.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count();
             assert!(opaque_px > 4000 && opaque_px < 12000, "opaque pixels {opaque_px}");
             if aa == AntiAliasing::Fxaa {
                 eprintln!("fxaa partial-alpha pixels: {partial}");
             }
         }
         // The default background stays opaque.
-        assert!(opaque.image.rgba8.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(opaque.image.rgba8.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     });
 }
 
@@ -1372,8 +1375,10 @@ fn grid_colour_unit_and_subdivisions() {
         save_png("grid_red", &red.image);
         let tinted = |img: &igv_scene::Image| {
             img.rgba8
-                .chunks_exact(4)
-                .zip(none.image.rgba8.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(none.image.rgba8.as_chunks::<4>().0)
                 .filter(|(a, b)| a[..3] != b[..3] && a[0] > a[1].saturating_add(40) && a[0] > a[2].saturating_add(40))
                 .count()
         };
@@ -1517,11 +1522,11 @@ fn axes_grid_labels_are_stamped_offscreen() {
         let mut bare = o.clone();
         bare.backdrop_opacity = 0.0;
         let bare = render(r, &scene, &cam, &bare).image;
-        assert!(bare.rgba8.chunks_exact(4).any(|p| p[..3] == [255, 0, 0]));
-        assert!(!bare.rgba8.chunks_exact(4).any(|p| p[..3] == [0, 128, 0]));
+        assert!(bare.rgba8.as_chunks::<4>().0.iter().any(|p| p[..3] == [255, 0, 0]));
+        assert!(!bare.rgba8.as_chunks::<4>().0.iter().any(|p| p[..3] == [0, 128, 0]));
         let mut off = o.clone();
         off.axes_grid = false;
-        assert!(!render(r, &scene, &cam, &off).image.rgba8.chunks_exact(4).any(|p| p[..3] == [255, 0, 0]));
+        assert!(!render(r, &scene, &cam, &off).image.rgba8.as_chunks::<4>().0.iter().any(|p| p[..3] == [255, 0, 0]));
     });
 }
 
@@ -1580,13 +1585,13 @@ fn apply_final_shader_inverts_an_external_image() {
     with_renderer(|r| {
         let (w, h) = (37u32, 9u32); // a width whose rows are not 256-byte aligned
         let mut img = igv_scene::Image::new(w, h);
-        for (i, px) in img.rgba8.chunks_exact_mut(4).enumerate() {
+        for (i, px) in img.rgba8.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             px.copy_from_slice(&[(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8, 200]);
         }
         let neg = "vec4 pixel(vec2 uv) { vec4 c = texture(source, uv); return vec4(1.0 - c.rgb, c.a); }";
         let out = r.apply_final_shader(&img, neg, 0.0).expect("apply");
         assert_eq!((out.width, out.height), (w, h));
-        for (a, b) in img.rgba8.chunks_exact(4).zip(out.rgba8.chunks_exact(4)) {
+        for (a, b) in img.rgba8.as_chunks::<4>().0.iter().zip(out.rgba8.as_chunks::<4>().0) {
             for c in 0..3 {
                 assert!((255 - i32::from(a[c]) - i32::from(b[c])).abs() <= 1, "{a:?} {b:?}");
             }
@@ -1632,7 +1637,7 @@ fn override_opts() -> igv_scene::RenderOptions {
 fn mean_rgb(img: &igv_scene::Image) -> [f32; 3] {
     let n = (img.rgba8.len() / 4) as f32;
     let mut s = [0.0f32; 3];
-    for p in img.rgba8.chunks_exact(4) {
+    for p in img.rgba8.as_chunks::<4>().0 {
         for c in 0..3 {
             s[c] += f32::from(p[c]);
         }
@@ -1645,7 +1650,9 @@ fn open_sphere() -> MeshData {
     let mut m = uv_sphere(1.0, 32, 64, [0.0; 3]);
     let keep: Vec<u32> = m
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|t| t.iter().map(|&i| m.positions[i as usize][2]).sum::<f32>() / 3.0 < 0.3)
         .flatten()
         .copied()
@@ -1900,7 +1907,7 @@ fn window_path_draws_grid_reflection() {
         let mut refl = o.clone();
         refl.grid_reflection = 0.6;
         let with = window_frame(r, &scene, &cam, &refl);
-        let differing = plain.chunks_exact(4).zip(with.chunks_exact(4)).filter(|(a, b)| a != b).count();
+        let differing = plain.as_chunks::<4>().0.iter().zip(with.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
         assert!(differing > 300, "window reflection had no effect ({differing} pixels)");
         // The sphere centre is not covered by its own reflection.
         let mid = (120 * 320 + 160) * 4;
@@ -1908,8 +1915,10 @@ fn window_path_draws_grid_reflection() {
         // It matches the offscreen reflection render closely.
         let off = render(r, &scene, &cam, &refl);
         let far = with
-            .chunks_exact(4)
-            .zip(off.image.rgba8.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(off.image.rgba8.as_chunks::<4>().0)
             .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 10))
             .count();
         assert!(far < 320 * 240 / 50, "window and offscreen reflections disagree on {far} pixels");

@@ -462,8 +462,8 @@ impl MeshPrimitive<'_> {
 }
 
 fn mesh_primitives(mesh: &MeshData) -> impl Iterator<Item = MeshPrimitive<'_>> {
-    let triangles = mesh.indices.chunks_exact(3).enumerate().map(|(cell, ids)| (ids, Some(cell)));
-    let segments = mesh.lines.chunks_exact(2).map(|ids| (ids, None));
+    let triangles = mesh.indices.as_chunks::<3>().0.iter().enumerate().map(|(cell, ids)| (&ids[..], Some(cell)));
+    let segments = mesh.lines.as_chunks::<2>().0.iter().map(|ids| (&ids[..], None));
     triangles.chain(segments).filter_map(|(ids, cell)| {
         let mut vertices = [DVec3::ZERO; 3];
         for (vertex, &id) in vertices.iter_mut().zip(ids) {

@@ -317,12 +317,11 @@ impl<'a> App<'a> {
     fn exec(&mut self, name: &str, params: Value, toast_errors: bool) -> Result<Value, CommandError> {
         let recorded = if self.recorder.is_some() { Some(params.clone()) } else { None };
         let r = self.session.execute(name, params);
-        if r.is_ok() {
-            if let (Some(rec), Some(p)) = (&mut self.recorder, recorded.as_ref()) {
-                if let Err(e) = rec.record(name, p) {
-                    log::warn!("interaction record: {e}");
-                }
-            }
+        if r.is_ok()
+            && let (Some(rec), Some(p)) = (&mut self.recorder, recorded.as_ref())
+            && let Err(e) = rec.record(name, p)
+        {
+            log::warn!("interaction record: {e}");
         }
         if let (Err(e), true) = (&r, toast_errors) {
             self.ui.toast(format!("{}: {}", e.code, e.message), true);
@@ -362,10 +361,11 @@ impl<'a> App<'a> {
                         self.pick_text = Some(describe_pick(&v));
                     }
                     // F3D notifications: hotkeys announce what they changed (Ctrl + K turns them on).
-                    if from_key && self.session.options.notifications {
-                        if let Some(t) = notification_text(name, &shown, &v) {
-                            self.ui.toast(t, false);
-                        }
+                    if from_key
+                        && self.session.options.notifications
+                        && let Some(t) = notification_text(name, &shown, &v)
+                    {
+                        self.ui.toast(t, false);
                     }
                 }
                 // Turning notifications on announces itself, as in F3D.

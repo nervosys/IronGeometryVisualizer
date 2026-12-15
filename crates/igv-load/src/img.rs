@@ -83,7 +83,7 @@ fn decode_to_rgba8(img: DynamicImage) -> (u32, u32, Vec<u8>, bool, bool) {
             let peak = raw.iter().copied().filter(|v| v.is_finite()).fold(0.0f32, f32::max);
             let compress = peak > 1.0;
             let mut rgba8 = Vec::with_capacity((w as usize) * (h as usize) * 4);
-            for px in raw.chunks_exact(3) {
+            for px in raw.as_chunks::<3>().0 {
                 for &c in px {
                     let lin = if c.is_finite() { c.max(0.0) } else { 0.0 };
                     let mapped = if compress { lin / (1.0 + lin) } else { lin };
@@ -97,14 +97,16 @@ fn decode_to_rgba8(img: DynamicImage) -> (u32, u32, Vec<u8>, bool, bool) {
             let (w, h) = (buf.width(), buf.height());
             let raw = buf.as_raw();
             let peak = raw
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| p[..3].iter().copied())
                 .filter(|v| v.is_finite())
                 .fold(0.0f32, f32::max);
             let compress = peak > 1.0;
             let mut rgba8 = Vec::with_capacity((w as usize) * (h as usize) * 4);
             let mut has_alpha = false;
-            for px in raw.chunks_exact(4) {
+            for px in raw.as_chunks::<4>().0 {
                 for &c in &px[..3] {
                     let lin = if c.is_finite() { c.max(0.0) } else { 0.0 };
                     let mapped = if compress { lin / (1.0 + lin) } else { lin };
@@ -121,7 +123,7 @@ fn decode_to_rgba8(img: DynamicImage) -> (u32, u32, Vec<u8>, bool, bool) {
             let rgba = other.to_rgba8();
             let (w, h) = (rgba.width(), rgba.height());
             let raw = rgba.into_raw();
-            let has_alpha = raw.chunks_exact(4).any(|p| p[3] < 255);
+            let has_alpha = raw.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
             (w, h, raw, has_alpha, false)
         }
     }

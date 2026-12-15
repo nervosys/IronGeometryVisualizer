@@ -95,13 +95,13 @@ fn relative_positions(points: &[Vec3<f64>], origin: [f64; 3]) -> Vec<[f32; 3]> {
 }
 
 fn arr2(v: &[f32]) -> Vec<[f32; 2]> {
-    v.chunks_exact(2).map(|c| [c[0], c[1]]).collect()
+    v.as_chunks::<2>().0.iter().map(|c| [c[0], c[1]]).collect()
 }
 fn arr3(v: &[f32]) -> Vec<[f32; 3]> {
-    v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+    v.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect()
 }
 fn arr4(v: &[f32]) -> Vec<[f32; 4]> {
-    v.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
+    v.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2], c[3]]).collect()
 }
 fn srgb_to_linear_rgba(c: [f32; 4]) -> [f32; 4] {
     let d = |x: f32| {
@@ -113,7 +113,7 @@ fn srgb_to_linear_rgba(c: [f32; 4]) -> [f32; 4] {
 fn colors(comps: usize, v: &[f32]) -> Option<Vec<[f32; 4]>> {
     match comps {
         4 => Some(arr4(v)),
-        3 => Some(v.chunks_exact(3).map(|c| [c[0], c[1], c[2], 1.0]).collect()),
+        3 => Some(v.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect()),
         _ => None,
     }
 }
@@ -219,7 +219,7 @@ pub(crate) fn convert_mesh_with_options(
             let mut keep = Vec::with_capacity(idx.len());
             let mut cm = Vec::new();
             let mut fm = Vec::new();
-            for (t, tri) in idx.chunks_exact(3).enumerate() {
+            for (t, tri) in idx.as_chunks::<3>().0.iter().enumerate() {
                 if tri.iter().any(|&i| i as usize >= nv) {
                     dropped += 1;
                     continue;
@@ -539,23 +539,23 @@ pub(crate) fn convert_cloud(c: PointCloud<f64>, notes: &mut Vec<String>) -> Opti
             }
         }
     }
-    if out.colors.is_none() {
-        if let Some(i) = intensity {
-            let (lo, hi) = i
-                .iter()
-                .filter(|x| x.is_finite())
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &x| (l.min(x), h.max(x)));
-            if lo < hi {
-                out.colors = Some(
-                    i.iter()
-                        .map(|&x| {
-                            let g = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-                            [g, g, g, 1.0]
-                        })
-                        .collect(),
-                );
-                notes.push(format!("cloud '{}': no colours; grey ramp generated from intensity [{lo}, {hi}]", c.name));
-            }
+    if out.colors.is_none()
+        && let Some(i) = intensity
+    {
+        let (lo, hi) = i
+            .iter()
+            .filter(|x| x.is_finite())
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &x| (l.min(x), h.max(x)));
+        if lo < hi {
+            out.colors = Some(
+                i.iter()
+                    .map(|&x| {
+                        let g = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+                        [g, g, g, 1.0]
+                    })
+                    .collect(),
+            );
+            notes.push(format!("cloud '{}': no colours; grey ramp generated from intensity [{lo}, {hi}]", c.name));
         }
     }
     Some(out)

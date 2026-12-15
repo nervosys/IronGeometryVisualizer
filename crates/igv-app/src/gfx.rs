@@ -450,12 +450,10 @@ impl Gfx {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if draw_blit {
-                if let Some(t) = &self.scene_tex {
-                    pass.set_pipeline(&self.blit_pipeline);
-                    pass.set_bind_group(0, &t.bind_group, &[]);
-                    pass.draw(0..3, 0..1);
-                }
+            if draw_blit && let Some(t) = &self.scene_tex {
+                pass.set_pipeline(&self.blit_pipeline);
+                pass.set_bind_group(0, &t.bind_group, &[]);
+                pass.draw(0..3, 0..1);
             }
             let mut pass = pass.forget_lifetime();
             self.egui_renderer.render(&mut pass, &jobs, &screen);

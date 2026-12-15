@@ -180,7 +180,7 @@ mod tests {
         fn render(&mut self, _s: &Scene, _c: &Camera, o: &RenderOptions) -> Result<RenderOutput, RenderError> {
             let c = *self.0.lock().unwrap();
             let mut image = Image::new(o.width, o.height);
-            for p in image.rgba8.chunks_exact_mut(4) {
+            for p in image.rgba8.as_chunks_mut::<4>().0 {
                 p.copy_from_slice(&[c[0], c[1], c[2], 255]);
             }
             Ok(RenderOutput { image, meta: FrameMeta { backend: "stub".into(), samples: 1, ..Default::default() } })

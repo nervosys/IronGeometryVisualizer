@@ -63,7 +63,7 @@ fn trace(
 fn connected_paths(mesh: &MeshData) -> Vec<Vec<PathPoint>> {
     let mut edges = Vec::new();
     let mut adjacent: HashMap<u32, Vec<usize>> = HashMap::new();
-    for pair in mesh.lines.chunks_exact(2) {
+    for pair in mesh.lines.as_chunks::<2>().0 {
         let ends = [pair[0], pair[1]];
         let (Some(a), Some(b)) = (mesh.positions.get(ends[0] as usize), mesh.positions.get(ends[1] as usize)) else {
             continue;

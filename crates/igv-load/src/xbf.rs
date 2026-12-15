@@ -322,7 +322,7 @@ fn decode_utf16le_name(payload: &[u8]) -> Option<String> {
         return None;
     }
     let mut units = Vec::with_capacity(payload.len() / 2);
-    for chunk in payload.chunks_exact(2) {
+    for chunk in payload.as_chunks::<2>().0 {
         let u = u16::from_le_bytes([chunk[0], chunk[1]]);
         if u == 0 {
             break;
@@ -2065,10 +2065,10 @@ impl<'a> Builder<'a> {
     fn edge(&mut self, c: &mut BrepCtx, tshape: usize, xf: &Xf, curv_color: Option<[f32; 3]>) -> Option<(u32, bool)> {
         let id = self.loc_id(xf);
         if let Some(&e) = c.edges.get(&(tshape, id)) {
-            if let (Some((idx, _)), Some(col)) = (e, curv_color) {
-                if c.edge_colors[idx as usize].is_none() {
-                    c.edge_colors[idx as usize] = Some(col);
-                }
+            if let (Some((idx, _)), Some(col)) = (e, curv_color)
+                && c.edge_colors[idx as usize].is_none()
+            {
+                c.edge_colors[idx as usize] = Some(col);
             }
             return e;
         }
@@ -2105,13 +2105,13 @@ impl<'a> Builder<'a> {
             return Some((e, true));
         }
         let mut built = None;
-        if let Some(rep) = curves.first() {
-            if rep.range[0].is_finite() && rep.range[1].is_finite() {
-                if let Some(bt_curve) = self.store.curves.get(rep.curve) {
-                    let cx = xf.after(&rep.loc);
-                    built = placed_edge_curve(bt_curve, rep.range[0], rep.range[1], &cx);
-                }
-            }
+        if let Some(rep) = curves.first()
+            && rep.range[0].is_finite()
+            && rep.range[1].is_finite()
+            && let Some(bt_curve) = self.store.curves.get(rep.curve)
+        {
+            let cx = xf.after(&rep.loc);
+            built = placed_edge_curve(bt_curve, rep.range[0], rep.range[1], &cx);
         }
         let (curve, deg) = built.unwrap_or_else(|| {
             let deg = dist(sp, ep) <= 1e-9;
@@ -2127,17 +2127,17 @@ impl<'a> Builder<'a> {
 
         // If no analytical surface, fall back to embedded triangulation if present.
         let Some(surf_idx) = *surface else {
-            if let Some(tri_idx) = *tri {
-                if let Some(bt) = self.store.tris.get(tri_idx) {
-                    let nodes: Vec<P3> = bt.nodes.iter().map(|&p| f.xf.point(p)).collect();
-                    let mut tris = bt.tris.clone();
-                    if f.rev {
-                        for t in &mut tris {
-                            t.swap(1, 2);
-                        }
+            if let Some(tri_idx) = *tri
+                && let Some(bt) = self.store.tris.get(tri_idx)
+            {
+                let nodes: Vec<P3> = bt.nodes.iter().map(|&p| f.xf.point(p)).collect();
+                let mut tris = bt.tris.clone();
+                if f.rev {
+                    for t in &mut tris {
+                        t.swap(1, 2);
                     }
-                    c.fallback_tris.push((nodes, tris, bt.normals.clone(), face_mat));
                 }
+                c.fallback_tris.push((nodes, tris, bt.normals.clone(), face_mat));
             }
             return Vec::new();
         };

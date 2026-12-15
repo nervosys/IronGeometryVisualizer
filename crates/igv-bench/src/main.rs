@@ -390,10 +390,10 @@ fn main() {
             })
             .collect();
         let baseline = Baseline { resolution: a.resolution.clone(), runs: a.runs, install_mb: igv_size, entries };
-        if let Some(parent) = save_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).expect("create baseline dir");
-            }
+        if let Some(parent) = save_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).expect("create baseline dir");
         }
         fs::write(save_path, serde_json::to_string_pretty(&baseline).unwrap()).expect("write baseline");
         eprintln!("saved baseline to {}", save_path.display());

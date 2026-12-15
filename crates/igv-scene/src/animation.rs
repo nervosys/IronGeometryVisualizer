@@ -348,7 +348,7 @@ impl AnimationChannel {
         }
         let mul = if self.interpolation == Interpolation::CubicSpline { 3 } else { 1 };
         let denom = n.checked_mul(mul)?;
-        if denom == 0 || self.values.len() % denom != 0 {
+        if denom == 0 || !self.values.len().is_multiple_of(denom) {
             return None;
         }
         let w = self.values.len() / denom;
@@ -479,13 +479,13 @@ impl Scene {
                     cur = self.nodes[p].parent.filter(|&gp| gp < n);
                     steps += 1;
                 }
-                if let Some(p) = parent_joint {
-                    if seen.insert((p, j)) {
-                        let a = node_pos(p);
-                        let b = node_pos(j);
-                        if a.iter().all(|x| x.is_finite()) && b.iter().all(|x| x.is_finite()) {
-                            out.push((a, b));
-                        }
+                if let Some(p) = parent_joint
+                    && seen.insert((p, j))
+                {
+                    let a = node_pos(p);
+                    let b = node_pos(j);
+                    if a.iter().all(|x| x.is_finite()) && b.iter().all(|x| x.is_finite()) {
+                        out.push((a, b));
                     }
                 }
             }
@@ -607,10 +607,10 @@ impl Scene {
             .iter()
             .zip(trs.iter())
             .map(|(node, slot)| {
-                if !slot.animated {
-                    if let Some(m) = node.matrix {
-                        return DMat4::from_cols_array(&m);
-                    }
+                if !slot.animated
+                    && let Some(m) = node.matrix
+                {
+                    return DMat4::from_cols_array(&m);
                 }
                 let q = DQuat::from_xyzw(slot.r[0], slot.r[1], slot.r[2], slot.r[3]);
                 let q = if q.length_squared() > 0.0 { q.normalize() } else { DQuat::IDENTITY };
@@ -654,10 +654,10 @@ impl Scene {
                     inst.transform = if skinned_instances.contains(&inst_idx) { identity_cols } else { cols };
                 }
             }
-            if let Some(cam_idx) = node.camera {
-                if let Some(cam) = self.cameras.get_mut(cam_idx) {
-                    cam.world_transform = cols;
-                }
+            if let Some(cam_idx) = node.camera
+                && let Some(cam) = self.cameras.get_mut(cam_idx)
+            {
+                cam.world_transform = cols;
             }
         }
         // Also ensure any skinned instance not listed on `node.instances` gets identity transform.
@@ -696,38 +696,38 @@ impl Scene {
                     p[2] += w * dp[2];
                 }
             }
-            if let Some(ref base_n) = mb.base_normals {
-                if base_n.len() == nv {
-                    let mut normals = base_n.clone();
-                    let mut any_dn = false;
-                    for (k, target) in mb.targets.iter().enumerate() {
-                        let w = weight_of(k);
-                        if w == 0.0 || !w.is_finite() {
-                            continue;
-                        }
-                        if let Some(ref dn_list) = target.normals {
-                            if dn_list.len() == nv {
-                                any_dn = true;
-                                for (nrm, dn) in normals.iter_mut().zip(dn_list.iter()) {
-                                    nrm[0] += w * dn[0];
-                                    nrm[1] += w * dn[1];
-                                    nrm[2] += w * dn[2];
-                                }
-                            }
+            if let Some(ref base_n) = mb.base_normals
+                && base_n.len() == nv
+            {
+                let mut normals = base_n.clone();
+                let mut any_dn = false;
+                for (k, target) in mb.targets.iter().enumerate() {
+                    let w = weight_of(k);
+                    if w == 0.0 || !w.is_finite() {
+                        continue;
+                    }
+                    if let Some(ref dn_list) = target.normals
+                        && dn_list.len() == nv
+                    {
+                        any_dn = true;
+                        for (nrm, dn) in normals.iter_mut().zip(dn_list.iter()) {
+                            nrm[0] += w * dn[0];
+                            nrm[1] += w * dn[1];
+                            nrm[2] += w * dn[2];
                         }
                     }
-                    if any_dn {
-                        for nrm in &mut normals {
-                            let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
-                            if len > 1e-12 && len.is_finite() {
-                                nrm[0] /= len;
-                                nrm[1] /= len;
-                                nrm[2] /= len;
-                            }
-                        }
-                    }
-                    mesh.normals = Some(normals);
                 }
+                if any_dn {
+                    for nrm in &mut normals {
+                        let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+                        if len > 1e-12 && len.is_finite() {
+                            nrm[0] /= len;
+                            nrm[1] /= len;
+                            nrm[2] /= len;
+                        }
+                    }
+                }
+                mesh.normals = Some(normals);
             }
             morphed_meshes[mb.mesh] = true;
         }

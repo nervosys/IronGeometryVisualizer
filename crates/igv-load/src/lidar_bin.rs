@@ -383,7 +383,7 @@ pub(crate) fn load_csd(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
     let mut world_pts = Vec::with_capacity(num_records * 2);
     let mut intensities = Vec::with_capacity(num_records * 2);
 
-    for rec in bytes[hdr_size..end].chunks_exact(PULSE_LEN) {
+    for rec in bytes[hdr_size..end].as_chunks::<PULSE_LEN>().0 {
         let ret_count = (rec[8] as usize).clamp(1, 4);
         let ranges = [
             f32_le(rec, 9).unwrap_or(0.0),
@@ -503,7 +503,7 @@ pub(crate) fn load_qi(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result
 /// Load an Applanix SBET (`.sbet`) Smoothed Best Estimate of Trajectory file (17 `f64`s = 136 bytes per sample).
 pub(crate) fn load_sbet(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Scene, LoadError> {
     const REC_LEN: usize = 17 * 8;
-    if bytes.len() < REC_LEN || bytes.len() % REC_LEN != 0 {
+    if bytes.len() < REC_LEN || !bytes.len().is_multiple_of(REC_LEN) {
         return Err(LoadError::Parse(format!(
             "{}: SBET file length ({} bytes) must be a positive multiple of {REC_LEN}",
             path.display(),
@@ -517,7 +517,7 @@ pub(crate) fn load_sbet(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resu
 
     let mut world_pts = Vec::with_capacity(n_recs);
     let mut gps_times = Vec::with_capacity(n_recs);
-    for rec in bytes.chunks_exact(REC_LEN) {
+    for rec in bytes.as_chunks::<REC_LEN>().0 {
         let t = f64_le(rec, 0).unwrap_or(0.0);
         let y = f64_le(rec, 8).unwrap_or(0.0);
         let x = f64_le(rec, 16).unwrap_or(0.0);

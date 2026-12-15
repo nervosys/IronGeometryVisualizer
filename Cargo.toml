@@ -39,7 +39,7 @@ repository = "https://github.com/nervosys/IronGeometryVisualizer"
 
 [workspace.dependencies]
 igv-scene = { path = "crates/igv-scene" }
-igv-load = { path = "crates/igv-load" }
+igv-load = { path = "crates/igv-load", default-features = false }
 igv-command = { path = "crates/igv-command" }
 igv-render-wgpu = { path = "crates/igv-render-wgpu" }
 igv-render-rtx = { path = "crates/igv-render-rtx" }

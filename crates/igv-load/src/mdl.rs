@@ -457,7 +457,7 @@ pub(crate) fn load(path: &Path, bytes: &[u8], forced: Option<&str>, skin_index: 
         *off = vend;
 
         let mut verts = Vec::with_capacity(num_verts);
-        for c in vslice.chunks_exact(4) {
+        for c in vslice.as_chunks::<4>().0 {
             verts.push([
                 f32::from(c[0]) * scale[0] + translate[0],
                 f32::from(c[1]) * scale[1] + translate[1],

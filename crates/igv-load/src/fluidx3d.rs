@@ -78,10 +78,12 @@ fn load_field(mut bytes: &[u8], title: &str, encoding: &str, path: &Path) -> Res
 }
 
 fn field_name(title: &str) -> (&str, Option<u64>) {
-    if let Some((field, step)) = title.strip_suffix(".vtk").and_then(|s| s.rsplit_once('-')) {
-        if !field.is_empty() && !step.is_empty() && step.bytes().all(|b| b.is_ascii_digit()) {
-            return (field, step.parse().ok());
-        }
+    if let Some((field, step)) = title.strip_suffix(".vtk").and_then(|s| s.rsplit_once('-'))
+        && !field.is_empty()
+        && !step.is_empty()
+        && step.bytes().all(|b| b.is_ascii_digit())
+    {
+        return (field, step.parse().ok());
     }
     ("data", None)
 }

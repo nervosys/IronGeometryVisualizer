@@ -46,7 +46,7 @@ pub fn pick(scene: &Scene, origin: DVec3, dir: DVec3) -> Option<PickHit> {
             continue;
         }
         let p = |i: u32| DVec3::from(mesh.positions[i as usize].map(f64::from));
-        for (ti, t) in mesh.indices.chunks_exact(3).enumerate() {
+        for (ti, t) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
             if t.iter().any(|&i| i as usize >= mesh.positions.len()) {
                 continue;
             }

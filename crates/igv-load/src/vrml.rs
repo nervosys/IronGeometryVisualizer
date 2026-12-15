@@ -512,7 +512,7 @@ fn build_material(path: &Path, app: Option<&VrmlNode>, solid: bool, scene: &mut 
 fn build_indexed_face_set(geo: &VrmlNode, name: String) -> Option<(MeshData, bool)> {
     let coord = as_node(geo.fields.get("coord"))?;
     let pts_flat = as_f64_vec(coord.fields.get("point"));
-    let pts: Vec<DVec3> = pts_flat.chunks_exact(3).map(|c| DVec3::new(c[0], c[1], c[2])).collect();
+    let pts: Vec<DVec3> = pts_flat.as_chunks::<3>().0.iter().map(|c| DVec3::new(c[0], c[1], c[2])).collect();
     if pts.is_empty() {
         return None;
     }
@@ -521,7 +521,7 @@ fn build_indexed_face_set(geo: &VrmlNode, name: String) -> Option<(MeshData, boo
     let crease = as_f64_vec(geo.fields.get("creaseAngle")).first().copied().unwrap_or(0.0);
     let coord_idx = as_i32_vec(geo.fields.get("coordIndex"));
     let uv_flat = as_node(geo.fields.get("texCoord")).map(|tc| as_f64_vec(tc.fields.get("point"))).unwrap_or_default();
-    let uv_pts: Vec<[f32; 2]> = uv_flat.chunks_exact(2).map(|c| [c[0] as f32, 1.0 - c[1] as f32]).collect();
+    let uv_pts: Vec<[f32; 2]> = uv_flat.as_chunks::<2>().0.iter().map(|c| [c[0] as f32, 1.0 - c[1] as f32]).collect();
     let uv_idx = as_i32_vec(geo.fields.get("texCoordIndex"));
 
     let mut bounds = Aabb::EMPTY;

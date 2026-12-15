@@ -1159,7 +1159,9 @@ mod tests {
 
     fn area(m: &MeshData) -> f64 {
         m.indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 let p = |i: u32| glam::DVec3::from(m.positions[i as usize].map(f64::from));
                 0.5 * (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length()

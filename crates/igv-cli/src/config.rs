@@ -642,10 +642,10 @@ fn put(slot: &mut Option<String>, v: String, force: bool) {
 }
 
 fn put_bool(slot: &mut Option<bool>, v: Option<bool>, force: bool) {
-    if let Some(b) = v {
-        if force || slot.is_none() {
-            *slot = Some(b);
-        }
+    if let Some(b) = v
+        && (force || slot.is_none())
+    {
+        *slot = Some(b);
     }
 }
 
@@ -765,11 +765,11 @@ pub fn apply_to_cli(cli: &mut Cli, r: &Resolved) -> Applied {
         }
     }
     // F3D colouring: `scivis` colours by a data array, `direct` shows the file's own colours (igv's default).
-    if let Some((m, force)) = mode {
-        if m == "scivis" {
-            let call = ("scalar_coloring".to_string(), array.unwrap_or_default());
-            if force { a.post.push(call) } else { a.pre.push(call) }
-        }
+    if let Some((m, force)) = mode
+        && m == "scivis"
+    {
+        let call = ("scalar_coloring".to_string(), array.unwrap_or_default());
+        if force { a.post.push(call) } else { a.pre.push(call) }
     }
     a
 }

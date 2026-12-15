@@ -165,18 +165,20 @@ pub fn render(r: &mut WgpuRenderer, scene: &Scene, cam: &Camera, o: &RenderOptio
 
 /// Pixels that differ from the background colour (`bg` is the encoded RGB of the background).
 pub fn coverage(img: &Image, bg: [u8; 3]) -> usize {
-    img.rgba8.chunks_exact(4).filter(|p| p[0] != bg[0] || p[1] != bg[1] || p[2] != bg[2]).count()
+    img.rgba8.as_chunks::<4>().0.iter().filter(|p| p[0] != bg[0] || p[1] != bg[1] || p[2] != bg[2]).count()
 }
 
 pub fn diff_pixels(a: &Image, b: &Image) -> usize {
     assert_eq!((a.width, a.height), (b.width, b.height));
-    a.rgba8.chunks_exact(4).zip(b.rgba8.chunks_exact(4)).filter(|(p, q)| p != q).count()
+    a.rgba8.as_chunks::<4>().0.iter().zip(b.rgba8.as_chunks::<4>().0).filter(|(p, q)| p != q).count()
 }
 
 pub fn mean_luma(img: &Image) -> f32 {
     let n = (img.rgba8.len() / 4) as f32;
     img.rgba8
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]))
         .sum::<f32>()
         / n

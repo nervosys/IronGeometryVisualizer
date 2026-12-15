@@ -60,53 +60,53 @@ pub(crate) fn decode_raw(bytes: &[u8], ty: ScalarType, big_endian: bool, count: 
             }
         }
         ScalarType::I16 => {
-            for c in src.chunks_exact(2) {
+            for c in src.as_chunks::<2>().0 {
                 let v = if big_endian { i16::from_be_bytes([c[0], c[1]]) } else { i16::from_le_bytes([c[0], c[1]]) };
                 out.push(f32::from(v));
             }
         }
         ScalarType::U16 => {
-            for c in src.chunks_exact(2) {
+            for c in src.as_chunks::<2>().0 {
                 let v = if big_endian { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) };
                 out.push(f32::from(v));
             }
         }
         ScalarType::I32 => {
-            for c in src.chunks_exact(4) {
+            for c in src.as_chunks::<4>().0 {
                 let b = [c[0], c[1], c[2], c[3]];
                 let v = if big_endian { i32::from_be_bytes(b) } else { i32::from_le_bytes(b) };
                 out.push(v as f32);
             }
         }
         ScalarType::U32 => {
-            for c in src.chunks_exact(4) {
+            for c in src.as_chunks::<4>().0 {
                 let b = [c[0], c[1], c[2], c[3]];
                 let v = if big_endian { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) };
                 out.push(v as f32);
             }
         }
         ScalarType::I64 => {
-            for c in src.chunks_exact(8) {
+            for c in src.as_chunks::<8>().0 {
                 let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 let v = if big_endian { i64::from_be_bytes(b) } else { i64::from_le_bytes(b) };
                 out.push(v as f32);
             }
         }
         ScalarType::U64 => {
-            for c in src.chunks_exact(8) {
+            for c in src.as_chunks::<8>().0 {
                 let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 let v = if big_endian { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) };
                 out.push(v as f32);
             }
         }
         ScalarType::F32 => {
-            for c in src.chunks_exact(4) {
+            for c in src.as_chunks::<4>().0 {
                 let b = [c[0], c[1], c[2], c[3]];
                 out.push(if big_endian { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) });
             }
         }
         ScalarType::F64 => {
-            for c in src.chunks_exact(8) {
+            for c in src.as_chunks::<8>().0 {
                 let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 let v = if big_endian { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) };
                 out.push(v as f32);
@@ -132,49 +132,49 @@ pub(crate) fn decode_raw_f64(bytes: &[u8], ty: ScalarType, big_endian: bool, cou
         ScalarType::I8 => src.iter().for_each(|&b| out.push(f64::from(b as i8))),
         ScalarType::U8 => src.iter().for_each(|&b| out.push(f64::from(b))),
         ScalarType::I16 => {
-            for c in src.chunks_exact(2) {
+            for c in src.as_chunks::<2>().0 {
                 let v = if big_endian { i16::from_be_bytes([c[0], c[1]]) } else { i16::from_le_bytes([c[0], c[1]]) };
                 out.push(f64::from(v));
             }
         }
         ScalarType::U16 => {
-            for c in src.chunks_exact(2) {
+            for c in src.as_chunks::<2>().0 {
                 let v = if big_endian { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) };
                 out.push(f64::from(v));
             }
         }
         ScalarType::I32 => {
-            for c in src.chunks_exact(4) {
+            for c in src.as_chunks::<4>().0 {
                 let b = [c[0], c[1], c[2], c[3]];
                 out.push(f64::from(if big_endian { i32::from_be_bytes(b) } else { i32::from_le_bytes(b) }));
             }
         }
         ScalarType::U32 => {
-            for c in src.chunks_exact(4) {
+            for c in src.as_chunks::<4>().0 {
                 let b = [c[0], c[1], c[2], c[3]];
                 out.push(f64::from(if big_endian { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }));
             }
         }
         ScalarType::I64 => {
-            for c in src.chunks_exact(8) {
+            for c in src.as_chunks::<8>().0 {
                 let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 out.push((if big_endian { i64::from_be_bytes(b) } else { i64::from_le_bytes(b) }) as f64);
             }
         }
         ScalarType::U64 => {
-            for c in src.chunks_exact(8) {
+            for c in src.as_chunks::<8>().0 {
                 let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 out.push((if big_endian { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) }) as f64);
             }
         }
         ScalarType::F32 => {
-            for c in src.chunks_exact(4) {
+            for c in src.as_chunks::<4>().0 {
                 let b = [c[0], c[1], c[2], c[3]];
                 out.push(f64::from(if big_endian { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) }));
             }
         }
         ScalarType::F64 => {
-            for c in src.chunks_exact(8) {
+            for c in src.as_chunks::<8>().0 {
                 let b = [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]];
                 out.push(if big_endian { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) });
             }

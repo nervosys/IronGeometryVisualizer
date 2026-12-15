@@ -77,18 +77,25 @@ mod tests {
         let mut o = RenderOptions::default();
         stamp_filename(&mut img, "sphere.stl", &o);
         let font = text::srgb8(o.font_color);
-        let rows: Vec<u32> =
-            img.rgba8.chunks_exact(4).enumerate().filter(|(_, p)| p[3] > 0).map(|(i, _)| i as u32 / w).collect();
+        let rows: Vec<u32> = img
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[3] > 0)
+            .map(|(i, _)| i as u32 / w)
+            .collect();
         assert!(*rows.iter().max().unwrap() < 30, "only the top band is drawn");
-        assert!(img.rgba8.chunks_exact(4).any(|p| p[..3] == font));
+        assert!(img.rgba8.as_chunks::<4>().0.iter().any(|p| p[..3] == font));
         // The backdrop box (default dark grey, 90% opaque over the transparent frame).
         let b = text::srgb8(o.backdrop_color);
-        assert!(img.rgba8.chunks_exact(4).any(|p| p == [b[0], b[1], b[2], 230]));
+        assert!(img.rgba8.as_chunks::<4>().0.iter().any(|p| *p == [b[0], b[1], b[2], 230]));
         // No backdrop: an outline in the contrasting colour instead.
         o.backdrop_opacity = 0.0;
         let mut bare = Image::new(w, h);
         stamp_filename(&mut bare, "sphere.stl", &o);
-        assert!(bare.rgba8.chunks_exact(4).any(|p| p == [0, 0, 0, 217]));
-        assert!(!bare.rgba8.chunks_exact(4).any(|p| p == [b[0], b[1], b[2], 230]));
+        assert!(bare.rgba8.as_chunks::<4>().0.contains(&[0, 0, 0, 217]));
+        assert!(!bare.rgba8.as_chunks::<4>().0.iter().any(|p| *p == [b[0], b[1], b[2], 230]));
     }
 }

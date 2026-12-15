@@ -198,10 +198,10 @@ fn extract_gltf_json(bytes: &[u8]) -> PhysicalityProvenance {
     let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
         return out;
     };
-    if let Some(g) = doc.pointer("/asset/generator").and_then(Value::as_str) {
-        if g.to_ascii_lowercase().contains("physicality") {
-            out.generator = Some(g.to_string());
-        }
+    if let Some(g) = doc.pointer("/asset/generator").and_then(Value::as_str)
+        && g.to_ascii_lowercase().contains("physicality")
+    {
+        out.generator = Some(g.to_string());
     }
     let Some(meshes) = doc.get("meshes").and_then(Value::as_array) else {
         return out;

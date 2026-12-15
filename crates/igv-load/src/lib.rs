@@ -341,10 +341,10 @@ impl ConverterLoader {
             return Ok(candidates[0]);
         }
         let synthetic = format!("forced.{ext}");
-        if let Ok(det) = igc_formats::detect(head, Some(Path::new(&synthetic))) {
-            if candidates.contains(&det.format) {
-                return Ok(det.format);
-            }
+        if let Ok(det) = igc_formats::detect(head, Some(Path::new(&synthetic)))
+            && candidates.contains(&det.format)
+        {
+            return Ok(det.format);
         }
         Ok(candidates[0])
     }
@@ -479,10 +479,11 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return img::load(path, &bytes, fmt_name, fmt, None);
         }
-        if forced.is_none() && params.stl_weld {
-            if let Some(scene) = load_binary_stl(path) {
-                return Ok(scene);
-            }
+        if forced.is_none()
+            && params.stl_weld
+            && let Some(scene) = load_binary_stl(path)
+        {
+            return Ok(scene);
         }
         let (format, provenance_line, bytes) = if let Some(hint) = forced {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
@@ -508,10 +509,10 @@ impl ConverterLoader {
             );
             (detection.format, line, bytes)
         };
-        if forced.is_none() || format == Format::VtkLegacy {
-            if let Some(result) = fluidx3d::load(&bytes, path) {
-                return result.map_err(|reason| LoadError::Parse(format!("{}: {reason}", path.display())));
-            }
+        if (forced.is_none() || format == Format::VtkLegacy)
+            && let Some(result) = fluidx3d::load(&bytes, path)
+        {
+            return result.map_err(|reason| LoadError::Parse(format!("{}: {reason}", path.display())));
         }
         let context = ImportContext::for_path(path);
         // glTF/GLB images stored inside the file come back beside the document, still encoded.

@@ -496,10 +496,10 @@ impl DevShared {
     }
 
     pub fn free(&self, a: Allocation) {
-        if let Ok(mut g) = self.allocator.lock() {
-            if let Some(al) = g.as_mut() {
-                let _ = al.free(a);
-            }
+        if let Ok(mut g) = self.allocator.lock()
+            && let Some(al) = g.as_mut()
+        {
+            let _ = al.free(a);
         }
     }
 }

@@ -567,13 +567,15 @@ fn read_compressed_float_values(
 
     let decode_floats = |raw: &[u8]| -> Vec<f32> {
         if half_float {
-            raw.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect()
+            raw.as_chunks::<2>().0.iter().map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect()
         } else if full_val_sz == 8 {
-            raw.chunks_exact(8)
+            raw.as_chunks::<8>()
+                .0
+                .iter()
                 .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32)
                 .collect()
         } else {
-            raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
         }
     };
 
@@ -1081,7 +1083,8 @@ fn load_point_data_grid(
         let use_cb = if cb > 0 { cb } else { expected_cb };
         let blk = read_bytes(b, &mut q, use_cb)?;
         let raw_offs = if use_cb >= 16 && blk[0] == 2 { blosc_decompress(blk)? } else { blk.to_vec() };
-        let offs: Vec<u32> = raw_offs.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let offs: Vec<u32> =
+            raw_offs.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         if offs.len() < 512 {
             return Err(LoadError::Parse(format!("VDB PointData leaf {li} decoded {} offsets (< 512)", offs.len())));
         }

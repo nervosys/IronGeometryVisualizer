@@ -557,7 +557,13 @@ fn eval(e: &Expr, cx: &Ctx<'_>) -> Result<Val, CalcError> {
             Ok(if *comps == 1 {
                 Val::S(vals.iter().map(|v| f64::from(*v)).collect())
             } else {
-                Val::V(vals.chunks_exact(3).map(|t| [f64::from(t[0]), f64::from(t[1]), f64::from(t[2])]).collect())
+                Val::V(
+                    vals.as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|t| [f64::from(t[0]), f64::from(t[1]), f64::from(t[2])])
+                        .collect(),
+                )
             })
         }
         Node::Neg(a) => Ok(match eval(a, cx)? {
@@ -699,7 +705,9 @@ fn eval_derivative(f: &str, pos: usize, arg: &Expr, cx: &Ctx<'_>) -> Result<Val,
         }
     };
     match (f, eval(arg, pcx)?) {
-        ("grad", Val::S(s)) => Ok(Val::V(at_location(1, &s).chunks_exact(3).map(|g| [g[0], g[1], g[2]]).collect())),
+        ("grad", Val::S(s)) => {
+            Ok(Val::V(at_location(1, &s).as_chunks::<3>().0.iter().map(|g| [g[0], g[1], g[2]]).collect()))
+        }
         ("grad", Val::V(_)) => Err(CalcError::at(
             pos,
             "grad of a vector is a 3x3 tensor, which the calculator has no value for; use div, curl, Q, lambda2 or \
@@ -709,7 +717,7 @@ fn eval_derivative(f: &str, pos: usize, arg: &Expr, cx: &Ctx<'_>) -> Result<Val,
         (_, Val::V(v)) => {
             let flat: Vec<f64> = v.iter().flatten().copied().collect();
             let jac = at_location(3, &flat);
-            let mats = jac.chunks_exact(9).map(vector::mat);
+            let mats = jac.as_chunks::<9>().0.iter().map(|m| vector::mat(m));
             Ok(match f {
                 "div" => Val::S(mats.map(|j| vector::div(&j)).collect()),
                 "curl" => Val::V(mats.map(|j| vector::curl(&j)).collect()),
@@ -720,7 +728,9 @@ fn eval_derivative(f: &str, pos: usize, arg: &Expr, cx: &Ctx<'_>) -> Result<Val,
                     let at: Vec<[f64; 3]> = match cx.loc {
                         ScalarLocation::Point => v,
                         ScalarLocation::Cell => conn
-                            .chunks_exact(4)
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
                             .map(|t| {
                                 let mut s = [0.0; 3];
                                 for &i in t {

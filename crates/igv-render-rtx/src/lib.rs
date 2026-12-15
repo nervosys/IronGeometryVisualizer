@@ -403,11 +403,11 @@ fn gpu_material(m: &PbrMaterial, opts: &RenderOptions, ntex: usize) -> GpuMateri
         roughness = v;
         t_mr = -1;
     }
-    if let Some(o) = opts.opacity {
-        if o < 1.0 {
-            base[3] *= o.clamp(0.0, 1.0);
-            mode = 2;
-        }
+    if let Some(o) = opts.opacity
+        && o < 1.0
+    {
+        base[3] *= o.clamp(0.0, 1.0);
+        mode = 2;
     }
     let ior = if m.ior.is_finite() { m.ior.clamp(1.0, 3.0) } else { 1.5 };
     GpuMaterial {
@@ -691,7 +691,7 @@ impl RtxRenderer {
                                 m.transform_point3(DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])))
                                     - eye_v
                             };
-                            for t in mesh.indices.chunks_exact(3).take(tris as usize) {
+                            for t in mesh.indices.as_chunks::<3>().0.iter().take(tris as usize) {
                                 let (a, b, c) = (xf(t[0]), xf(t[1]), xf(t[2]));
                                 let area = 0.5 * (b - a).cross(c - a).length();
                                 let (a32, b32, c32) = (to_f32(a), to_f32(b), to_f32(c));
@@ -1307,12 +1307,10 @@ impl RtxRenderer {
         let t_post = Instant::now();
         let mut denoised = false;
         let mut external_name: Option<String> = None;
-        if use_external_denoiser {
-            if let Some(ext) = self.external.as_mut() {
-                external_name = Some(ext.name().to_string());
-                run_external_denoiser(dev, tg, ext.as_mut(), w, h, spp)?;
-                denoised = true;
-            }
+        if use_external_denoiser && let Some(ext) = self.external.as_mut() {
+            external_name = Some(ext.name().to_string());
+            run_external_denoiser(dev, tg, ext.as_mut(), w, h, spp)?;
+            denoised = true;
         }
         if !post_ran {
             dev.one_shot(|cb| {
@@ -1338,7 +1336,9 @@ impl RtxRenderer {
             image.rgba8.copy_from_slice(&mapped[..bytes]);
             if has_splats {
                 let depth: Vec<f32> = mapped[bytes..bytes * 2]
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect();
                 let cam = splats::Cam { eye, right, up, fwd, tan_or_h, ortho: ortho > 0.5, w, h };

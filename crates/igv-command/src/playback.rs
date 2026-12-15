@@ -242,11 +242,11 @@ impl Session {
         let active = self.active_animation_clips();
         let evaluated = self.scene.evaluate_animation(&active, time);
         if evaluated {
-            if let Some(idx) = self.options.camera_index {
-                if let Some(sc) = self.scene.cameras.get(idx as usize).filter(|c| c.node.is_some()) {
-                    let bounds = self.view_bounds();
-                    self.camera = sc.to_camera(&bounds);
-                }
+            if let Some(idx) = self.options.camera_index
+                && let Some(sc) = self.scene.cameras.get(idx as usize).filter(|c| c.node.is_some())
+            {
+                let bounds = self.view_bounds();
+                self.camera = sc.to_camera(&bounds);
             }
             self.playback.time = Some(time);
             self.hash_cache = None;

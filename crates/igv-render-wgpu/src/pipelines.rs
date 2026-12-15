@@ -438,8 +438,8 @@ fn decode_pipeline_cache(data: &[u8]) -> Option<(HashSet<u64>, Vec<u8>)> {
         return None;
     }
     let mut keys = HashSet::with_capacity(key_count);
-    for chunk in data[12..keys_end].chunks_exact(8) {
-        keys.insert(u64::from_le_bytes(chunk.try_into().ok()?));
+    for chunk in data[12..keys_end].as_chunks::<8>().0 {
+        keys.insert(u64::from_le_bytes(*chunk));
     }
     let raw_len = u32::from_le_bytes(data[keys_end..keys_end + 4].try_into().ok()?) as usize;
     let raw_end = (keys_end + 4).checked_add(raw_len)?;
@@ -519,29 +519,29 @@ impl Pipelines {
         let mut cache = None;
         let mut cache_path = None;
         let mut cached_keys = HashSet::new();
-        if device.features().contains(wgpu::Features::PIPELINE_CACHE) {
-            if let Some(path) = pipeline_cache_path(info) {
-                let loaded = load_pipeline_cache_file(&path);
-                let raw = loaded.as_ref().map(|(_, b)| b.as_slice());
-                if let Some((keys, _)) = loaded.as_ref() {
-                    cached_keys = keys.clone();
-                }
-                // SAFETY: `fallback: true` instructs wgpu/Vulkan to safely ignore corrupt or driver-mismatched bytes.
-                let pc = unsafe {
-                    device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-                        label: Some("igv pipeline cache"),
-                        data: raw,
-                        fallback: true,
-                    })
-                };
-                log::debug!(
-                    "hardware pipeline cache {} ({} keys)",
-                    if raw.is_some() { "loaded" } else { "created" },
-                    cached_keys.len()
-                );
-                cache = Some(pc);
-                cache_path = Some(path);
+        if device.features().contains(wgpu::Features::PIPELINE_CACHE)
+            && let Some(path) = pipeline_cache_path(info)
+        {
+            let loaded = load_pipeline_cache_file(&path);
+            let raw = loaded.as_ref().map(|(_, b)| b.as_slice());
+            if let Some((keys, _)) = loaded.as_ref() {
+                cached_keys = keys.clone();
             }
+            // SAFETY: `fallback: true` instructs wgpu/Vulkan to safely ignore corrupt or driver-mismatched bytes.
+            let pc = unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("igv pipeline cache"),
+                    data: raw,
+                    fallback: true,
+                })
+            };
+            log::debug!(
+                "hardware pipeline cache {} ({} keys)",
+                if raw.is_some() { "loaded" } else { "created" },
+                cached_keys.len()
+            );
+            cache = Some(pc);
+            cache_path = Some(path);
         }
         Self { modules: HashMap::new(), map: HashMap::new(), cache, cache_path, cached_keys, cache_dirty: false }
     }
@@ -565,13 +565,12 @@ impl Pipelines {
         if !self.cache_dirty {
             return;
         }
-        if let (Some(cache), Some(path)) = (&self.cache, &self.cache_path) {
-            if let Some(raw) = cache.get_data() {
-                if !raw.is_empty() {
-                    save_pipeline_cache_file(path, &self.cached_keys, &raw);
-                    log::debug!("hardware pipeline cache saved ({} bytes, {} keys)", raw.len(), self.cached_keys.len());
-                }
-            }
+        if let (Some(cache), Some(path)) = (&self.cache, &self.cache_path)
+            && let Some(raw) = cache.get_data()
+            && !raw.is_empty()
+        {
+            save_pipeline_cache_file(path, &self.cached_keys, &raw);
+            log::debug!("hardware pipeline cache saved ({} bytes, {} keys)", raw.len(), self.cached_keys.len());
         }
         self.cache_dirty = false;
     }

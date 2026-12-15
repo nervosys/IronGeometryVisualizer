@@ -278,7 +278,7 @@ fn read_group_raw(buf: &[u8], off: u64) -> Result<Vec<u64>, LoadError> {
     let end = start.checked_add(byte_len).ok_or_else(|| LoadError::Parse("Ogawa group end overflow".into()))?;
     let slice = buf.get(start..end).ok_or_else(|| LoadError::Parse("truncated Ogawa group children".into()))?;
     let mut out = Vec::with_capacity(count);
-    for chunk in slice.chunks_exact(8) {
+    for chunk in slice.as_chunks::<8>().0 {
         out.push(u64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]]));
     }
     Ok(out)
@@ -504,28 +504,33 @@ fn find_prop<'a>(props: &'a [PropHeader], name: &str) -> Option<&'a PropHeader> 
 }
 
 fn decode_f32_vec(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 fn decode_f64_vec(bytes: &[u8]) -> Vec<f64> {
-    bytes.chunks_exact(8).map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).collect()
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+        .collect()
 }
 
 fn decode_i32_vec(bytes: &[u8]) -> Vec<i32> {
-    bytes.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 fn decode_u32_vec(bytes: &[u8]) -> Vec<u32> {
-    bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 fn decode_vec3_f32(bytes: &[u8], pod: u8) -> Vec<[f32; 3]> {
     if pod == 11 {
         let v = decode_f64_vec(bytes);
-        v.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
+        v.as_chunks::<3>().0.iter().map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
     } else {
         let v = decode_f32_vec(bytes);
-        v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+        v.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect()
     }
 }
 

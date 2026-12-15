@@ -78,7 +78,8 @@ fn deterministic_runs_are_bit_identical() {
     drop(r);
     let (_g2, mut r2) = renderer_again();
     let c = r2.render(&scene, &cam, &o).expect("render c");
-    let diff_px = a.image.rgba8.chunks_exact(4).zip(c.image.rgba8.chunks_exact(4)).filter(|(x, y)| x != y).count();
+    let diff_px =
+        a.image.rgba8.as_chunks::<4>().0.iter().zip(c.image.rgba8.as_chunks::<4>().0).filter(|(x, y)| x != y).count();
     let max_d = max_abs_diff(&a.image, &c.image);
     assert!(
         max_d <= 1 && diff_px <= 4,

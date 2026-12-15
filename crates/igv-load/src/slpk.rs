@@ -389,7 +389,12 @@ fn decode_lepcc_intensity(buf: &[u8], expected: usize) -> Option<Vec<f32>> {
     }
     if bpp == 16 && payload.len() >= npts * 2 {
         return Some(
-            payload[..npts * 2].chunks_exact(2).map(|c| f32::from(u16::from_le_bytes([c[0], c[1]])) * scale).collect(),
+            payload[..npts * 2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f32::from(u16::from_le_bytes([c[0], c[1]])) * scale)
+                .collect(),
         );
     }
     let mut pos = 32usize;
@@ -415,24 +420,36 @@ fn decode_raw_attr(bytes: &[u8], meta: &AttrMeta, count: usize) -> Option<Vec<f3
     match meta.value_type.as_str() {
         "UInt8" if bytes.len() >= n => Some(bytes[..n].iter().map(|&b| f32::from(b)).collect()),
         "Int8" if bytes.len() >= n => Some(bytes[..n].iter().map(|&b| f32::from(b as i8)).collect()),
-        "UInt16" if bytes.len() >= n * 2 => {
-            Some(bytes[..n * 2].chunks_exact(2).map(|c| f32::from(u16::from_le_bytes([c[0], c[1]]))).collect())
-        }
-        "Int16" if bytes.len() >= n * 2 => {
-            Some(bytes[..n * 2].chunks_exact(2).map(|c| f32::from(i16::from_le_bytes([c[0], c[1]]))).collect())
-        }
-        "UInt32" if bytes.len() >= n * 4 => {
-            Some(bytes[..n * 4].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32).collect())
-        }
-        "Int32" if bytes.len() >= n * 4 => {
-            Some(bytes[..n * 4].chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32).collect())
-        }
-        "Float32" if bytes.len() >= n * 4 => {
-            Some(bytes[..n * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
-        }
+        "UInt16" if bytes.len() >= n * 2 => Some(
+            bytes[..n * 2].as_chunks::<2>().0.iter().map(|c| f32::from(u16::from_le_bytes([c[0], c[1]]))).collect(),
+        ),
+        "Int16" if bytes.len() >= n * 2 => Some(
+            bytes[..n * 2].as_chunks::<2>().0.iter().map(|c| f32::from(i16::from_le_bytes([c[0], c[1]]))).collect(),
+        ),
+        "UInt32" if bytes.len() >= n * 4 => Some(
+            bytes[..n * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32)
+                .collect(),
+        ),
+        "Int32" if bytes.len() >= n * 4 => Some(
+            bytes[..n * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32)
+                .collect(),
+        ),
+        "Float32" if bytes.len() >= n * 4 => Some(
+            bytes[..n * 4].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+        ),
         "Float64" if bytes.len() >= n * 8 => Some(
             bytes[..n * 8]
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32)
                 .collect(),
         ),
@@ -510,7 +527,9 @@ pub(crate) fn load(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Sc
             decode_lepcc_xyz(&raw_geom)?
         } else if raw_geom.len() % 24 == 0 && !raw_geom.is_empty() {
             raw_geom
-                .chunks_exact(24)
+                .as_chunks::<24>()
+                .0
+                .iter()
                 .map(|c| {
                     [
                         f64::from_le_bytes(c[0..8].try_into().unwrap()),

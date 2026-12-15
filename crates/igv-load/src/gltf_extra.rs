@@ -121,12 +121,10 @@ pub(crate) fn attach(
 
     // Extract animation clips (TRS + morph weights) if present.
     let mut animations: Vec<AnimationClip> = Vec::new();
-    if has_animations {
-        if let Some(raw_anims) = json["animations"].as_array() {
-            for (anim_idx, entry) in raw_anims.iter().enumerate() {
-                if let Some(clip) = parse_animation(&json, &buffers, anim_idx, entry, nodes.len()) {
-                    animations.push(clip);
-                }
+    if has_animations && let Some(raw_anims) = json["animations"].as_array() {
+        for (anim_idx, entry) in raw_anims.iter().enumerate() {
+            if let Some(clip) = parse_animation(&json, &buffers, anim_idx, entry, nodes.len()) {
+                animations.push(clip);
             }
         }
     }
@@ -186,10 +184,10 @@ fn extract_morphs_and_skins(
     // Count how many instances share each `Scene::meshes[m]` so deforming one instance never aliases another.
     let mut mesh_refs = vec![0usize; scene.meshes.len()];
     for inst in &scene.instances {
-        if let Geometry::Mesh(m) = inst.geometry {
-            if let Some(slot) = mesh_refs.get_mut(m) {
-                *slot += 1;
-            }
+        if let Geometry::Mesh(m) = inst.geometry
+            && let Some(slot) = mesh_refs.get_mut(m)
+        {
+            *slot += 1;
         }
     }
 
@@ -351,36 +349,33 @@ fn extract_morphs_and_skins(
             }
 
             // ---- Skeletal skinning ----
-            if wants_skin {
-                if let Some((joints, ibms)) = &parsed_skin {
-                    let j_acc = json_usize(&prim["attributes"]["JOINTS_0"]);
-                    let w_acc = json_usize(&prim["attributes"]["WEIGHTS_0"]);
-                    if let (Some(j_acc), Some(w_acc)) = (j_acc, w_acc) {
-                        if let (Some(raw_j), Some(raw_w)) =
-                            (read_accessor_f64(json, buffers, j_acc, 4), read_accessor_f64(json, buffers, w_acc, 4))
-                        {
-                            let j_src = raw_j.len() / 4;
-                            let w_src = raw_w.len() / 4;
-                            let counts_ok = j_src >= expected_src_verts
-                                && w_src >= expected_src_verts
-                                && (remap.is_some() || (j_src == nv && w_src == nv));
-                            if counts_ok {
-                                let joint_indices = remap_u16x4(&raw_j, remap, nv);
-                                let joint_weights = remap_f32x4(&raw_w, remap, nv);
-                                let m = &scene.meshes[mesh_idx];
-                                skins_out.push(SkinBinding {
-                                    mesh: mesh_idx,
-                                    node: node_idx,
-                                    instances: vec![inst_idx],
-                                    joints: joints.clone(),
-                                    inverse_bind_matrices: ibms.clone(),
-                                    joint_indices,
-                                    joint_weights,
-                                    base_positions: m.positions.clone(),
-                                    base_normals: m.normals.clone(),
-                                });
-                            }
-                        }
+            if wants_skin && let Some((joints, ibms)) = &parsed_skin {
+                let j_acc = json_usize(&prim["attributes"]["JOINTS_0"]);
+                let w_acc = json_usize(&prim["attributes"]["WEIGHTS_0"]);
+                if let (Some(j_acc), Some(w_acc)) = (j_acc, w_acc)
+                    && let (Some(raw_j), Some(raw_w)) =
+                        (read_accessor_f64(json, buffers, j_acc, 4), read_accessor_f64(json, buffers, w_acc, 4))
+                {
+                    let j_src = raw_j.len() / 4;
+                    let w_src = raw_w.len() / 4;
+                    let counts_ok = j_src >= expected_src_verts
+                        && w_src >= expected_src_verts
+                        && (remap.is_some() || (j_src == nv && w_src == nv));
+                    if counts_ok {
+                        let joint_indices = remap_u16x4(&raw_j, remap, nv);
+                        let joint_weights = remap_f32x4(&raw_w, remap, nv);
+                        let m = &scene.meshes[mesh_idx];
+                        skins_out.push(SkinBinding {
+                            mesh: mesh_idx,
+                            node: node_idx,
+                            instances: vec![inst_idx],
+                            joints: joints.clone(),
+                            inverse_bind_matrices: ibms.clone(),
+                            joint_indices,
+                            joint_weights,
+                            base_positions: m.positions.clone(),
+                            base_normals: m.normals.clone(),
+                        });
                     }
                 }
             }
@@ -483,31 +478,31 @@ fn scene_roots(json: &Value, nodes: &[Value]) -> Vec<usize> {
 
 fn parse_node(idx: usize, entry: &Value) -> SceneNode {
     let name = entry["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("node{idx}"));
-    if let Some(arr) = entry["matrix"].as_array() {
-        if arr.len() >= 16 {
-            let mut cols = [0.0f64; 16];
-            for (i, v) in arr.iter().take(16).enumerate() {
-                cols[i] = v.as_f64().filter(|x| x.is_finite()).unwrap_or(if i % 5 == 0 { 1.0 } else { 0.0 });
-            }
-            let m = DMat4::from_cols_array(&cols);
-            let (scale, rot, trans) = m.to_scale_rotation_translation();
-            let (s, r, t) = if scale.is_finite() && rot.is_finite() && trans.is_finite() {
-                (scale.to_array(), rot.to_array(), trans.to_array())
-            } else {
-                ([1.0; 3], [0.0, 0.0, 0.0, 1.0], [0.0; 3])
-            };
-            return SceneNode {
-                name,
-                parent: None,
-                translation: t,
-                rotation: r,
-                scale: s,
-                matrix: Some(cols),
-                instances: Vec::new(),
-                camera: None,
-                world_transform: None,
-            };
+    if let Some(arr) = entry["matrix"].as_array()
+        && arr.len() >= 16
+    {
+        let mut cols = [0.0f64; 16];
+        for (i, v) in arr.iter().take(16).enumerate() {
+            cols[i] = v.as_f64().filter(|x| x.is_finite()).unwrap_or(if i % 5 == 0 { 1.0 } else { 0.0 });
         }
+        let m = DMat4::from_cols_array(&cols);
+        let (scale, rot, trans) = m.to_scale_rotation_translation();
+        let (s, r, t) = if scale.is_finite() && rot.is_finite() && trans.is_finite() {
+            (scale.to_array(), rot.to_array(), trans.to_array())
+        } else {
+            ([1.0; 3], [0.0, 0.0, 0.0, 1.0], [0.0; 3])
+        };
+        return SceneNode {
+            name,
+            parent: None,
+            translation: t,
+            rotation: r,
+            scale: s,
+            matrix: Some(cols),
+            instances: Vec::new(),
+            camera: None,
+            world_transform: None,
+        };
     }
     let read3 = |key: &str, fallback: [f64; 3]| -> [f64; 3] {
         entry[key]
@@ -569,28 +564,29 @@ fn bind_instances_and_parents(
 
         let expected_name = &nodes[g_idx].name;
         let mut matched_doc: Option<usize> = None;
-        if let Some(doc_node) = doc_nodes.get(cursor) {
-            if doc_node.parent == doc_parent && doc_node.name == *expected_name {
-                let doc_idx = cursor;
-                cursor += 1;
-                nodes[g_idx].instances.extend_from_slice(&doc_node.instances);
-                // Any multi-material split children emitted immediately after `doc_idx` belong to this glTF node.
-                let mut split_k = 0usize;
-                while let Some(child) = doc_nodes.get(cursor) {
-                    if child.parent == Some(doc_idx)
-                        && !child.has_children
-                        && !child.instances.is_empty()
-                        && child.name == format!("{expected_name}_{split_k}")
-                    {
-                        nodes[g_idx].instances.extend_from_slice(&child.instances);
-                        cursor += 1;
-                        split_k += 1;
-                    } else {
-                        break;
-                    }
+        if let Some(doc_node) = doc_nodes.get(cursor)
+            && doc_node.parent == doc_parent
+            && doc_node.name == *expected_name
+        {
+            let doc_idx = cursor;
+            cursor += 1;
+            nodes[g_idx].instances.extend_from_slice(&doc_node.instances);
+            // Any multi-material split children emitted immediately after `doc_idx` belong to this glTF node.
+            let mut split_k = 0usize;
+            while let Some(child) = doc_nodes.get(cursor) {
+                if child.parent == Some(doc_idx)
+                    && !child.has_children
+                    && !child.instances.is_empty()
+                    && child.name == format!("{expected_name}_{split_k}")
+                {
+                    nodes[g_idx].instances.extend_from_slice(&child.instances);
+                    cursor += 1;
+                    split_k += 1;
+                } else {
+                    break;
                 }
-                matched_doc = Some(doc_idx);
             }
+            matched_doc = Some(doc_idx);
         }
 
         let children: Vec<usize> = entry["children"].as_array().into_iter().flatten().filter_map(json_usize).collect();
@@ -677,10 +673,10 @@ fn update_camera_world_transforms(scene: &mut Scene) {
     for (node, world) in scene.nodes.iter_mut().zip(worlds.iter()) {
         let cols = world.unwrap_or(DMat4::IDENTITY).to_cols_array();
         node.world_transform = Some(cols);
-        if let Some(ci) = node.camera {
-            if let Some(cam) = scene.cameras.get_mut(ci) {
-                cam.world_transform = cols;
-            }
+        if let Some(ci) = node.camera
+            && let Some(cam) = scene.cameras.get_mut(ci)
+        {
+            cam.world_transform = cols;
         }
     }
 }

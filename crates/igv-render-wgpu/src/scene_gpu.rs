@@ -80,7 +80,7 @@ pub const FLOW_DASHES_PER_DIAGONAL: f64 = 30.0;
 /// `arc length` it is 1; for `integration time` it is the length-weighted mean of 1 / speed.
 pub fn flow_param_rate(positions: &[[f32; 3]], lines: &[u32], values: &[f32]) -> Option<f64> {
     let (mut dv, mut ds) = (0.0f64, 0.0f64);
-    for seg in lines.chunks_exact(2) {
+    for seg in lines.as_chunks::<2>().0 {
         let (a, b) = (seg[0] as usize, seg[1] as usize);
         let (Some(pa), Some(pb), Some(va), Some(vb)) =
             (positions.get(a), positions.get(b), values.get(a), values.get(b))
@@ -468,7 +468,7 @@ fn upload_mesh(ctx: &UploadCtx, m: &MeshData) -> Result<Option<MeshGpu>, RenderE
 
 /// Index data, dropping triangles/segments that reference missing vertices.
 fn sanitized_indices(idx: &[u32], n: u32, group: usize) -> Option<Vec<u32>> {
-    if idx.iter().all(|&i| i < n) && idx.len() % group == 0 {
+    if idx.iter().all(|&i| i < n) && idx.len().is_multiple_of(group) {
         return None;
     }
     let mut out = Vec::with_capacity(idx.len());
@@ -787,7 +787,7 @@ pub fn ensure_edges(ctx: &UploadCtx, g: &mut MeshGpu, m: &MeshData) -> bool {
         let out: &mut [[u32; 2]] = bytemuck::cast_slice_mut(&mut view);
         let clean = sanitized_indices(&m.indices, g.vcount, 3);
         let idx: &[u32] = clean.as_deref().unwrap_or(&m.indices[..m.indices.len() / 3 * 3]);
-        for (t, tri) in idx.chunks_exact(3).enumerate() {
+        for (t, tri) in idx.as_chunks::<3>().0.iter().enumerate() {
             out[t * 3] = [tri[0], tri[1]];
             out[t * 3 + 1] = [tri[1], tri[2]];
             out[t * 3 + 2] = [tri[2], tri[0]];

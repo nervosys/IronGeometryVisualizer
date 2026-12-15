@@ -524,7 +524,7 @@ fn load_structured_grid(
         .map_err(|e| LoadError::Parse(format!("{}: VTS <Points>: {e}", path.display())))?;
     let mut points = Vec::new();
     points.try_reserve_exact(n_pts).map_err(|_| LoadError::Parse("VTS point allocation failed".into()))?;
-    for c in flat.chunks_exact(3) {
+    for c in flat.as_chunks::<3>().0 {
         points.push([c[0], c[1], c[2]]);
     }
 
@@ -832,7 +832,7 @@ fn gather_mesh_scalars(
 
 pub(crate) fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut acc = vec![glam::Vec3::ZERO; positions.len()];
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         if a < positions.len() && b < positions.len() && c < positions.len() {
             let p0 = glam::Vec3::from_array(positions[a]);

@@ -57,11 +57,11 @@ pub fn hdri_cache_key(path: &str, max_dim: u32) -> Option<u64> {
     let mut buf = Vec::new();
     buf.extend_from_slice(canon.to_string_lossy().as_bytes());
     buf.extend_from_slice(&meta.len().to_le_bytes());
-    if let Ok(modified) = meta.modified() {
-        if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
-            buf.extend_from_slice(&d.as_secs().to_le_bytes());
-            buf.extend_from_slice(&d.subsec_nanos().to_le_bytes());
-        }
+    if let Ok(modified) = meta.modified()
+        && let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH)
+    {
+        buf.extend_from_slice(&d.as_secs().to_le_bytes());
+        buf.extend_from_slice(&d.subsec_nanos().to_le_bytes());
     }
     buf.extend_from_slice(&CUBE_SIZE.to_le_bytes());
     buf.extend_from_slice(&max_dim.to_le_bytes());
@@ -451,38 +451,38 @@ impl IblGpu {
             return false;
         }
         let cache_dir = hdri_cache_dir();
-        if let Some(dir) = &cache_dir {
-            if let Some(bytes) = load_cached_brdf(dir, BRDF_SIZE) {
-                log::debug!("BRDF LUT cache hit");
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("brdf lut (cached)"),
-                    size: wgpu::Extent3d { width: BRDF_SIZE, height: BRDF_SIZE, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(BRDF_SIZE * 8),
-                        rows_per_image: Some(BRDF_SIZE),
-                    },
-                    wgpu::Extent3d { width: BRDF_SIZE, height: BRDF_SIZE, depth_or_array_layers: 1 },
-                );
-                self.brdf_view = Some(tex.create_view(&wgpu::TextureViewDescriptor::default()));
-                self.brdf_tex = Some(tex);
-                return false;
-            }
+        if let Some(dir) = &cache_dir
+            && let Some(bytes) = load_cached_brdf(dir, BRDF_SIZE)
+        {
+            log::debug!("BRDF LUT cache hit");
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("brdf lut (cached)"),
+                size: wgpu::Extent3d { width: BRDF_SIZE, height: BRDF_SIZE, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(BRDF_SIZE * 8),
+                    rows_per_image: Some(BRDF_SIZE),
+                },
+                wgpu::Extent3d { width: BRDF_SIZE, height: BRDF_SIZE, depth_or_array_layers: 1 },
+            );
+            self.brdf_view = Some(tex.create_view(&wgpu::TextureViewDescriptor::default()));
+            self.brdf_tex = Some(tex);
+            return false;
         }
         let compiled = self.pipes.is_none();
         let _ = self.ensure_pipes(device, pipeline_cache);
@@ -579,26 +579,26 @@ impl IblGpu {
     ) -> (Arc<Env>, bool) {
         let key = default_env_cache_key();
         let cube_mips = mip_count(CUBE_SIZE, CUBE_SIZE) - 1;
-        if let Some(dir) = hdri_cache_dir() {
-            if let Some(cached) = load_cached_ibl(&dir, key, CUBE_SIZE, cube_mips) {
-                log::debug!("default HDRI cache hit ({key:016x})");
-                let cube = upload_cached_cube(device, queue, cube_mips, &cached.mips);
-                let cube_view = cube.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::Cube),
-                    ..Default::default()
-                });
-                return (
-                    Arc::new(Env {
-                        id: next_env_id(),
-                        equi_view: None,
-                        cube_view,
-                        sh: cached.sh,
-                        max_lod: (cube_mips - 1) as f32,
-                        _textures: vec![cube],
-                    }),
-                    false,
-                );
-            }
+        if let Some(dir) = hdri_cache_dir()
+            && let Some(cached) = load_cached_ibl(&dir, key, CUBE_SIZE, cube_mips)
+        {
+            log::debug!("default HDRI cache hit ({key:016x})");
+            let cube = upload_cached_cube(device, queue, cube_mips, &cached.mips);
+            let cube_view = cube.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                ..Default::default()
+            });
+            return (
+                Arc::new(Env {
+                    id: next_env_id(),
+                    equi_view: None,
+                    cube_view,
+                    sh: cached.sh,
+                    max_lod: (cube_mips - 1) as f32,
+                    _textures: vec![cube],
+                }),
+                false,
+            );
         }
         let img = procedural_env();
         self.build_env_cached(device, queue, mipgen, &img, Some(key), pipeline_cache)
@@ -630,7 +630,7 @@ impl IblGpu {
             view_formats: &[],
         });
         let mut texels: Vec<u16> = Vec::with_capacity((img.width * img.height * 4) as usize);
-        for px in img.rgb.chunks_exact(3) {
+        for px in img.rgb.as_chunks::<3>().0 {
             texels.push(f32_to_f16(px[0]));
             texels.push(f32_to_f16(px[1]));
             texels.push(f32_to_f16(px[2]));
@@ -658,27 +658,27 @@ impl IblGpu {
 
         let cube_mips = mip_count(CUBE_SIZE, CUBE_SIZE) - 1; // down to 2x2
         let cache_dir = cache_key.and_then(|_| hdri_cache_dir());
-        if let (Some(dir), Some(key)) = (&cache_dir, cache_key) {
-            if let Some(cached) = load_cached_ibl(dir, key, CUBE_SIZE, cube_mips) {
-                log::debug!("HDRI cache hit ({key:016x})");
-                queue.submit([enc.finish()]);
-                let cube = upload_cached_cube(device, queue, cube_mips, &cached.mips);
-                let cube_view = cube.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::Cube),
-                    ..Default::default()
-                });
-                return (
-                    Arc::new(Env {
-                        id: next_env_id(),
-                        equi_view: Some(equi_view),
-                        cube_view,
-                        sh: cached.sh,
-                        max_lod: (cube_mips - 1) as f32,
-                        _textures: vec![equi, cube],
-                    }),
-                    compiled,
-                );
-            }
+        if let (Some(dir), Some(key)) = (&cache_dir, cache_key)
+            && let Some(cached) = load_cached_ibl(dir, key, CUBE_SIZE, cube_mips)
+        {
+            log::debug!("HDRI cache hit ({key:016x})");
+            queue.submit([enc.finish()]);
+            let cube = upload_cached_cube(device, queue, cube_mips, &cached.mips);
+            let cube_view = cube.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::Cube),
+                ..Default::default()
+            });
+            return (
+                Arc::new(Env {
+                    id: next_env_id(),
+                    equi_view: Some(equi_view),
+                    cube_view,
+                    sh: cached.sh,
+                    max_lod: (cube_mips - 1) as f32,
+                    _textures: vec![equi, cube],
+                }),
+                compiled,
+            );
         }
 
         compiled |= self.pipes.is_none();

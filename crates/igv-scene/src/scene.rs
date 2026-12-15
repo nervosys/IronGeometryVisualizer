@@ -153,7 +153,7 @@ impl MeshData {
     /// Compute area-weighted smooth vertex normals from the triangles.
     pub fn compute_normals(&mut self) {
         let mut n = vec![[0.0f32; 3]; self.positions.len()];
-        for t in self.indices.chunks_exact(3) {
+        for t in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
             if a >= n.len() || b >= n.len() || c >= n.len() {
                 continue;
@@ -981,21 +981,21 @@ impl WordHasher {
     }
     fn u32s(&mut self, v: &[u32]) {
         self.word(v.len() as u64);
-        let mut it = v.chunks_exact(2);
-        for c in &mut it {
+        let (pairs, rest) = v.as_chunks::<2>();
+        for c in pairs {
             self.word(u64::from(c[0]) | (u64::from(c[1]) << 32));
         }
-        for &x in it.remainder() {
+        for &x in rest {
             self.word(u64::from(x));
         }
     }
     fn f32s(&mut self, v: &[f32]) {
         self.word(v.len() as u64);
-        let mut it = v.chunks_exact(2);
-        for c in &mut it {
+        let (pairs, rest) = v.as_chunks::<2>();
+        for c in pairs {
             self.word(u64::from(c[0].to_bits()) | (u64::from(c[1].to_bits()) << 32));
         }
-        for &x in it.remainder() {
+        for &x in rest {
             self.word(u64::from(x.to_bits()));
         }
     }

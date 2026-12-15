@@ -263,12 +263,12 @@ pub fn search_dirs() -> Vec<PathBuf> {
             v.push(PathBuf::from(d));
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin) = exe.parent() {
-            v.push(bin.join("share").join("f3d").join("colormaps"));
-            if let Some(root) = bin.parent() {
-                v.push(root.join("share").join("f3d").join("colormaps"));
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        v.push(bin.join("share").join("f3d").join("colormaps"));
+        if let Some(root) = bin.parent() {
+            v.push(root.join("share").join("f3d").join("colormaps"));
         }
     }
     if let Some(i) = env("F3D_INSTALL_DIR") {

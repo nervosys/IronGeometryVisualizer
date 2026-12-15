@@ -177,7 +177,7 @@ fn read_linear_ring(ring_node: roxmltree::Node<'_, '_>) -> Vec<DVec3> {
         }
     }
     let mut pts: Vec<DVec3> =
-        coords.chunks_exact(3).take(MAX_VERTS_PER_POLY).map(|c| DVec3::new(c[0], c[1], c[2])).collect();
+        coords.as_chunks::<3>().0.iter().take(MAX_VERTS_PER_POLY).map(|c| DVec3::new(c[0], c[1], c[2])).collect();
     if pts.len() >= 2 && pts.first().unwrap().distance_squared(*pts.last().unwrap()) < 1e-18 {
         pts.pop();
     }

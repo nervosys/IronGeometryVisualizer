@@ -209,7 +209,7 @@ mod tests {
         let (w, h) = (320u32, 200u32);
         let l = ScalarBarLayout::new("U (Magnitude)".into(), 0.0, 1.0, w, h, 1.0);
         let mut img = Image::new(w, h);
-        for px in img.rgba8.chunks_exact_mut(4) {
+        for px in img.rgba8.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[128, 128, 128, 255]);
         }
         l.stamp(&mut img, [1.0, 1.0, 1.0]);
@@ -241,7 +241,7 @@ mod tests {
         // A dark font colour gets a light outline; the first label stays inside a narrow frame.
         let mut light = Image::new(60, 40);
         ScalarBarLayout::new("x".into(), 1e-6, 3e-6, 60, 40, 1.0).stamp(&mut light, [0.0, 0.0, 0.0]);
-        assert!(light.rgba8.chunks_exact(4).any(|p| p == [255, 255, 255, 217]));
-        assert!(light.rgba8.chunks_exact(4).any(|p| p == [0, 0, 0, 255]));
+        assert!(light.rgba8.as_chunks::<4>().0.contains(&[255, 255, 255, 217]));
+        assert!(light.rgba8.as_chunks::<4>().0.contains(&[0, 0, 0, 255]));
     }
 }

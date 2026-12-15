@@ -118,7 +118,7 @@ pub fn patch_report(name: &str, meshes: &[&MeshData], fields: &[String]) -> Resu
             let p = m.positions[i as usize];
             [m.origin[0] + f64::from(p[0]), m.origin[1] + f64::from(p[1]), m.origin[2] + f64::from(p[2])]
         };
-        for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+        for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate() {
             if t.iter().any(|&i| i as usize >= m.positions.len()) {
                 continue;
             }

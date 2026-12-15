@@ -269,7 +269,10 @@ mod tests {
             let nums: Vec<f64> = cap[2].split_whitespace().map(|x| x.parse().ok()).collect::<Option<_>>()?;
             let n = name.captures(&cap[1]).map(|c| c[1].to_string());
             match n.as_deref() {
-                None => v.positions = nums.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect(),
+                None => {
+                    v.positions =
+                        nums.as_chunks::<3>().0.iter().map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
+                }
                 Some("connectivity") => conn = nums.iter().map(|x| *x as u32).collect(),
                 Some("offsets") => offsets = nums.iter().map(|x| *x as usize).collect(),
                 Some("types") => types = nums.iter().map(|x| *x as u8).collect(),

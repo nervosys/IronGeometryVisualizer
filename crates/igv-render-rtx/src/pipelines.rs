@@ -503,14 +503,12 @@ impl Pipelines {
         p.pre_pipe = mk(spv_pre, "denoise prefilter", p.cs_layout)?;
         p.atrous_pipe = mk(spv_atrous, "denoise a-trous", p.cs_layout)?;
         p.tone_pipe = mk(spv_tone, "tonemap", p.cs_layout)?;
-        if pipe_cache.handle != vk::PipelineCache::null() {
-            if let Some(ref path) = cache_path {
-                if let Ok(raw) = unsafe { d.get_pipeline_cache_data(pipe_cache.handle) } {
-                    if initial_cache.as_deref() != Some(raw.as_slice()) {
-                        save_rtx_pipeline_cache(path, spv_hash, &raw);
-                    }
-                }
-            }
+        if pipe_cache.handle != vk::PipelineCache::null()
+            && let Some(ref path) = cache_path
+            && let Ok(raw) = unsafe { d.get_pipeline_cache_data(pipe_cache.handle) }
+            && initial_cache.as_deref() != Some(raw.as_slice())
+        {
+            save_rtx_pipeline_cache(path, spv_hash, &raw);
         }
         Ok(p)
     }
