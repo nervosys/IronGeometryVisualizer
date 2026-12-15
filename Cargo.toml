@@ -47,7 +47,7 @@ igv-agent = { path = "crates/igv-agent" }
 igv-app = { path = "crates/igv-app" }
 
 # IronGeometryConverter from crates.io. To build against a local checkout instead, add to
-# .cargo/config.toml (not committed):
+# .cargo/config.toml (and do not commit that change):
 #   [patch.crates-io]
 #   igc-core = { path = "../IronGeometryConverter/crates/igc-core" }
 #   igc-geom = { path = "../IronGeometryConverter/crates/igc-geom" }

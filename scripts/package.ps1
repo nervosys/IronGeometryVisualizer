@@ -15,7 +15,7 @@
   far quicker and lighter to compile.
 
 .PARAMETER TargetDir
-  Cargo target directory (defaults to the one in .cargo/config.toml).
+  Cargo target directory (defaults to CARGO_TARGET_DIR, else ./target).
 
 .EXAMPLE
   ./scripts/package.ps1 -Lean

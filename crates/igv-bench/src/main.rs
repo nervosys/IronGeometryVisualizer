@@ -18,7 +18,7 @@ use std::time::Instant;
 #[command(about = "Benchmark igv against F3D")]
 struct Args {
     /// Path to the igv binary (release build).
-    #[arg(long, default_value = "C:/cargo-target-igv/release/igv.exe")]
+    #[arg(long, default_value = "target/release/igv.exe")]
     igv: PathBuf,
     /// Path to F3D's console binary.
     #[arg(long, default_value = "C:/Program Files/F3D/bin/f3d-console.exe")]
