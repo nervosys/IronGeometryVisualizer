@@ -128,6 +128,9 @@ build has no native CAD: loading one of those formats fails with an error that n
 RTX shaders are compiled with `glslc` from the Vulkan
 SDK when present; precompiled SPIR-V is committed as a fallback.
 
+`scripts/package.ps1` (PowerShell 7, also on Linux) builds a release and packages it with the licences: a `.zip` on
+Windows, a `.tar.gz` elsewhere, each with a SHA-256 file.
+
 ## Layout
 
 | Crate | Role |
@@ -167,12 +170,14 @@ See the end of PLAN.md ("Status") for the current list. The main gaps:
 - Formats: Draco (`.drc`, and Draco-compressed glTF) and compressed LAS (`.laz`) are not read yet (see
   docs/F3D_PARITY.md, section 4). IGES, binary USD and the proprietary CAD formats need the `native-cad` build.
 - STEP colours: MAPPED_ITEM and product colours, non-RGB colour specs and per-face colours on faceted solids are not
-  read yet. Per-face materials are in progress. IGES colours are per body only. Some XCAF face colours in XBF files
-  (F3D's `xcaf-colors.xbf`) still differ from F3D.
+  read yet. Per-face materials are in progress. IGES colours are per body only. On F3D's `xcaf-colors.stp`, several
+  compound, shape and face colour combinations still differ from F3D (`xcaf-colors.xbf` matches).
 - Rendering: meshlets, GPU occlusion culling and LOD are not done (per-instance frustum culling is). The RTX backend
   does not draw volumes, as F3D gives ray tracing precedence over volume rendering.
 - RTX: Intel OIDN, OptiX and DLSS-RR are not wired in. The built-in a-trous denoiser ships.
-- Platforms: built and tested on Windows only so far; Linux and macOS builds are unverified.
+- Platforms: Windows and Linux. On Linux, CI runs the tests and golden images (wgpu and RTX on Mesa's lavapipe), and
+  the window has been checked under WSLg. A Linux binary needs glibc of the system it was built on (2.39 on Debian
+  13), a Vulkan driver, and Wayland or X11 with libxkbcommon for the window. macOS is unverified.
 
 ## Regression
 

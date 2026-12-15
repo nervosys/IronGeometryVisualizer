@@ -5,6 +5,15 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Formats
+
+- STEP, IGES, BREP and XBF parts carry F3D's per-cell `Colors` array (the face's colour, white when unset), so F3D's
+  XCAF colour views (`-csy`) work. `xcaf-colors.xbf` now matches F3D face for face.
+
+### Platforms
+
+- Linux: the window runs (checked under WSLg), and `scripts/package.ps1` packages a `.tar.gz` there.
+
 ### Building
 
 - IronGeometryConverter (`igc-*` 0.1.0) now comes from crates.io instead of a pinned GitHub commit. To build against

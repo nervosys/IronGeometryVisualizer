@@ -511,7 +511,8 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [x] VTK / Scientific: all 6 VTK XML formats (`.vtp`/`.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`), NetCDF-3 (`.nc`/`.cdf`/`.ncdf`), EXODUS II (`.e`/`.ex2`/`.exo`/`.g`), VTKHDF (`.vtkhdf`), and OpenVDB (`.vdb` volumes & `PointDataGrid`) all done.
 - [x] Medical: DICOM (`.dcm`, uncompressed 8/16-bit 2D/3D), NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip), and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib) all done natively in `igv-load`.
 - [~] Meshes and scenes: QuakeMDL (`.mdl`), CityGML (`.gml`), VRML 2.0 (`.wrl`/`.vrml`), DirectX (`.x` with `SkinWeights` + `AnimationSet`), and Alembic Ogawa (`.abc` with `IXform`/`IPolyMesh`/`ICurves`/`ICamera` + animations) done natively in `igv-load`; Draco remains todo.
-- [x] CAD and BIM: IFC2x3/IFC4 (`.ifc`) and OCCT XBF (`.xbf`, `igv-load/src/xbf.rs`) done natively in `igv-load`. Follow-up: some XCAF face colours on `xcaf-colors.xbf` differ from F3D (also true of STEP).
+- [x] CAD and BIM: IFC2x3/IFC4 (`.ifc`) and OCCT XBF (`.xbf`, `igv-load/src/xbf.rs`) done natively in `igv-load`. XCAF colours: every OCCT-family part carries F3D's per-cell `Colors` array, and `xcaf-colors.xbf` matches F3D;
+      `xcaf-colors.stp` still differs in the converter's STEP colour resolution.
 - [x] Point clouds: all 9 F3D PDAL formats done (`.pcd` via converter; `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` TerraScan, `.csd`, `.qi`, `.sbet`, and `.slpk` Esri I3S/LEPCC natively in `igv-load`; `.laz` compressed LAS remains todo).
 - [ ] Other: OpenVDB and Esri SLPK.
 - [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
@@ -519,7 +520,9 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 
 ### M11: distribution (phase 9)
 
-- [ ] Build and test on Linux and macOS. Everything so far is Windows-only and unverified elsewhere.
+- [~] Build and test on Linux and macOS. Linux done (2026-12-15): CI runs the tests and goldens on Ubuntu with lavapipe,
+      the window runs under WSLg, and `package.ps1` makes a `.tar.gz`. A release binary for older distributions needs
+      a build on an older glibc (Debian 13 gives 2.39). macOS is unverified.
 - [ ] One binary per platform. Ship RTX and the denoisers as optional components.
 - [ ] Thumbnailers and shell integration: Windows shell extension, freedesktop thumbnailer, macOS Quick Look, and
       F3D's `thumbnail.d` configs.
@@ -530,6 +533,29 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
       `include/igv.h`, C example `examples/abi_smoke.c`, and zero-dependency Python `ctypes` bindings `python/igv.py`
       verified live on both `wgpu` and `rtx` backends).
 - [ ] Release packaging and versioning. Decide whether to publish to crates.io, as the igm crates were.
+
+### M12: spatial capture, reconstruction and robotics (beyond F3D)
+
+Requested 2026-12-15: LiDAR, Gaussian splats, NeRF, SLAM/VIO geometry, time series, animation and kinematics. igv
+already reads LAS and the other PDAL formats, PTS/PTX, PCD, SLPK, 3DGS `.ply`, `.splat` and `.spz`, glTF/Alembic/`.x`
+animation, and file series. Time-stamped data goes onto the existing timeline: poses become transform tracks
+(`igv-scene/src/animation.rs`), per-frame clouds and splats become file-series snapshots, and robot joints become nodes
+in the transform hierarchy. All readers are native Rust in `igv-load`, each with fixtures, a load test and fuzz cases.
+
+- [ ] **LiDAR.** `.laz` and COPC (pure-Rust `laz` crate), E57 (structured scans with poses, intensity and colour),
+      KITTI Velodyne `.bin` frames (sniffed apart from TerraScan `.bin`), and per-point GPS time as a scalar for
+      colouring and time filtering.
+- [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting`; splat
+      sequences (4D captures) through file series.
+- [ ] **SLAM and VIO.** Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
+      time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
+      `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
+      loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.
+- [ ] **Kinematics.** URDF robots (links, joints, limits, visual meshes through the existing loaders, materials) with
+      joint states over time (CSV, or `sensor_msgs/JointState` from MCAP) driving the joints; MJCF later.
+- [ ] **NeRF.** Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, then
+      instant-ngp `.ingp` snapshots rendered by evaluating the hash grid and MLP in a wgpu compute pass. PyTorch
+      checkpoints (nerfstudio) are out of scope; their splat, point-cloud and mesh exports already load.
 
 ## 6. 1.0 acceptance criteria
 
