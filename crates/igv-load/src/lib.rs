@@ -840,7 +840,7 @@ impl Loader for ConverterLoader {
             FormatInfo {
                 name: "PlayCanvas SOG".into(),
                 extensions: vec!["sog".into()],
-                carries: "Gaussian splats packed into images, versions 1 to 3 (also an unpacked meta.json)".into(),
+                carries: "Gaussian splats packed into images, versions 1 to 3 (also an unpacked meta.json or a chunked lod-meta.json)".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {

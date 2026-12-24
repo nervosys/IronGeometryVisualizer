@@ -1,7 +1,8 @@
 //! Compressed Gaussian-splat containers beyond the 3DGS `.ply`, `.splat` and `.spz` files the converter reads:
 //!
 //! * PlayCanvas / SuperSplat compressed `.ply` (`packed_position`, 256-splat chunks, optional SH);
-//! * PlayCanvas SOG, versions 1 to 3: a `.sog` archive or an unpacked `meta.json` beside its WebP images;
+//! * PlayCanvas SOG, versions 1 to 3: a `.sog` archive, an unpacked `meta.json` beside its WebP images, or a chunked
+//!   scene (`lod-meta.json`), of which the most detailed level is read;
 //! * mkkellogg `.ksplat`, compression levels 0 to 2;
 //! * glTF `KHR_gaussian_splatting` primitives, instanced by their nodes.
 //!
@@ -60,6 +61,11 @@ pub(crate) fn try_load(path: &Path, forced: Option<&str>) -> Option<Result<Scene
         find(&h, "\"means\"") && find(&h, "\"quats\"") && find(&h, "\"sh0\"")
     } {
         ("SOG", sog_folder)
+    } else if want("json") && {
+        let h = head(1 << 16);
+        find(&h, "\"lodLevels\"") && find(&h, "\"filenames\"")
+    } {
+        ("chunked SOG", sog_chunks)
     } else {
         return None;
     };
@@ -250,6 +256,78 @@ fn sog_folder(path: &Path, bytes: &[u8]) -> Result<SplatData, String> {
         }
         std::fs::read(dir.join(name)).map_err(|e| format!("{name}: {e}"))
     })
+}
+
+/// A scene split into SOG files by place and level of detail. Reads level 0 in full.
+fn sog_chunks(path: &Path, bytes: &[u8]) -> Result<SplatData, String> {
+    let index: Value = serde_json::from_slice(bytes).map_err(|e| format!("lod-meta.json: {e}"))?;
+    let names: Vec<&str> = index["filenames"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // Splats of level 0: runs within the files, named by the leaves of the tree.
+    let mut runs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); names.len()];
+    let mut todo = vec![&index["tree"]];
+    while let Some(node) = todo.pop() {
+        todo.extend(node["children"].as_array().into_iter().flatten());
+        let run = &node["lods"]["0"];
+        let get = |k: &str| run[k].as_u64().map(|v| v as usize);
+        if let (Some(f), Some(at), Some(n)) = (get("file"), get("offset"), get("count")) {
+            runs.get_mut(f).ok_or("a chunk names a file that is not listed")?.push((at, n));
+        }
+    }
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let load = |(name, runs): (&&str, &mut Vec<(usize, usize)>)| -> Result<Option<SplatData>, String> {
+        if runs.is_empty() {
+            return Ok(None);
+        }
+        if Path::new(name).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            return Err(format!("unsafe file name {name}"));
+        }
+        let file = dir.join(name);
+        let meta = std::fs::read(&file).map_err(|e| format!("{name}: {e}"))?;
+        let all = sog_folder(&file, &meta).map_err(|e| format!("{name}: {e}"))?;
+        runs.sort_unstable();
+        let mut end = 0;
+        for &(at, n) in runs.iter() {
+            if at < end || n > all.len() || at > all.len() - n {
+                return Err(format!("{name}: chunk {at}+{n} does not fit its {} splats", all.len()));
+            }
+            end = at + n;
+        }
+        if runs.iter().map(|r| r.1).sum::<usize>() == all.len() {
+            return Ok(Some(all));
+        }
+        // Coarser levels share the file: keep only this level's runs.
+        let mut part = SplatData { sh_degree: all.sh_degree, ..Default::default() };
+        for &(at, n) in runs.iter() {
+            append(&mut part, &all, at, n);
+        }
+        Ok(Some(part))
+    };
+    let parts: Vec<Option<SplatData>> =
+        names.par_iter().zip(runs.par_iter_mut()).map(load).collect::<Result<_, String>>()?;
+    let mut parts = parts.into_iter().flatten();
+    let mut out = parts.next().ok_or("the scene has no splats at its most detailed level")?;
+    for p in parts {
+        if p.sh_degree != out.sh_degree {
+            return Err("chunks have different SH degrees".into());
+        }
+        append(&mut out, &p, 0, p.len());
+    }
+    if out.len() > MAX_SPLATS {
+        return Err(format!("{} splats is over the limit of {MAX_SPLATS}", out.len()));
+    }
+    Ok(out)
+}
+
+/// Append splats `at..at + n` of `from`, which has the same SH degree.
+fn append(to: &mut SplatData, from: &SplatData, at: usize, n: usize) {
+    let r = at..at + n;
+    let per = 3 * ((from.sh_degree + 1) * (from.sh_degree + 1) - 1) as usize;
+    to.positions.extend_from_slice(&from.positions[r.clone()]);
+    to.scales.extend_from_slice(&from.scales[r.clone()]);
+    to.rotations.extend_from_slice(&from.rotations[r.clone()]);
+    to.opacities.extend_from_slice(&from.opacities[r.clone()]);
+    to.colors.extend_from_slice(&from.colors[r]);
+    to.sh_rest.extend_from_slice(&from.sh_rest[at * per..(at + n) * per]);
 }
 
 fn sog(meta: &[u8], file: &(dyn Fn(&str) -> Result<Vec<u8>, String> + Sync)) -> Result<SplatData, String> {
@@ -951,6 +1029,45 @@ mod tests {
             let o = if version == 1 { 1.0 / (1.0 + (-1f32).exp()) } else { 1.0 };
             assert!((s.opacities[0] - o).abs() < 1e-5, "version {version}: {}", s.opacities[0]);
         }
+    }
+
+    /// A chunked scene gives exactly the splats of its most detailed level.
+    #[test]
+    fn chunked_sog_reads_level_zero() {
+        let d = std::env::temp_dir().join(format!("igv-lod-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        let book: Vec<f64> = (0..256).map(|i| f64::from(i) / 255.0).collect();
+        let part = |f: &str| json!({"codebook": book, "files": [f]});
+        let meta = json!({
+            "version": 2, "count": 4,
+            "means": {"mins": [0.0, 0.0, 0.0], "maxs": [1.0, 1.0, 1.0], "files": ["ml", "mu"]},
+            "scales": part("s"), "quats": {"files": ["q"]}, "sh0": part("c"),
+        });
+        std::fs::write(d.join("a/meta.json"), meta.to_string()).unwrap();
+        let x = [[0u8, 0, 0, 255], [85, 0, 0, 255], [170, 0, 0, 255], [255, 0, 0, 255]];
+        for (f, px) in [("ml", x), ("mu", x), ("s", [[0; 4]; 4]), ("q", [[128, 128, 128, 252]; 4]), ("c", [[9; 4]; 4])]
+        {
+            std::fs::write(d.join("a").join(f), png(&px, 2)).unwrap();
+        }
+        let leaf = |at: u32, n: u32| json!({"lods": {"0": {"file": 0, "offset": at, "count": n}}});
+        let index = |leaves: Value| {
+            json!({"lodLevels": 2, "filenames": ["a/meta.json"], "tree": {"children": leaves}}).to_string()
+        };
+        let open = |leaves: Value| {
+            let p = d.join("lod-meta.json");
+            std::fs::write(&p, index(leaves)).unwrap();
+            try_load(&p, None).unwrap()
+        };
+        let whole = open(json!([leaf(2, 2), leaf(0, 2)])).unwrap();
+        assert_eq!(whole.splats[0].len(), 4);
+        // Splat 2 belongs to a coarser level, so it is left out.
+        let some = open(json!([leaf(3, 1), leaf(0, 2)])).unwrap();
+        assert_eq!(some.splats[0].positions[2], whole.splats[0].positions[3]);
+        assert_eq!(some.splats[0].len(), 3);
+        for bad in [json!([leaf(3, 2)]), json!([leaf(0, 2), leaf(1, 1)]), json!([])] {
+            assert!(open(bad).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Splats beside an ordinary triangle: the splat follows its node, and the triangle still loads.
