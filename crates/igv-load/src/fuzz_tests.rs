@@ -314,7 +314,8 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtr", "vts", "vtm", "mhd", "mha",
         "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "laz", "drc", "bpf", "bin", "csd", "qi", "sbet", "gml",
         "wrl", "x", "nc", "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "slpk", "vtkhdf", "vdb", "dxf", "step", "usda",
-        "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
+        "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif", "tum", "kitti", "g2o", "txt",
+        "csv", "json", "urdf", "ksplat", "sog",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -324,9 +325,26 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         b"DRACO\x02\x02\x01\x01\x00\x00\xFF\xFF\xFF\xFF".to_vec(),
         b"LASF\x00\x00\x00\x00".to_vec(),
         b"# vtk DataFile Version 5.1\ncorrupt\nBINARY\nDATASET UNSTRUCTURED_GRID\nPOINTS 999999999 float\n".to_vec(),
+        b"0 1e308 -1e308 nan 0 0 0 1\n1 1e308 1e308 1e308 0 0 0 1\n".to_vec(),
+        b"VERTEX_SE2 0 0 0 0\nEDGE_SE2 0 99 1 0 0\nVERTEX_SE3:QUAT 18446744073709551615 0 0 0 0 0 0 0\n".to_vec(),
+        br#"{"frames":[{"transform_matrix":[[1]]},{"file_path":"../../x","transform_matrix":[]}],"w":-1}"#.to_vec(),
+        br#"{"version":2,"count":4000000000,"means":{"files":["/etc/passwd","a"]},"quats":{},"sh0":{}}"#.to_vec(),
+        b"<robot><link name='a'/><joint name='j' type='revolute'><parent link='a'/><child link='a'/></joint></robot>"
+            .to_vec(),
+        b"ply\nformat binary_little_endian 1.0\nelement vertex 99999999\nproperty uint packed_position\nend_header\n"
+            .to_vec(),
+        [vec![0xFFu8; 8], vec![0u8; 56]].concat(),
         rng.random_bytes(96),
         rng.random_bytes(300),
     ];
+    for name in
+        ["cameras.bin", "images.bin", "points3D.bin", "cameras.txt", "images.txt", "meta.json", "transforms.json"]
+    {
+        for payload in &payloads {
+            std::fs::write(dir.join(name), payload).unwrap();
+            let _ = loader.load(&dir.join(name));
+        }
+    }
 
     for ext in exts {
         let path = dir.join(format!("corrupt.{ext}"));
@@ -338,7 +356,9 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     // Forced reader with hostile payload and unknown reader name.
     let dat = dir.join("raw.dat");
     std::fs::write(&dat, rng.random_bytes(64)).unwrap();
-    for hint in ["obj", "stl", "glb", "png", "exr", "vtm", "unknown_reader"] {
+    for hint in
+        ["obj", "stl", "glb", "png", "exr", "vtm", "ksplat", "sog", "colmap", "velodyne", "tum", "unknown_reader"]
+    {
         let _ = loader.load_with_format(&dat, Some(hint));
     }
 

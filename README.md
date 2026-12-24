@@ -128,6 +128,10 @@ build has no native CAD: loading one of those formats fails with an error that n
 RTX shaders are compiled with `glslc` from the Vulkan
 SDK when present; precompiled SPIR-V is committed as a fallback.
 
+Beyond F3D's formats, every build also reads SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP
+sparse models, NeRF `transforms.json` camera rigs, Velodyne sweeps, URDF robots (with CSV joint logs), and Gaussian
+splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`.
+
 `scripts/package.ps1` (PowerShell 7, also on Linux) builds a release and packages it with the licences: a `.zip` on
 Windows, a `.tar.gz` elsewhere, each with a SHA-256 file.
 

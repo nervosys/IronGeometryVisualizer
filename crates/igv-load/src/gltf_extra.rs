@@ -462,7 +462,7 @@ fn json_usize(v: &Value) -> Option<usize> {
     v.as_u64().and_then(|u| usize::try_from(u).ok())
 }
 
-fn scene_roots(json: &Value, nodes: &[Value]) -> Vec<usize> {
+pub(crate) fn scene_roots(json: &Value, nodes: &[Value]) -> Vec<usize> {
     let scenes = json["scenes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if scenes.is_empty() {
         let children: HashSet<usize> =
@@ -476,7 +476,7 @@ fn scene_roots(json: &Value, nodes: &[Value]) -> Vec<usize> {
     scene["nodes"].as_array().into_iter().flatten().filter_map(json_usize).collect()
 }
 
-fn parse_node(idx: usize, entry: &Value) -> SceneNode {
+pub(crate) fn parse_node(idx: usize, entry: &Value) -> SceneNode {
     let name = entry["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("node{idx}"));
     if let Some(arr) = entry["matrix"].as_array()
         && arr.len() >= 16
@@ -769,7 +769,7 @@ fn read_component(comp_type: u64, s: &[u8], normalized: bool) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
-fn read_accessor_f64(
+pub(crate) fn read_accessor_f64(
     json: &Value,
     buffers: &[Vec<u8>],
     accessor_idx: usize,

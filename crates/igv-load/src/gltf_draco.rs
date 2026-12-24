@@ -10,7 +10,7 @@ use std::path::Path;
 
 use draco_core::Mesh;
 use igc_formats::Format;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 const EXT: &str = "KHR_draco_mesh_compression";
 
@@ -203,22 +203,7 @@ pub(crate) fn rewrite(format: Format, bytes: &[u8], base: &Path) -> Result<Optio
         b.remove("uri");
     }
 
-    // 5. Write the GLB: header, JSON chunk (space-padded), BIN chunk (zero-padded).
-    let mut js = serde_json::to_vec(&Value::Object(json.as_object().cloned().unwrap_or_else(Map::new)))
-        .map_err(|e| e.to_string())?;
-    pad4(&mut js, b' ');
-    let total = 12 + 8 + js.len() + 8 + bin.len();
-    let total32 = u32::try_from(total).map_err(|_| "decoded glTF is larger than 4 GiB".to_string())?;
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(b"glTF");
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&total32.to_le_bytes());
-    out.extend_from_slice(&(js.len() as u32).to_le_bytes());
-    out.extend_from_slice(b"JSON");
-    out.extend_from_slice(&js);
-    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(b"BIN\0");
-    out.extend_from_slice(&bin);
+    let out = crate::splat_formats::write_glb(&json, &bin)?;
     Ok(Some((out, jobs.len())))
 }
 

@@ -542,18 +542,19 @@ animation, and file series. Time-stamped data goes onto the existing timeline: p
 (`igv-scene/src/animation.rs`), per-frame clouds and splats become file-series snapshots, and robot joints become nodes
 in the transform hierarchy. All readers are native Rust in `igv-load`, each with fixtures, a load test and fuzz cases.
 
-- [ ] **LiDAR.** `.laz` and COPC done (pure-Rust `laz` crate, chunk-parallel). Still to do: E57 (structured scans with poses, intensity and colour),
-      KITTI Velodyne `.bin` frames (sniffed apart from TerraScan `.bin`), and per-point GPS time as a scalar for
+- [ ] **LiDAR.** `.laz` and COPC done (pure-Rust `laz` crate, chunk-parallel). KITTI and nuScenes Velodyne `.bin` done (`capture.rs`).
+      Still to do: E57 (structured scans with poses, intensity and colour), and per-point GPS time as a scalar for
       colouring and time filtering.
-- [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting`; splat
-      sequences (4D captures) through file series.
-- [ ] **SLAM and VIO.** Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
+- [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
+      (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
+      Still to do: splat sequences (4D captures) through file series, and SPZ-compressed glTF splats.
+- [ ] **SLAM and VIO.** Done except ROS bags (`capture.rs`). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
       loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.
-- [ ] **Kinematics.** URDF robots (links, joints, limits, visual meshes through the existing loaders, materials) with
+- [ ] **Kinematics.** Done for URDF with CSV joint logs (`urdf.rs`). URDF robots (links, joints, limits, visual meshes through the existing loaders, materials) with
       joint states over time (CSV, or `sensor_msgs/JointState` from MCAP) driving the joints; MJCF later.
-- [ ] **NeRF.** Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, then
+- [ ] **NeRF.** Camera rigs done, `.ingp` still to do. Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, then
       instant-ngp `.ingp` snapshots rendered by evaluating the hash grid and MLP in a wgpu compute pass. PyTorch
       checkpoints (nerfstudio) are out of scope; their splat, point-cloud and mesh exports already load.
 

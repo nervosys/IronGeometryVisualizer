@@ -5,6 +5,7 @@
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
 mod alembic;
+mod capture;
 mod citygml;
 mod dicom;
 mod directx;
@@ -27,8 +28,10 @@ mod nrrd;
 mod physicality;
 mod pointcloud;
 mod slpk;
+mod splat_formats;
 mod splats;
 mod stl;
+mod urdf;
 mod vdb;
 mod vol_common;
 mod vrml;
@@ -95,6 +98,11 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     }
     if is_drc_hint(hint) {
         return Some("drc");
+    }
+    for ext in ["urdf", "ksplat", "sog"] {
+        if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
+            return Some(ext);
+        }
     }
     if lidar_bin::is_bpf_hint(hint) {
         return Some("bpf");
@@ -377,6 +385,16 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
         }
+        if let Some(result) = splat_formats::try_load(path, forced) {
+            return result;
+        }
+        if forced.is_some_and(urdf::is_urdf_hint) || (forced.is_none() && urdf::is_urdf_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return urdf::load(path, &bytes, &|p| self.load_inner(p, None, &BTreeMap::new()));
+        }
+        if let Some(kind) = forced.map_or_else(|| capture::detect(path), capture::kind_for_hint) {
+            return capture::load(path, kind, &|p| self.load_inner(p, None, &BTreeMap::new()));
+        }
         if forced.is_some_and(vti::is_vtk_xml_grid_hint) || (forced.is_none() && vti::is_vtk_xml_grid_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vti::load(path, &bytes, forced);
@@ -531,6 +549,28 @@ impl ConverterLoader {
             );
             (detection.format, line, bytes)
         };
+        // Gaussian splats in glTF go straight into the scene; what is left of the file is read as usual.
+        let mut gltf_splats = Vec::new();
+        let (format, bytes) = if matches!(format, Format::Gltf | Format::Glb) {
+            let base = path.parent().unwrap_or_else(|| Path::new("."));
+            match splat_formats::from_gltf(format, &bytes, base) {
+                Ok(None) => (format, bytes),
+                Ok(Some(found)) => {
+                    gltf_splats = found.placed;
+                    let Some(rest) = found.rest else {
+                        let mut scene = Scene::new(path.file_stem().and_then(|s| s.to_str()).unwrap_or("splats"));
+                        scene.metadata.insert("format".into(), format.name().into());
+                        scene.provenance.push(provenance_line);
+                        splat_formats::add_to(&mut scene, gltf_splats);
+                        return Ok(scene);
+                    };
+                    (format, rest)
+                }
+                Err(e) => return Err(LoadError::Parse(format!("{}: {e}", path.display()))),
+            }
+        } else {
+            (format, bytes)
+        };
         // Draco-compressed glTF primitives are decoded here, into a plain GLB the converter reads as usual.
         #[cfg(feature = "draco")]
         let (format, bytes, draco_note) = if matches!(format, Format::Gltf | Format::Glb) {
@@ -632,6 +672,7 @@ impl ConverterLoader {
             scene.provenance.insert(1, note);
         }
         scene.metadata.insert("format".into(), format.name().into());
+        splat_formats::add_to(&mut scene, gltf_splats);
         scene.touch();
         Ok(scene)
     }
@@ -745,6 +786,42 @@ impl Loader for ConverterLoader {
                 name: "Leica Cyclone PTX".into(),
                 extensions: vec!["ptx".into()],
                 carries: "Registered gridded lidar scans with intensity and RGB".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "URDF".into(),
+                extensions: vec!["urdf".into()],
+                carries: "Robot links, joints and visual meshes; joint logs or a joint sweep as animation".into(),
+                animation_support: AnimationSupport::Single,
+            },
+            FormatInfo {
+                name: "GaussianSplats3D".into(),
+                extensions: vec!["ksplat".into()],
+                carries: "Gaussian splats with SH up to degree 2, compression levels 0 to 2".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "PlayCanvas SOG".into(),
+                extensions: vec!["sog".into()],
+                carries: "Gaussian splats packed into images, versions 1 to 3 (also an unpacked meta.json)".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Trajectory".into(),
+                extensions: vec!["tum".into(), "kitti".into(), "g2o".into()],
+                carries: "SLAM and VIO camera paths (TUM, KITTI, EuRoC) and g2o pose graphs, played over time".into(),
+                animation_support: AnimationSupport::Single,
+            },
+            FormatInfo {
+                name: "COLMAP".into(),
+                extensions: vec!["colmap".into()],
+                carries: "Sparse reconstructions: points, camera poses and images (text or binary model files)".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Velodyne scan".into(),
+                extensions: vec!["velodyne".into()],
+                carries: "KITTI and nuScenes lidar sweeps (.bin) with intensity and ring".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
