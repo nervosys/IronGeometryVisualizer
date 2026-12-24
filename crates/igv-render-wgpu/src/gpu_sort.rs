@@ -239,6 +239,7 @@ impl GpuSorter {
         slots: u32,
         order: &wgpu::Buffer,
         order_elems: u64,
+        timer: Option<&mut crate::timer::Timer>,
     ) {
         if jobs.is_empty() {
             return;
@@ -386,8 +387,10 @@ impl GpuSorter {
                 })
             })
             .collect();
-        let mut pass =
-            enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("splat sort"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("splat sort"),
+            timestamp_writes: timer.map(|t| t.compute(0)),
+        });
         for (bg, list) in bgs.iter().zip(&steps) {
             for &(kernel, pi, groups) in list {
                 pass.set_pipeline(match kernel {
@@ -458,7 +461,7 @@ pub(crate) fn sort_blocking(
     let job = [SortJob { data: &buf, stride: 1, n: n as u32, zrow, ortho, cull: Cull::default(), out_off: 0, slot: 0 }];
     let run = |sorter: &mut GpuSorter| {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sort test") });
-        sorter.record(device, queue, &mut enc, &job, 1, &out, n as u64);
+        sorter.record(device, queue, &mut enc, &job, 1, &out, n as u64, None);
         queue.submit([enc.finish()]);
         device.poll(wgpu::Maintain::Wait);
     };

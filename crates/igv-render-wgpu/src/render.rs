@@ -446,7 +446,11 @@ pub fn instance_flags() -> wgpu::InstanceFlags {
 
 /// Optional adapter features requested by IGV (currently hardware pipeline caching when supported).
 pub fn required_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features() & wgpu::Features::PIPELINE_CACHE
+    let mut wanted = wgpu::Features::PIPELINE_CACHE;
+    if std::env::var_os("IGV_TIMING").is_some() {
+        wanted |= wgpu::Features::TIMESTAMP_QUERY;
+    }
+    adapter.features() & wanted
 }
 
 fn validate_interactive() -> bool {
@@ -513,7 +517,7 @@ impl WgpuRenderer {
     pub fn from_device(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, adapter_info: wgpu::AdapterInfo) -> Self {
         let limits = device.limits();
         let layouts = Layouts::new(&device);
-        let splats = SplatRenderer::new(&device);
+        let splats = SplatRenderer::new(&device, &queue);
         let volumes = VolumeRenderer::new(&device);
         let defaults = Defaults::new(&device, &queue);
         let mk = |label: &str, size: u64, usage: wgpu::BufferUsages| {
@@ -3970,6 +3974,9 @@ impl WgpuRenderer {
         });
         self.device.poll(wgpu::Maintain::Wait);
         tm("frame complete", t0);
+        if let Some(t) = &mut self.splats.timer {
+            t.report(&self.device);
+        }
         rx.recv()
             .map_err(|e| RenderError::Gpu(format!("readback channel closed: {e}")))?
             .map_err(|e| RenderError::Gpu(format!("readback map failed: {e}")))?;

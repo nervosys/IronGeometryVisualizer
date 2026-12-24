@@ -9,6 +9,7 @@
 
 use crate::gpu_sort::{Cull, GpuSorter, SortJob};
 use crate::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Layouts};
+use crate::timer::Timer;
 use glam::DMat4;
 use igv_scene::{Scene, SplatData};
 use rayon::prelude::*;
@@ -74,6 +75,7 @@ pub(crate) struct SplatRenderer {
     pipeline: Option<wgpu::RenderPipeline>,
     composite: Option<wgpu::RenderPipeline>,
     layer: Option<Layer>,
+    pub timer: Option<Timer>,
     sets: HashMap<usize, SetGpu>,
     fingerprint: u64,
     order: Option<(wgpu::Buffer, u64)>,
@@ -140,7 +142,7 @@ fn fingerprint(scene: &Scene) -> u64 {
 }
 
 impl SplatRenderer {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("splats"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -159,6 +161,7 @@ impl SplatRenderer {
             pipeline: None,
             composite: None,
             layer: None,
+            timer: Timer::new(device, queue),
             sets: HashMap::new(),
             fingerprint: 0,
             order: None,
@@ -530,7 +533,7 @@ impl SplatRenderer {
                 }
             })
             .collect();
-        sorter.record(device, queue, enc, &jobs, jobs.len() as u32, order, self.order_elems);
+        sorter.record(device, queue, enc, &jobs, jobs.len() as u32, order, self.order_elems, self.timer.as_mut());
         self.jobs.clear();
         self.last_sort_ms = t0.elapsed().as_secs_f64() * 1e3;
         if std::env::var_os("IGV_TIMING").is_some() {
@@ -581,6 +584,8 @@ impl SplatRenderer {
             });
             self.layer = Some(Layer { size, view, under, bg });
         }
+        // Out of `self` while the passes borrow it.
+        let mut timer = self.timer.take();
         let Some(layer) = &self.layer else { return };
         let target = |view, load| {
             Some(wgpu::RenderPassColorAttachment {
@@ -598,7 +603,7 @@ impl SplatRenderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: timer.as_mut().map(|t| t.render(1)),
                 occlusion_query_set: None,
             });
             self.draw(&mut pass, frame_bg, draws);
@@ -608,13 +613,18 @@ impl SplatRenderer {
             label: Some("splat composite"),
             color_attachments: &[target(frame_view, wgpu::LoadOp::Load)],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: timer.as_mut().map(|t| t.render(2)),
             occlusion_query_set: None,
         });
         pass.set_pipeline(composite);
         pass.set_bind_group(0, frame_bg, &[0]);
         pass.set_bind_group(1, &layer.bg, &[]);
         pass.draw(0..3, 0..1);
+        drop(pass);
+        if let Some(t) = &timer {
+            t.resolve(enc);
+        }
+        self.timer = timer;
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame_bg: &wgpu::BindGroup, draws: &[Draw]) {
