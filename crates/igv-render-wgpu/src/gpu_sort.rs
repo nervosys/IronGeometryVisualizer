@@ -18,6 +18,40 @@ const PARAM_STRIDE: u64 = 256;
 /// Largest sortable instance: one tile per workgroup, 65535 workgroups per dimension.
 pub(crate) const MAX_ELEMENTS: u32 = 65535 * TILE;
 
+/// What the key kernel needs to leave out splats that cannot touch the screen; all zero turns that off.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct Cull {
+    /// Rows 0 and 1 of the view-model matrix.
+    pub xrow: [f32; 4],
+    pub yrow: [f32; 4],
+    /// Projection terms `[0][0]`, `[1][1]`, `[2][0]`, `[2][1]`.
+    pub proj: [f32; 4],
+    /// Half the viewport in pixels, the largest scale of the view-model matrix, and 1 when enabled.
+    pub view: [f32; 4],
+}
+
+impl Cull {
+    /// For a perspective view of `size` pixels.
+    pub fn new(mv: &glam::DMat4, proj: &glam::DMat4, size: [f32; 2]) -> Self {
+        let (m, p) = (mv.to_cols_array_2d(), proj.to_cols_array_2d());
+        let row = |r: usize| std::array::from_fn(|c| m[c][r] as f32);
+        // The Frobenius norm bounds the largest stretch of any matrix, skewed ones included; it is sqrt(3) too much for
+        // a rotation, so use the exact value when the columns are orthogonal.
+        let c = [mv.x_axis, mv.y_axis, mv.z_axis].map(|c| c.truncate());
+        let len = c.map(|c| c.length());
+        let max = len.iter().copied().fold(0.0, f64::max);
+        let skew = c[0].dot(c[1]).abs().max(c[1].dot(c[2]).abs()).max(c[0].dot(c[2]).abs());
+        let stretch = if skew < 1e-6 * max * max { max } else { len.iter().map(|l| l * l).sum::<f64>().sqrt() };
+        Self {
+            xrow: row(0),
+            yrow: row(1),
+            proj: [p[0][0], p[1][1], p[2][0], p[2][1]].map(|v| v as f32),
+            view: [size[0] * 0.5, size[1] * 0.5, stretch as f32 * 1.0001, 1.0],
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
@@ -34,6 +68,7 @@ struct Params {
     sums_off: u32,
     min_alpha_bits: u32,
     zrow: [f32; 4],
+    cull: Cull,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +88,7 @@ pub(crate) struct SortJob<'a> {
     pub n: u32,
     pub zrow: [f32; 4],
     pub ortho: bool,
+    pub cull: Cull,
     pub out_off: u32,
     pub slot: u32,
 }
@@ -276,6 +312,7 @@ impl GpuSorter {
                 sums_off: 0,
                 min_alpha_bits: crate::splats::MIN_ALPHA.to_bits(),
                 zrow: j.zrow,
+                cull: j.cull,
             };
             let mut s: Vec<(Kernel, u32, u32)> = Vec::new();
             let mut push = |k: Kernel, p: Params, groups: u32, params: &mut Vec<Params>| {
@@ -418,7 +455,7 @@ pub(crate) fn sort_blocking(
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let job = [SortJob { data: &buf, stride: 1, n: n as u32, zrow, ortho, out_off: 0, slot: 0 }];
+    let job = [SortJob { data: &buf, stride: 1, n: n as u32, zrow, ortho, cull: Cull::default(), out_off: 0, slot: 0 }];
     let run = |sorter: &mut GpuSorter| {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sort test") });
         sorter.record(device, queue, &mut enc, &job, 1, &out, n as u64);

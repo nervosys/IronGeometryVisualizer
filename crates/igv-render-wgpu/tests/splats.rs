@@ -345,3 +345,43 @@ fn million_splats_sort_timing() {
         }
     });
 }
+
+/// Leaving off-screen splats out of the GPU sort changes no pixel: the CPU sort, which keeps them all, is the
+/// reference. Splats of very different sizes surround the camera and overlap every edge of the picture.
+#[test]
+fn off_screen_culling_changes_no_pixel() {
+    with_renderer(|r| {
+        let mut rng = 7u32;
+        let mut next = || {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rng >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut sd = SplatData { name: "surround".into(), ..Default::default() };
+        for _ in 0..4000 {
+            sd.positions.push([next() * 8.0 - 4.0, next() * 8.0 - 4.0, next() * 8.0 - 4.0]);
+            let size = 0.002 * 400f32.powf(next());
+            sd.scales.push([size, size * next(), size * next()]);
+            let q = [next() - 0.5, next() - 0.5, next() - 0.5, next() - 0.5];
+            let len = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-3);
+            sd.rotations.push(q.map(|v| v / len));
+            sd.opacities.push(next());
+            sd.colors.push([next(), next(), next()]);
+        }
+        let mut scene = Scene::new("surround");
+        scene.add_splats(sd);
+        // An instance transform that stretches unevenly.
+        scene.instances[0].transform = glam::DMat4::from_scale(glam::DVec3::new(1.0, 1.7, 0.6))
+            .mul_mat4(&glam::DMat4::from_rotation_x(0.5))
+            .to_cols_array();
+        scene.touch();
+        for (eye, fov) in [([0.0, 0.0, 0.1], 100.0), ([1.0, 2.0, 5.0], 25.0), ([-3.0, 0.5, 0.0], 60.0)] {
+            let camera = Camera { eye, projection: Projection::Perspective { fov_y_deg: fov }, ..Default::default() };
+            let options = igv_scene::RenderOptions { width: 200, height: 120, ..Default::default() };
+            r.set_splat_gpu_sort(false);
+            let all = igv_scene::RenderBackend::render(r, &scene, &camera, &options).unwrap();
+            r.set_splat_gpu_sort(true);
+            let culled = igv_scene::RenderBackend::render(r, &scene, &camera, &options).unwrap();
+            assert!(all.image.rgba8 == culled.image.rgba8, "eye {eye:?} fov {fov}");
+        }
+    });
+}

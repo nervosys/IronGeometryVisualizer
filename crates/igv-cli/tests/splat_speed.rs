@@ -22,7 +22,10 @@ fn splat_frame_time() {
         scene.splats.iter().map(|s| s.len()).sum::<usize>()
     );
     let mut r = igv_render_wgpu::WgpuRenderer::new_headless().unwrap();
-    let options = RenderOptions { width: 1920, height: 1080, ..Default::default() };
+    // `IGV_SPLAT_HEIGHT` sets the picture height (16:9).
+    let height = numbers::<1>("IGV_SPLAT_HEIGHT").map_or(1080, |h| h[0] as u32);
+    let width = height * 16 / 9;
+    let options = RenderOptions { width, height, ..Default::default() };
     // `IGV_SPLAT_EYE` and `IGV_SPLAT_TO` place the camera (x,y,z); `IGV_SPLAT_UP` is its up vector.
     let eye = numbers::<3>("IGV_SPLAT_EYE").unwrap_or([0.0; 3]);
     let to = numbers::<3>("IGV_SPLAT_TO").unwrap_or([0.0, 0.0, 1.0]);
@@ -39,6 +42,13 @@ fn splat_frame_time() {
     if let Ok(out) = std::env::var("IGV_SPLAT_IMAGE") {
         igv_command::write_png(out.as_ref(), &first.image).unwrap();
     }
+    // The depth sort on its own, over every splat in front of the camera.
+    let (e, t) = (glam::DVec3::from(eye), glam::DVec3::from(to));
+    let z = -(t - e).normalize();
+    let zrow = [z.x as f32, z.y as f32, z.z as f32, -z.dot(e) as f32];
+    if let Some((order, ms)) = r.__gpu_splat_order(&scene.splats[0], zrow, false, 40) {
+        println!("sort alone {ms:.1} ms, {} splats in front of the camera", order.len());
+    }
     let mut ms: Vec<f64> = (1..=60)
         .map(|i| {
             let t = Instant::now();
@@ -47,5 +57,8 @@ fn splat_frame_time() {
         })
         .collect();
     ms.sort_by(f64::total_cmp);
-    println!("frame: median {:.1} ms, best {:.1}, worst {:.1} (1080p, image read back)", ms[30], ms[0], ms[59]);
+    println!(
+        "frame: median {:.1} ms, best {:.1}, worst {:.1} ({width}x{height}, image read back)",
+        ms[30], ms[0], ms[59]
+    );
 }

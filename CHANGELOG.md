@@ -22,7 +22,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
   camera rigs load as geometry, with poses on the timeline; so do KITTI and nuScenes Velodyne sweeps (`.bin`).
 - URDF robots load with their meshes and joints. A joint log beside the file (`<robot>.csv`) drives the robot;
   without one a "joint sweep" clip moves each joint through its limits.
-- More Gaussian splats: `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting`.
+- More Gaussian splats: `.ksplat`, PlayCanvas compressed `.ply`, SOG and chunked SOG scenes (`lod-meta.json`), and glTF `KHR_gaussian_splatting`.
 - STEP, IGES, BREP and XBF parts carry F3D's per-cell `Colors` array (the face's colour, white when unset), so F3D's
   XCAF colour views (`-csy`) work. `xcaf-colors.xbf` now matches F3D face for face.
 

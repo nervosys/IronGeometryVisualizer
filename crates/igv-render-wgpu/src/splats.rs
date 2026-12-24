@@ -7,7 +7,7 @@
 //! the order is deterministic and ties go to the lower index, uploaded as an instance-rate `u32` vertex buffer). Both
 //! paths give the same order. The shader then expands one quad per splat from the EWA-projected 2D covariance.
 
-use crate::gpu_sort::{GpuSorter, SortJob};
+use crate::gpu_sort::{Cull, GpuSorter, SortJob};
 use crate::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Layouts};
 use glam::DMat4;
 use igv_scene::{Scene, SplatData};
@@ -34,6 +34,8 @@ pub(crate) struct Pending {
     /// Row 2 of the view-model matrix (view-space z of a splat-local position is `dot(row, (p, 1))`).
     pub zrow: [f32; 4],
     pub ortho: bool,
+    /// Leaves off-screen splats out of the GPU sort.
+    pub cull: Cull,
     /// Offset of this instance's [`crate::gpu_types::DrawUniform`] in the draw-uniform buffer.
     pub uniform_offset: u32,
 }
@@ -53,6 +55,7 @@ struct JobSpec {
     set: usize,
     zrow: [f32; 4],
     ortho: bool,
+    cull: Cull,
     n: u32,
     out_off: u32,
 }
@@ -62,6 +65,7 @@ struct OrderKey {
     set: usize,
     zrow: [u32; 4],
     ortho: bool,
+    cull: Cull,
 }
 
 type OrderState = (u64, Vec<OrderKey>, Vec<(u32, u32)>, bool);
@@ -271,7 +275,8 @@ impl SplatRenderer {
         data.par_chunks_mut(stride).enumerate().for_each(|(i, out)| {
             let (p, s, q, c) = (sd.positions[i], sd.scales[i], sd.rotations[i], sd.colors[i]);
             out[0] = [p[0], p[1], p[2], sd.opacities[i]];
-            out[1] = [s[0], s[1], s[2], 0.0];
+            // The largest axis is for off-screen culling.
+            out[1] = [s[0], s[1], s[2], s[0].max(s[1]).max(s[2])];
             out[2] = q;
             out[3] = [c[0], c[1], c[2], 0.0];
             if coeffs > 0 {
@@ -354,8 +359,10 @@ impl SplatRenderer {
         let mut pend: Vec<&Pending> = pending.iter().filter(|p| self.sets.contains_key(&p.set)).collect();
         // Instances far to near by the depth of their origin (the splats' bounding-box centre); stable.
         pend.sort_by(|a, b| a.zrow[3].partial_cmp(&b.zrow[3]).unwrap_or(std::cmp::Ordering::Equal));
-        let keys: Vec<OrderKey> =
-            pend.iter().map(|p| OrderKey { set: p.set, zrow: p.zrow.map(f32::to_bits), ortho: p.ortho }).collect();
+        let keys: Vec<OrderKey> = pend
+            .iter()
+            .map(|p| OrderKey { set: p.set, zrow: p.zrow.map(f32::to_bits), ortho: p.ortho, cull: p.cull })
+            .collect();
         self.jobs.clear();
         // The GPU path when enabled, supported by the device and within its limits.
         let total: u64 = pend.iter().map(|p| u64::from(self.sets[&p.set].count)).sum();
@@ -377,7 +384,7 @@ impl SplatRenderer {
                 for p in &pend {
                     let n = self.sets[&p.set].count;
                     spans.push((off, n));
-                    self.jobs.push(JobSpec { set: p.set, zrow: p.zrow, ortho: p.ortho, n, out_off: off });
+                    self.jobs.push(JobSpec { set: p.set, zrow: p.zrow, ortho: p.ortho, cull: p.cull, n, out_off: off });
                     off += n;
                 }
                 self.order_elems = u64::from(off);
@@ -448,6 +455,7 @@ impl SplatRenderer {
                     n: j.n,
                     zrow: j.zrow,
                     ortho: j.ortho,
+                    cull: j.cull,
                     out_off: j.out_off,
                     slot: slot as u32,
                 }

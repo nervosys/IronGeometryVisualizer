@@ -2092,6 +2092,11 @@ impl WgpuRenderer {
                     splat_pending.push(splats::Pending {
                         set: si,
                         zrow: splats::z_row(&mv),
+                        cull: if ortho {
+                            Default::default()
+                        } else {
+                            crate::gpu_sort::Cull::new(&mv, &proj, [iw as f32, ih as f32])
+                        },
                         ortho,
                         uniform_offset: (uniforms.len() as u64 * stride) as u32,
                     });
