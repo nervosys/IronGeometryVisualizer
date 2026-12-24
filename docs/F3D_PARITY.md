@@ -484,33 +484,35 @@ Converter-only formats with no F3D row: `Xyz` (plain XYZ point list) and `Igx` (
 
 | Model | Mean dE |
 |---|---:|
-| sphere.stl | 0.84 |
-| sphere_smooth.obj | 0.64 |
-| cube.obj | 2.76 |
+| sphere.stl | 0.66 |
+| sphere_smooth.obj | 0.46 |
+| cube.obj | 2.21 |
 | cloud.ply | 0.71 |
 | checkerboard_colorful.obj | 2.44 |
 | f3d.glb | 0.16 |
-| PinkEggFromLW.dxf | 1.18 |
-| cheese.stp | 2.47 |
-| cheese.igs | 2.82 |
-| cheese.brep | 2.17 |
-| f3d.brep / f3d.bin.brep | 1.31 |
-| duck.dae | 1.14 |
-| animatedLights.dae | 8.57 |
-| iflamigm.3ds | 0.72 |
-| duck.fbx | 2.57 |
-| AnimatedCube.usdz | 2.91 |
-| RiggedSimple.usdz | 3.12 |
-| small.usdz | 5.92 |
-| suzanne.usd | 1.20 |
-| purpose.usdc | 1.56 |
-| Teapot.usd | 3.66 (flat gold-brown: the converter's USDA reader supplies no UVs, note 13) |
-| cow.vtk / cow.vtp / (ノಠ益ಠ )ノ.vtp | 0.61 |
-| cowlow.vtp | 0.62 |
-| bluntfin_t.vtu | 3.94 |
-| from_abq.vtu | 1.21 |
-| dragon.vtu | 7.09 |
+| PinkEggFromLW.dxf | 1.08 |
+| cheese.stp | 1.31 |
+| cheese.igs | 1.63 |
+| cheese.brep | 0.80 |
+| f3d.brep / f3d.bin.brep | 0.75 |
+| duck.dae | 2.74 |
+| animatedLights.dae | 8.62 |
+| iflamigm.3ds | 0.52 |
+| duck.fbx | 1.05 |
+| AnimatedCube.usdz | 1.86 |
+| RiggedSimple.usdz | 3.14 |
+| small.usdz | 3.53 |
+| suzanne.usd | 1.31 |
+| purpose.usdc | 1.73 |
+| Teapot.usd | 2.62 (flat gold-brown: the converter's USDA reader supplies no UVs, note 13) |
+| cow.vtk / cow.vtp / (ノಠ益ಠ )ノ.vtp | 0.49 |
+| cowlow.vtp | 0.48 |
+| bluntfin_t.vtu | 3.88 |
+| from_abq.vtu | 1.08 |
+| dragon.vtu | 7.03 |
 | pointsCloud.vtp | 2.10 |
+
+Measured 2026-12-24 against F3D 4.0.1, whose default look igv now follows: the studio environment, VTK's light kit and linear grey 0.65 for surfaces without a material. `duck.dae` and `animatedLights.dae` differ mainly because the converter does not read COLLADA lights, so igv lights them with the default kit.
 
 Notes: Z-up `.usd*` stages (suzanne, small) are rendered Z-up with the same camera direction as `.3ds` in igv, because F3D's USD reader rotates them upright itself. RiggedSimple differs because F3D poses the skeleton while igv reads the bind pose. `.3ds` is rendered Z-up with `--camera-direction=-1,1,-0.5` in both viewers, as F3D's `10_native.json` does (the test mirrors it; igv's default up axis is unchanged). `.vtp`/`.vtu` use `--coloring-mode=scivis`; igv's default colormap is now `f3d` (black, red, yellow, white; F3D's default `--colormap`), and an empty scalar array name picks the first point-data array, falling back to cell data, as F3D does. `dragon.vtu` still differs: its only point array is `Normals` (constant magnitude 1), which F3D colours uniformly red but the converter (`igc-formats` VTK XML reader) turns into the normal attribute, so igv never sees it as an array. That is a converter item. F3D draws `pointsCloud.vtp` point squares larger than igv.
 

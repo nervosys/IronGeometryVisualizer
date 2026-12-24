@@ -479,11 +479,19 @@ pub fn parse_transform2d(s: &str) -> Option<[[f32; 3]; 2]> {
     ])
 }
 
+impl PbrMaterial {
+    /// What backends draw a surface with when it has no material at all: F3D 4.0's linear grey 0.65. A material that
+    /// leaves its colour unset is white instead ([`PbrMaterial::default`]), so that its texture shows unchanged.
+    pub fn unassigned() -> Self {
+        Self { base_color: [0.65, 0.65, 0.65, 1.0], ..Self::default() }
+    }
+}
+
 impl Default for PbrMaterial {
     fn default() -> Self {
         Self {
             name: "default".into(),
-            // F3D's generic importer: VTK's default white, PBR roughness 0.3, base IOR 1.5, no metal.
+            // F3D's generic importer: PBR roughness 0.3, base IOR 1.5, no metal.
             base_color: [1.0, 1.0, 1.0, 1.0],
             metallic: 0.0,
             roughness: 0.3,

@@ -14,8 +14,9 @@ following third-party assets. Rust crate dependencies are not listed here; see C
             Full licence text and the per-map table: crates/igv-render-wgpu/assets/colormaps/licenses.md
 
 2. F3D default HDRI
-   File:    crates/igv-render-wgpu/assets/defaultHDRI.png (a 2x16 grey gradient used as the default environment)
-   Source:  F3D, resources/defaultHDRI.png (added upstream in f3d-app/f3d pull request #950)
+   File:    crates/igv-render-wgpu/assets/default_env_log.png (luminance of the studio environment, log-encoded)
+   Source:  F3D 4.0.1, resources/defaultHDRI.hdr (added upstream in f3d-app/f3d pull request #2969; modelled on the
+            "neutral" environment of Google's model-viewer, which is Apache-2.0)
    Licence: F3D carries no separate licence for this file, so it is covered by F3D's BSD-3-Clause licence, whose
             text is in crates/igv-render-wgpu/assets/colormaps/licenses.md.
 

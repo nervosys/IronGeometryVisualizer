@@ -2683,6 +2683,7 @@ pub(crate) fn load(bytes: &[u8], path: &Path, params: &LoadParams) -> Result<Sce
 
     // 9. F3D's per-cell `Colors` array (face colour, white when unset), which its XCAF tests colour by.
     crate::add_occt_face_colors(&mut scene);
+    crate::whiten_unassigned(&mut scene);
     Ok(scene)
 }
 

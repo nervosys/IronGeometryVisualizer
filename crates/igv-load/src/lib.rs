@@ -657,6 +657,11 @@ impl ConverterLoader {
         ) {
             flip_uv_v(&mut scene);
         }
+        // The grey of a surface without a material is for formats that have none. glTF defines its default as white, and
+        // F3D's CAD settings colour uncoloured faces white.
+        if matches!(format, Format::Gltf | Format::Glb | Format::Step | Format::Iges | Format::OcctBrep) {
+            whiten_unassigned(&mut scene);
+        }
         // F3D draws USD double-sided whatever the stage's `doubleSided` says; a culled one-sided prim would vanish.
         if matches!(format, Format::Usda | Format::UsdBinary) {
             for m in &mut scene.materials {
@@ -1036,13 +1041,29 @@ fn load_binary_stl(path: &Path) -> Option<Scene> {
     Some(scene)
 }
 
+/// Give every instance without a material a white one. Lines with their own colour (B-rep edges) need none.
+pub(crate) fn whiten_unassigned(scene: &mut Scene) {
+    let white = scene.materials.len();
+    let mut used = false;
+    for inst in scene.instances.iter_mut().filter(|i| i.material.is_none()) {
+        if matches!(inst.geometry, Geometry::Mesh(m) if scene.meshes[m].line_color.is_some()) {
+            continue;
+        }
+        inst.material = Some(white);
+        used = true;
+    }
+    if used {
+        scene.materials.push(igv_scene::PbrMaterial::default());
+    }
+}
+
 /// F3D reads DXF through assimp, whose DXF loader gives every face a flat grey material, not VTK's default white.
 /// Meshes without a material of their own get that grey (a linear albedo fitted against F3D 4.0 renders, see `vs_f3d`).
 fn apply_dxf_default_material(scene: &mut Scene) {
     if !scene.materials.is_empty() {
         return;
     }
-    let g = 0.35_f32;
+    let g = 0.22_f32;
     let m = igv_scene::PbrMaterial { name: "dxf default".into(), base_color: [g, g, g, 1.0], ..Default::default() };
     scene.materials.push(m);
     for i in &mut scene.instances {

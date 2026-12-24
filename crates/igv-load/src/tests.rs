@@ -865,16 +865,9 @@ fn f3d_xcaf_colors_stp_has_red_green_blue_white() {
     assert!(has(&|c| c[0] > 0.7 && c[1] < 0.3 && c[2] < 0.3), "red: {colours:?}");
     assert!(has(&|c| c[1] > 0.7 && c[0] < 0.3 && c[2] < 0.3), "green: {colours:?}");
     assert!(has(&|c| c[2] > 0.7 && c[0] < 0.3 && c[1] < 0.3), "blue: {colours:?}");
-    // White faces carry no colour of their own: they use the default material (no instance material).
-    assert_eq!(colours.len(), 3, "{colours:?}");
-    assert!(
-        scene
-            .instances
-            .iter()
-            .any(|i| i.material.is_none()
-                && matches!(i.geometry, Geometry::Mesh(m) if scene.meshes[m].triangle_count() > 0)),
-        "white (uncoloured) faces"
-    );
+    // Faces without a colour of their own are white, as F3D's CAD settings draw them.
+    assert!(has(&|c| *c == [1.0; 4]), "white: {colours:?}");
+    assert_eq!(colours.len(), 4, "{colours:?}");
 }
 
 #[test]

@@ -41,12 +41,14 @@ pub fn hdri_cache_dir() -> Option<PathBuf> {
     cache_root().map(|d| d.join("hdri_cache"))
 }
 
-/// Stable cache key for the embedded default environment (`assets/defaultHDRI.png`).
+static DEFAULT_ENV_PNG: &[u8] = include_bytes!("../assets/default_env_log.png");
+
+/// Stable cache key for the embedded default environment (`assets/default_env_log.png`).
 pub fn default_env_cache_key() -> u64 {
     let mut buf = Vec::with_capacity(256);
-    buf.extend_from_slice(b"igv_default_env_v1");
+    buf.extend_from_slice(b"igv_default_env_v2");
     buf.extend_from_slice(&CUBE_SIZE.to_le_bytes());
-    buf.extend_from_slice(include_bytes!("../assets/defaultHDRI.png"));
+    buf.extend_from_slice(DEFAULT_ENV_PNG);
     igv_scene::fnv1a(&buf)
 }
 
@@ -181,31 +183,14 @@ pub struct Env {
     _textures: Vec<wgpu::Texture>,
 }
 
-/// F3D's built-in default HDRI (`resources/defaultHDRI.png`, a 2x16 grey gradient: sRGB 143 at the zenith down to 37 at
-/// the nadir). F3D lights every model with it (`hdri-ambient`) unless `--hdri-file` is given, so igv does the same.
-pub fn procedural_env() -> EnvImage {
-    let img = image::load_from_memory(include_bytes!("../assets/defaultHDRI.png")).expect("embedded default HDRI");
-    // VTK builds the diffuse spherical harmonics from the PNG's raw 8-bit values (no sRGB decode), which makes the
-    // default environment far brighter than its sRGB-decoded texture; matching F3D's pixels needs the raw values.
-    let mut src = env_from_dynamic(img.clone());
-    src.rgb = img.into_rgb32f().into_raw();
-    // The source is only 2 texels wide, which aliases the SH / cubemap projections (azimuth-dependent lighting).
-    // Resample it to 128x64 with vertical linear interpolation between texel centres; it is constant in azimuth.
-    let (w, h) = (128u32, 64u32);
-    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
-    for y in 0..h {
-        let fy = ((y as f32 + 0.5) / h as f32 * src.height as f32 - 0.5).clamp(0.0, (src.height - 1) as f32);
-        let (y0, t) = (fy.floor() as u32, fy.fract());
-        let y1 = (y0 + 1).min(src.height - 1);
-        let texel = |yy: u32, c: usize| {
-            (0..src.width).map(|x| src.rgb[((yy * src.width + x) * 3) as usize + c]).sum::<f32>() / src.width as f32
-        };
-        let row = [0, 1, 2].map(|c| texel(y0, c) * (1.0 - t) + texel(y1, c) * t);
-        for _ in 0..w {
-            rgb.extend_from_slice(&row);
-        }
-    }
-    EnvImage { width: w, height: h, rgb }
+/// F3D 4.0's default environment, a softly lit studio (`resources/defaultHDRI.hdr`), stored as luminance. The source
+/// is grey to within a few percent, so a log-encoded 8-bit PNG keeps it within 1% in 1/30 of the size.
+/// F3D lights every model with it (`hdri-ambient`) unless `--hdri-file` is given, so igv does the same.
+pub fn default_env() -> EnvImage {
+    let img = image::load_from_memory(DEFAULT_ENV_PNG).expect("embedded default environment").into_luma8();
+    let table: Vec<f32> = (0..256).map(|v| 0.16 * (v as f32 / 255.0 * 6.2).exp2()).collect();
+    let rgb = img.as_raw().iter().flat_map(|&v| [table[v as usize]; 3]).collect();
+    EnvImage { width: img.width(), height: img.height(), rgb }
 }
 
 fn srgb_to_linear(c: f32) -> f32 {
@@ -568,7 +553,7 @@ impl IblGpu {
         compiled
     }
 
-    /// Build or load from disk the built-in default ambient environment (`assets/defaultHDRI.png`).
+    /// Build or load from disk the built-in default ambient environment (`assets/default_env_log.png`).
     /// On a cache hit this avoids PNG decode, equirectangular mip generation, and all IBL compute shaders.
     pub fn build_default_env(
         &mut self,
@@ -600,7 +585,7 @@ impl IblGpu {
                 false,
             );
         }
-        let img = procedural_env();
+        let img = default_env();
         self.build_env_cached(device, queue, mipgen, &img, Some(key), pipeline_cache)
     }
 
@@ -851,8 +836,8 @@ mod tests {
     }
 
     #[test]
-    fn procedural_env_is_brighter_above_than_below() {
-        let e = procedural_env();
+    fn default_env_is_brighter_above_than_below() {
+        let e = default_env();
         let top = e.rgb[1];
         let bottom = e.rgb[(e.width * (e.height - 1) * 3 + 1) as usize];
         assert!(top > bottom);

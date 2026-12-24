@@ -1029,7 +1029,7 @@ pub(crate) fn load(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Sc
 
     let mut scene = Scene::new(&stem);
     scene.metadata.insert("format".into(), format!("VTKHDF ({vtk_type})"));
-    scene.materials.push(PbrMaterial { name: "default".into(), ..PbrMaterial::default() });
+    scene.materials.push(PbrMaterial { name: "default".into(), ..PbrMaterial::unassigned() });
     let mut anim_channels = Vec::new();
     let mut max_time = 0.0f64;
 

@@ -29,14 +29,13 @@ fn next_res_id() -> u64 {
 }
 
 const SHADOW_SIZE: u32 = 2048;
-/// Intensity of F3D's default HDRI as ambient light, calibrated against F3D 4.0 renders (`vs_f3d`).
-const DEFAULT_ENV_INTENSITY: f32 = 0.9;
-/// Key light intensity of the default light kit (fill and back lights follow vtkLightKit's ratios), as radiance
-/// divided by pi; calibrated against F3D 4.0 renders.
-const KIT_KEY_INTENSITY: f32 = 0.1;
-/// Head light as a fraction of the key light. vtkLightKit's default is 1/3; F3D's coloured models (cube, cheese) fit
-/// best with a stronger head light, which lifts faces turned towards the camera over those lit from above.
-const KIT_HEAD_RATIO: f32 = 1.0;
+/// F3D's default HDRI as ambient light is used at full strength.
+const DEFAULT_ENV_INTENSITY: f32 = 1.0;
+/// Key light of the default light kit as radiance divided by pi. `vtkLightKit`'s key intensity is 0.75, and VTK's
+/// PBR shader divides the Lambert term by pi without scaling the light up by it.
+const KIT_KEY_INTENSITY: f32 = 0.75 * std::f32::consts::FRAC_1_PI;
+/// Head light as a fraction of the key light (`vtkLightKit`'s key-to-head ratio of 3).
+const KIT_HEAD_RATIO: f32 = 1.0 / 3.0;
 
 struct Tex {
     tex: wgpu::Texture,
@@ -1725,10 +1724,7 @@ impl WgpuRenderer {
             approx
                 .push("image-based lighting: GGX prefiltered cubemap 256 (SH9 irradiance, split-sum BRDF LUT)".into());
         } else {
-            approx.push(
-                "neutral procedural gradient environment for ambient lighting (SH9 irradiance, prefiltered cubemap)"
-                    .into(),
-            );
+            approx.push("default studio environment for ambient lighting (SH9 irradiance, prefiltered cubemap)".into());
         }
         let display_depth = options.display_depth;
         if display_depth && options.scalar_coloring.is_some() {
@@ -1842,7 +1838,7 @@ impl WgpuRenderer {
                     shadow_dir_world = Some((view_rot3.transpose() * d).normalize());
                 }
             } else {
-                // vtkLightKit defaults (F3D adds one when the scene has no lights): key 1, fill key/3, back lights
+                // vtkLightKit defaults (F3D adds one when the scene has no lights): key 0.75, fill key/3, back lights
                 // key/3.5 each, head light key/3.
                 let ls = KIT_KEY_INTENSITY * light_scale;
                 let key = kit(10.0, 50.0);

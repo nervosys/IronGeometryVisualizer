@@ -25,6 +25,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - STEP edges take the colour the file gives them (`xcaf-colors.stp` matches its `.xbf` twin), and STEP products keep
   their own named nodes.
 
+### Rendering
+
+- The default look matches F3D 4.0.1: its studio environment (stored as a 137 KB image instead of F3D's 2.5 MB HDR),
+  VTK's own light-kit strengths, and linear grey 0.65 for surfaces without a material. glTF surfaces without a
+  material stay white, as the format requires, and so do uncoloured CAD faces.
+
 ### Platforms
 
 - Linux: the window runs (checked under WSLg), and `scripts/package.ps1` packages a `.tar.gz` there.

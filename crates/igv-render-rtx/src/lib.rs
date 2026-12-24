@@ -561,7 +561,7 @@ impl RtxRenderer {
 
         // ---- materials ----
         let mut gmats: Vec<GpuMaterial> = Vec::with_capacity(scene.materials.len() + 1);
-        gmats.push(gpu_material(&PbrMaterial::default(), opts, ntex));
+        gmats.push(gpu_material(&PbrMaterial::unassigned(), opts, ntex));
         for m in &scene.materials {
             gmats.push(gpu_material(m, opts, ntex));
         }
@@ -569,7 +569,7 @@ impl RtxRenderer {
             inst_mat.filter(|i| *i < scene.materials.len()).map(|i| i + 1).unwrap_or(0)
         };
         let src_mat = |gi: usize| -> PbrMaterial {
-            if gi == 0 { PbrMaterial::default() } else { scene.materials[gi - 1].clone() }
+            if gi == 0 { PbrMaterial::unassigned() } else { scene.materials[gi - 1].clone() }
         };
 
         // ---- instances, TLAS input, emissive triangles ----

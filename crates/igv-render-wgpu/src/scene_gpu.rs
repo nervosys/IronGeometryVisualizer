@@ -594,7 +594,7 @@ impl SceneGpu {
             ctx.queue.submit([enc.finish()]);
         }
         // Materials (+ the default material at the end).
-        let default_mat = PbrMaterial::default();
+        let default_mat = PbrMaterial::unassigned();
         for m in scene.materials.iter().chain(std::iter::once(&default_mat)) {
             let tv = |i: Option<usize>| i.and_then(|i| tex_views.get(i)).and_then(|v| v.as_ref());
             let ok = |i: Option<usize>| tv(i).is_some();

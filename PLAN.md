@@ -162,7 +162,7 @@ limit, so the main session never reviewed its work. The config and piping work p
 ### M2: version control, CI and hygiene
 
 - [x] Initial commit (needs your go-ahead). First confirm that `.gitignore` excludes `reference/` and
-      `bench/out/` but keeps the committed `.spv` files, the colour-map PNGs and `defaultHDRI.png`.
+      `bench/out/` but keeps the committed `.spv` files, the colour-map PNGs and `default_env_log.png`.
 - [x] Create the GitHub repository (`nervosys/IronGeometryVisualizer`, as in `Cargo.toml`), choose its visibility
       and push.
 - [x] CI variables `IRON_GEOMETRY_CONVERTER_REPO` and `PHYSICALITY_REPO` are set, and the workflow now also checks
