@@ -25,7 +25,7 @@ Sources (read-only):
 | 1. Options (`03-OPTIONS.md`) | 130 | 125 | 1 | 4 |
 | 2. Interactions (`04-INTERACTIONS.md`) | 76 | 76 | 0 | 0 |
 | 3. Commands (`07-COMMANDS.md`) | 47 | 47 | 0 | 0 |
-| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 52 supported (`yes`: 21 converter + 31 via `igv-load`) | — | 1 not supported (`no`) |
+| 4. Formats (`02-SUPPORTED_FORMATS.md`) | 53 | 53 supported (`yes`: 21 converter + 32 via `igv-load`) | — | 0 not supported (`no`) |
 | 5. Other features (requested: animations, config file, colour maps, final shader) | 24 | 23 | 1 | 0 |
 | 5b. Other features (additional, from docs 02, 03, 04, 07) | 11 | 11 | 0 | 0 |
 
@@ -405,7 +405,7 @@ Support is "yes" when a converter `Format` variant or an `igv-load` reader (`vtm
 | Wavefront OBJ | `.obj` | `native` | yes (`Obj`) | 1 |
 | glTF 2.0 | `.gltf` | `native` | yes (`Gltf`) | 1 |
 | glTF 2.0 binary | `.glb` | `native` | yes (`Glb`) | 1 |
-| Draco | `.drc` | `draco` | no | 8 |
+| Draco | `.drc` | `draco` | yes (`igv-load/src/drc.rs`, pure-Rust `draco-core` decoder behind the `draco` feature; EdgeBreaker and sequential meshes, KD-tree point clouds; normals, colours, UVs, generic attributes). Draco-compressed glTF (`KHR_draco_mesh_compression`) is decoded by `igv-load/src/gltf_draco.rs` into a plain in-memory GLB before the converter reads it | 8 |
 | Autodesk 3D Studio | `.3ds` | `native` | yes (`ThreeDs`) | 1 |
 | VRML | `.wrl`, `.vrml` | `native` | yes (`igv-load/src/vrml.rs`, VRML 2.0/97 scene graphs, `DEF`/`USE`, `Transform`, `Material`, `IndexedFaceSet` & primitives) | 8 |
 | Autodesk Filmbox | `.fbx` | `assimp` | yes (`Fbx`) | 1 |

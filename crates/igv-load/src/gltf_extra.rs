@@ -433,7 +433,7 @@ fn remap_f32x4(raw: &[f64], remap: Option<&[u32]>, nv: usize) -> Vec<[f32; 4]> {
     }
 }
 
-fn split_container(format: Format, bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+pub(crate) fn split_container(format: Format, bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     if format == Format::Gltf {
         return Some((bytes, None));
     }
@@ -681,7 +681,7 @@ fn update_camera_world_transforms(scene: &mut Scene) {
     }
 }
 
-fn load_buffers(json: &Value, glb_bin: Option<&[u8]>, base: &Path) -> Vec<Vec<u8>> {
+pub(crate) fn load_buffers(json: &Value, glb_bin: Option<&[u8]>, base: &Path) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for (idx, entry) in json["buffers"].as_array().into_iter().flatten().enumerate() {
         let data = match entry["uri"].as_str() {

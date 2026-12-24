@@ -7,6 +7,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Formats
 
+- Draco (`.drc`) meshes and point clouds are read with the pure-Rust `draco-core` decoder, behind igv-load's
+  `draco` feature (on in every igv build). Authored normals are also a `Normals` point array, as in F3D. Formats parity
+  is now 53 of 53.
+- Draco-compressed glTF and GLB (`KHR_draco_mesh_compression`) load: igv decodes the primitives into a plain GLB in
+  memory (no base64 round trip) and hands that to the converter's glTF reader.
 - `.laz` (LASzip-compressed LAS, and COPC, which is LAZ) is read natively with the pure-Rust `laz` crate, decompressing
   chunks in parallel.
 - STEP, IGES, BREP and XBF parts carry F3D's per-cell `Colors` array (the face's colour, white when unset), so F3D's

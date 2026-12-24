@@ -8,8 +8,12 @@ mod alembic;
 mod citygml;
 mod dicom;
 mod directx;
+#[cfg(feature = "draco")]
+mod drc;
 mod exodus;
 mod fluidx3d;
+#[cfg(feature = "draco")]
+mod gltf_draco;
 mod gltf_extra;
 mod ifc;
 pub mod img;
@@ -89,6 +93,9 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if pointcloud::is_las_hint(hint) {
         return Some("las");
     }
+    if is_drc_hint(hint) {
+        return Some("drc");
+    }
     if lidar_bin::is_bpf_hint(hint) {
         return Some("bpf");
     }
@@ -156,6 +163,9 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if pointcloud::looks_like_las(bytes) {
         return Some("las");
+    }
+    if bytes.starts_with(b"DRACO") {
+        return Some("drc");
     }
     if lidar_bin::looks_like_bpf(bytes) {
         return Some("bpf");
@@ -400,6 +410,18 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return pointcloud::load_las(path, &bytes, forced);
         }
+        if forced.is_some_and(is_drc_hint) || (forced.is_none() && is_drc_path(path)) {
+            #[cfg(feature = "draco")]
+            {
+                let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+                return drc::load(path, &bytes, forced);
+            }
+            #[cfg(not(feature = "draco"))]
+            return Err(LoadError::UnsupportedFormat(format!(
+                "{}: Draco (.drc) needs igv built with the `draco` feature",
+                path.display()
+            )));
+        }
         if forced.is_some_and(lidar_bin::is_bpf_hint) || (forced.is_none() && lidar_bin::is_bpf_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return lidar_bin::load_bpf(path, &bytes, forced);
@@ -509,6 +531,20 @@ impl ConverterLoader {
             );
             (detection.format, line, bytes)
         };
+        // Draco-compressed glTF primitives are decoded here, into a plain GLB the converter reads as usual.
+        #[cfg(feature = "draco")]
+        let (format, bytes, draco_note) = if matches!(format, Format::Gltf | Format::Glb) {
+            let base = path.parent().unwrap_or_else(|| Path::new("."));
+            match gltf_draco::rewrite(format, &bytes, base) {
+                Ok(Some((glb, n))) => (Format::Glb, glb, Some(format!("decoded {n} Draco-compressed primitive(s)"))),
+                Ok(None) => (format, bytes, None),
+                Err(e) => return Err(LoadError::Parse(format!("{}: {e}", path.display()))),
+            }
+        } else {
+            (format, bytes, None)
+        };
+        #[cfg(not(feature = "draco"))]
+        let draco_note: Option<String> = None;
         if (forced.is_none() || format == Format::VtkLegacy)
             && let Some(result) = fluidx3d::load(&bytes, path)
         {
@@ -592,6 +628,9 @@ impl ConverterLoader {
             scene.provenance.push(format!("reader options: {}", pairs.join(", ")));
         }
         scene.provenance.insert(0, provenance_line);
+        if let Some(note) = draco_note {
+            scene.provenance.insert(1, note);
+        }
         scene.metadata.insert("format".into(), format.name().into());
         scene.touch();
         Ok(scene)
@@ -706,6 +745,12 @@ impl Loader for ConverterLoader {
                 name: "Leica Cyclone PTX".into(),
                 extensions: vec!["ptx".into()],
                 carries: "Registered gridded lidar scans with intensity and RGB".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Google Draco".into(),
+                extensions: vec!["drc".into()],
+                carries: "Draco-compressed triangle meshes and point clouds with normals, colours and UVs".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
@@ -995,6 +1040,15 @@ fn flip_uv_v(scene: &mut Scene) {
 
 fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn is_drc_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("drc"))
+}
+
+fn is_drc_hint(hint: &str) -> bool {
+    let h = hint.trim().trim_start_matches('.');
+    h.eq_ignore_ascii_case("drc") || h.eq_ignore_ascii_case("draco")
 }
 
 fn map_io(e: &std::io::Error, path: &Path) -> LoadError {

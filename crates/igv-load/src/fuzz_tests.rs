@@ -312,15 +312,17 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
 
     let exts = [
         "stl", "obj", "ply", "off", "gltf", "glb", "vtk", "vtp", "vtu", "vti", "vtr", "vts", "vtm", "mhd", "mha",
-        "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "bpf", "bin", "csd", "qi", "sbet", "gml", "wrl", "x", "nc",
-        "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "slpk", "vtkhdf", "vdb", "dxf", "step", "usda", "splat", "spz",
-        "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
+        "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "laz", "drc", "bpf", "bin", "csd", "qi", "sbet", "gml",
+        "wrl", "x", "nc", "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "slpk", "vtkhdf", "vdb", "dxf", "step", "usda",
+        "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
         b"solid \x00\xFF\nendsolid\n".to_vec(),
         b"glTF\x02\x00\x00\x00\xFF\xFF\xFF\xFF".to_vec(),
         b"PK\x03\x04\x00\x00\x00\x00".to_vec(),
+        b"DRACO\x02\x02\x01\x01\x00\x00\xFF\xFF\xFF\xFF".to_vec(),
+        b"LASF\x00\x00\x00\x00".to_vec(),
         b"# vtk DataFile Version 5.1\ncorrupt\nBINARY\nDATASET UNSTRUCTURED_GRID\nPOINTS 999999999 float\n".to_vec(),
         rng.random_bytes(96),
         rng.random_bytes(300),
