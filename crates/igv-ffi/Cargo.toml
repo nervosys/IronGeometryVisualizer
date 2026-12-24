@@ -20,7 +20,7 @@ native-cad = ["igv-load/native-cad"]
 [dependencies]
 igv-agent.workspace = true
 igv-command.workspace = true
-igv-load = { path = "../igv-load", default-features = false, features = ["threemf", "spz", "draco", "e57"] }
+igv-load = { path = "../igv-load", default-features = false, features = ["threemf", "spz", "draco", "e57", "ros"] }
 igv-render-wgpu.workspace = true
 igv-render-rtx = { path = "../igv-render-rtx", optional = true }
 igv-scene.workspace = true

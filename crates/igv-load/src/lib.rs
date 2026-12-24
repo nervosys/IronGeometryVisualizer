@@ -29,6 +29,8 @@ mod netcdf;
 mod nrrd;
 mod physicality;
 mod pointcloud;
+#[cfg(feature = "ros")]
+mod ros;
 mod slpk;
 mod splat_formats;
 mod splats;
@@ -101,7 +103,7 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if is_drc_hint(hint) {
         return Some("drc");
     }
-    for ext in ["urdf", "ksplat", "sog", "e57"] {
+    for ext in ["urdf", "ksplat", "sog", "e57", "mcap", "bag"] {
         if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
             return Some(ext);
         }
@@ -173,6 +175,10 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if pointcloud::looks_like_las(bytes) {
         return Some("las");
+    }
+    #[cfg(feature = "ros")]
+    if ros::looks_like_ros(bytes) {
+        return Some("mcap");
     }
     if bytes.starts_with(b"ASTM-E57") {
         return Some("e57");
@@ -442,6 +448,15 @@ impl ConverterLoader {
             #[cfg(not(feature = "e57"))]
             return Err(LoadError::UnsupportedFormat(format!(
                 "{}: E57 needs igv built with the `e57` feature",
+                path.display()
+            )));
+        }
+        if forced.map_or_else(|| is_ros_path(path), is_ros_hint) {
+            #[cfg(feature = "ros")]
+            return ros::load(path);
+            #[cfg(not(feature = "ros"))]
+            return Err(LoadError::UnsupportedFormat(format!(
+                "{}: ROS recordings need igv built with the `ros` feature",
                 path.display()
             )));
         }
@@ -867,6 +882,12 @@ impl Loader for ConverterLoader {
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
+                name: "ROS recordings".into(),
+                extensions: vec!["mcap".into(), "bag".into()],
+                carries: "Poses, TF, point clouds and laser scans of MCAP files and ROS 1 bags".into(),
+                animation_support: AnimationSupport::Single,
+            },
+            FormatInfo {
                 name: "Binary Point File (BPF)".into(),
                 extensions: vec!["bpf".into()],
                 carries: "NGA BPF lidar point clouds with custom dimensions".into(),
@@ -1171,6 +1192,15 @@ fn is_e57_path(path: &Path) -> bool {
 
 fn is_e57_hint(hint: &str) -> bool {
     hint.trim().trim_start_matches('.').eq_ignore_ascii_case("e57")
+}
+
+fn is_ros_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(is_ros_hint)
+}
+
+fn is_ros_hint(hint: &str) -> bool {
+    let h = hint.trim().trim_start_matches('.');
+    h.eq_ignore_ascii_case("mcap") || h.eq_ignore_ascii_case("bag")
 }
 
 fn is_drc_path(path: &Path) -> bool {

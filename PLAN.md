@@ -546,10 +546,18 @@ in the transform hierarchy. All readers are native Rust in `igv-load`, each with
       E57 done (`e57.rs`, pure-Rust `e57` crate behind the `e57` feature; one cloud per scan, posed; panorama images and
       per-point timestamps are not read). LAS/LAZ GPS time is the `GpsTime` scalar, in seconds since the first return.
       Still to do: filtering points by time.
+**Priority from 2026-12-24:** once igv is ahead of F3D, Gaussian splats, NeRF and time series come first. The yardstick
+is [SplatWalk](https://github.com/willeastcott/splat-walk) (PlayCanvas, WebGPU): igv should be faster both at creating
+such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of chunked SOG, CC BY 4.0) is the benchmark.
+
+- [ ] **Walkable splat scenes.** Run: read chunked SOG (`lod-meta.json`), project each splat once in a compute pass
+      instead of once per quad corner, compact splat storage. Create: write SOG from any splat format
+      (`igv convert`), faster than `splat-transform`. Play: a camera path on the timeline, motion blur and rolling
+      shutter, export to video frames.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
       Still to do: splat sequences (4D captures) through file series, and SPZ-compressed glTF splats.
-- [ ] **SLAM and VIO.** Done except ROS bags (`capture.rs`). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
+- [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP and ROS 1 bags, not ROS 2 `.db3`; sweeps form one thinned map rather than playing back one by one). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
       loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.

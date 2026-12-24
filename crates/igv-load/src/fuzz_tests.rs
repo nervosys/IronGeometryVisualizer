@@ -315,7 +315,7 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "laz", "drc", "bpf", "bin", "csd", "qi", "sbet", "gml",
         "wrl", "x", "nc", "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "slpk", "vtkhdf", "vdb", "dxf", "step", "usda",
         "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif", "tum", "kitti", "g2o", "txt",
-        "csv", "json", "urdf", "ksplat", "sog", "e57",
+        "csv", "json", "urdf", "ksplat", "sog", "e57", "mcap", "bag",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
