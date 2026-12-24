@@ -554,8 +554,8 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       the sort's visible set. On an RTX 3090 Ti shared with other work,
       best GPU times: igv 9.0 ms at 1080p and 21 ms at 2160p (was 11 to 13 and 30); PlayCanvas 2.25, the engine
       SplatWalk uses, on the same scene and view 4.5 ms and 11.7 ms by its own profiler (7.1 and 14 from submit to
-      done, which is closer to how igv is timed). **PlayCanvas is still faster.** Its sort and projection take under
-      1 ms together; igv's sort takes 3.4. Tried without gain: shrinking the quads of faint splats. Next: project each
+      done, which is closer to how igv is timed). **PlayCanvas is still faster.** igv's sort takes 3.4 ms of its
+      frame (the PlayCanvas profiler's compute times are too small to be believed, so compare submit to done). Tried without gain: shrinking the quads of faint splats. Next: project each
       splat once in a compute pass, sort only visible splats, and blend splats in sRGB in ray-traced reflections too. Create: write SOG from any splat format
       (`igv convert`), faster than `splat-transform`. Play: a camera path on the timeline, motion blur and rolling
       shutter, export to video frames.
