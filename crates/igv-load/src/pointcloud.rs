@@ -663,7 +663,7 @@ mod tests {
             let mut f = las12_header(3, fmt, 227, 0);
             f[105..107].copy_from_slice(&(len as u16).to_le_bytes());
             f[6] = 1;
-            for t in [300_000_000.002f64, 300_000_000.0, 300_000_000.0015] {
+            for t in [300_000_000.002_f64, 300_000_000.0, 300_000_000.001_5] {
                 let mut r = vec![0u8; len];
                 r[at..at + 8].copy_from_slice(&t.to_le_bytes());
                 f.extend_from_slice(&r);
