@@ -3,12 +3,13 @@
 // One instance per splat, in back-to-front order (the order buffer is the instance-rate vertex attribute); four
 // vertices (triangle strip) per instance. Per-splat data lives in a storage buffer of `stride` vec4s:
 //   [0] position.xyz, opacity     [1] scale.xyz, -     [2] rotation (w, x, y, z)     [3] colour.rgb (SH0), -
-//   [4..] higher-order SH coefficients as a flat float array, RGB triple per coefficient.
+//   [4..] higher-order SH coefficients as a flat array of half floats, RGB triple per coefficient.
+// It is declared as integers because a pair of halves need not survive being loaded as a float.
 // The per-draw uniform carries: mv (view * model * translate(origin), composed in f64), color.xyz = camera position in
 // splat-local space, color.w = SH degree, params.x = stride (vec4s per splat), params.yzw = camera forward in splat-local
 // space (orthographic SH direction).
 
-@group(1) @binding(0) var<storage, read> sp: array<vec4<f32>>;
+@group(1) @binding(0) var<storage, read> sp: array<vec4<u32>>;
 
 struct SOut {
     @builtin(position) clip: vec4<f32>,
@@ -34,8 +35,12 @@ const LOWPASS: f32 = 0.3;
 const MAX_RADIUS_PX: f32 = 2048.0;
 const MIN_ALPHA: f32 = 1.0 / 255.0;
 
+fn sp_f(i: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(sp[i]);
+}
+
 fn sh_float(base: u32, f: u32) -> f32 {
-    return sp[base + (f >> 2u)][f & 3u];
+    return unpack2x16float(sp[base + (f >> 3u)][(f >> 1u) & 3u])[f & 1u];
 }
 
 fn sh_coeff(base: u32, i: u32) -> vec3<f32> {
@@ -89,7 +94,7 @@ fn degenerate() -> SOut {
 fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
     let stride = u32(draw.params.x);
     let b = index * stride;
-    let p0 = sp[b];
+    let p0 = sp_f(b);
     let pos = p0.xyz;
     let opacity = p0.w * frame.override_color.w;
     if (opacity < MIN_ALPHA) { return degenerate(); }
@@ -103,8 +108,8 @@ fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
     if (clip0.w <= 1e-6 || clip0.z < 0.0 || clip0.z > clip0.w) { return degenerate(); }
 
     // 3D covariance in splat-local space, then in view space.
-    let scale = sp[b + 1u].xyz;
-    let rot = quat_to_mat(normalize(sp[b + 2u]));
+    let scale = sp_f(b + 1u).xyz;
+    let rot = quat_to_mat(normalize(sp_f(b + 2u)));
     let m = mat3x3<f32>(rot[0] * scale.x, rot[1] * scale.y, rot[2] * scale.z);
     let sigma = m * transpose(m);
     let w3 = mat3x3<f32>(draw.mv[0].xyz, draw.mv[1].xyz, draw.mv[2].xyz);
@@ -162,7 +167,7 @@ fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
         dir = pos - draw.color.xyz;
     }
     dir = normalize(dir);
-    let dc = sp[b + 3u].xyz;
+    let dc = sp_f(b + 3u).xyz;
     let degree = u32(draw.color.w + 0.5);
     var rgb = eval_sh(b + 4u, degree, dc, dir);
     rgb = srgb_decode(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));

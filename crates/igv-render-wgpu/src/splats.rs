@@ -14,7 +14,6 @@ use igv_scene::{Scene, SplatData};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::time::Instant;
-use wgpu::util::DeviceExt;
 
 /// Splats below this opacity never contribute a visible pixel (8-bit output).
 pub(crate) const MIN_ALPHA: f32 = 1.0 / 255.0;
@@ -89,10 +88,10 @@ pub(crate) struct SplatRenderer {
     pub last_sorted: usize,
 }
 
-/// vec4s needed for the higher-order SH coefficients of `degree`.
+/// vec4s needed for the higher-order SH coefficients of `degree`, stored as half floats.
 fn sh_vec4s(degree: u32) -> usize {
     let coeffs = ((degree + 1) * (degree + 1) - 1) as usize;
-    (coeffs * 3).div_ceil(4)
+    (coeffs * 3).div_ceil(8)
 }
 
 fn ordered_bits(d: f32) -> u32 {
@@ -271,7 +270,15 @@ impl SplatRenderer {
         let stride = 4 + sh_vec4s(degree);
         let coeffs = coeffs_of(degree);
         let src_coeffs = coeffs_of(data_degree);
-        let mut data = vec![[0.0f32; 4]; n * stride];
+        // Written straight into mapped memory: a large scene's data never exists twice on the host.
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("splat data"),
+            size: (n * stride * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: true,
+        });
+        let mut map = buf.slice(..).get_mapped_range_mut();
+        let data: &mut [[f32; 4]] = bytemuck::cast_slice_mut(&mut map);
         data.par_chunks_mut(stride).enumerate().for_each(|(i, out)| {
             let (p, s, q, c) = (sd.positions[i], sd.scales[i], sd.rotations[i], sd.colors[i]);
             out[0] = [p[0], p[1], p[2], sd.opacities[i]];
@@ -282,16 +289,14 @@ impl SplatRenderer {
             if coeffs > 0 {
                 // The first `coeffs` triples are the lower degrees, which are a prefix of the higher-degree layout.
                 let src = &sd.sh_rest[i * src_coeffs * 3..i * src_coeffs * 3 + coeffs * 3];
-                for (f, v) in src.iter().enumerate() {
-                    out[4 + f / 4][f % 4] = *v;
+                let bits = |f: usize| src.get(f).map_or(0, |v| u32::from(half::f16::from_f32(*v).to_bits()));
+                for (k, v) in out[4..].as_flattened_mut().iter_mut().enumerate() {
+                    *v = f32::from_bits(bits(2 * k) | bits(2 * k + 1) << 16);
                 }
             }
         });
-        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("splat data"),
-            contents: bytemuck::cast_slice(&data),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        drop(map);
+        buf.unmap();
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("splat bg"),
             layout: &self.layout,
