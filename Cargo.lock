@@ -1593,15 +1593,15 @@ dependencies = [
 
 [[package]]
 name = "igc-autodiff"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8da28044428e59ebaebb1f834b8e00c37d0ab7413ae2a263394aa870326c7009"
+checksum = "4ea8a3e9dc7d0345e6cb697544246d7be09e91e3a613656a83968b2adc3d7978"
 
 [[package]]
 name = "igc-cad"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c781c812d41acd2f55a495cb3ce2aa37bd58a9d87f5d5961ceee5880e138df87"
+checksum = "20469025ff29a95101129423e513697030a5704637b31e76fa145e93d2587965"
 dependencies = [
  "igc-codec",
  "igc-core",
@@ -1610,15 +1610,15 @@ dependencies = [
 
 [[package]]
 name = "igc-codec"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c751a39f269be81e603631e33016dac39374fd57a14e66ff266ad68fc2dd1264"
+checksum = "f9b8debac1e2229b8163f77066fcb51053f14270781b50529f0c6fbb02067598"
 
 [[package]]
 name = "igc-core"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fcf7668f267126ca7fe8760fbce3ce143b5de59897a445f2036491dba1a7192"
+checksum = "fc76b1c1e9c9f02d267b4e37e5cf839b255002fbf51eece020f59280083891f1"
 dependencies = [
  "igc-autodiff",
  "serde",
@@ -1627,9 +1627,9 @@ dependencies = [
 
 [[package]]
 name = "igc-formats"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353c8cdbcf109959e6ffba7fae1fe11b3ae104079ada714060642db9347fbe20"
+checksum = "88a563099f15df5297dd3c2cbac00a2e3aadd09f401b97d97d634a68320b63e3"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -1648,9 +1648,9 @@ dependencies = [
 
 [[package]]
 name = "igc-geom"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "deaa792c0e4f8628b73c91da13769afa0a7180234c4c0ef40f505acaf1883fb7"
+checksum = "7d7f2104ddb48ea99524059bea385deea68f0bfbf92855c3d82b2fdae96ae6b5"
 dependencies = [
  "igc-autodiff",
  "igc-core",
@@ -1659,9 +1659,9 @@ dependencies = [
 
 [[package]]
 name = "igc-ops"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d0c09d0ccde2b9809282b60eda81fb94e797a674a6948b6ddab9220568a9b66"
+checksum = "6be7843b04c0a3a958279ecd26249a3ad225773dc17be1b592503adf4ecc0d5e"
 dependencies = [
  "igc-autodiff",
  "igc-core",
@@ -1671,9 +1671,9 @@ dependencies = [
 
 [[package]]
 name = "igc-store"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be6830de64a334546b27226ec9d35fba895b1c3e03d1ea523b066a3ddb3d7d3c"
+checksum = "867e3f615887ea7b0ccf8b4c37aba494904b5771e9e5442b36bb067a847eca0f"
 dependencies = [
  "blake3",
  "igc-autodiff",

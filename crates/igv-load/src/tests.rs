@@ -828,6 +828,31 @@ fn f3d_cheese_stp_is_yellow() {
     assert!(colours.iter().any(|c| c[0] > 0.5 && c[1] > 0.4 && c[2] < 0.2), "{colours:?}");
 }
 
+/// The STEP and XBF files hold the same parts, so the drawn length of edges in each colour is the same.
+#[test]
+fn f3d_xcaf_colors_stp_edges_match_the_xbf() {
+    let (Some(stp), Some(xbf)) = (f3d_data("xcaf-colors.stp"), f3d_data("xcaf-colors.xbf")) else { return };
+    let lengths = |p: &Path| {
+        let s = ConverterLoader::new().load(p).unwrap();
+        let mut out = std::collections::BTreeMap::<[u8; 3], f64>::new();
+        for inst in &s.instances {
+            let Geometry::Mesh(m) = inst.geometry else { continue };
+            let (m, w) = (&s.meshes[m], inst.matrix());
+            let Some(c) = m.line_color else { continue };
+            let at = |i: u32| w.transform_point3(glam::Vec3::from(m.positions[i as usize]).as_dvec3());
+            let len: f64 = m.lines.as_chunks::<2>().0.iter().map(|l| at(l[0]).distance(at(l[1]))).sum();
+            *out.entry(c.map(|v| (v * 255.0).round() as u8)).or_default() += len;
+        }
+        out
+    };
+    let (a, b) = (lengths(&stp), lengths(&xbf));
+    assert_eq!(a.len(), 4, "black, red, green and blue edges: {a:?}");
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+    for (k, v) in &a {
+        assert!((v / b[k] - 1.0).abs() < 1e-3, "{k:?}: STEP {v}, XBF {}", b[k]);
+    }
+}
+
 #[test]
 fn f3d_xcaf_colors_stp_has_red_green_blue_white() {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data/xcaf-colors.stp");

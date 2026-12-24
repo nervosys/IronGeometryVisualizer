@@ -52,9 +52,9 @@ igv-app = { path = "crates/igv-app" }
 #   igc-core = { path = "../IronGeometryConverter/crates/igc-core" }
 #   igc-geom = { path = "../IronGeometryConverter/crates/igc-geom" }
 #   igc-formats = { path = "../IronGeometryConverter/crates/igc-formats" }
-igc-core = "0.1.0"
-igc-geom = "0.1.0"
-igc-formats = { version = "0.1.0", default-features = false }
+igc-core = "0.2.0"
+igc-geom = "0.2.0"
+igc-formats = { version = "0.2.0", default-features = false }
 
 # Versions aligned with physicality-gui so devices and textures can be shared.
 wgpu = "24"

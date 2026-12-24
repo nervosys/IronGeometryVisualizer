@@ -511,8 +511,8 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [x] VTK / Scientific: all 6 VTK XML formats (`.vtp`/`.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`), NetCDF-3 (`.nc`/`.cdf`/`.ncdf`), EXODUS II (`.e`/`.ex2`/`.exo`/`.g`), VTKHDF (`.vtkhdf`), and OpenVDB (`.vdb` volumes & `PointDataGrid`) all done.
 - [x] Medical: DICOM (`.dcm`, uncompressed 8/16-bit 2D/3D), NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip), and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib) all done natively in `igv-load`.
 - [~] Meshes and scenes: QuakeMDL (`.mdl`), CityGML (`.gml`), VRML 2.0 (`.wrl`/`.vrml`), DirectX (`.x` with `SkinWeights` + `AnimationSet`), and Alembic Ogawa (`.abc` with `IXform`/`IPolyMesh`/`ICurves`/`ICamera` + animations) done natively in `igv-load`; Draco `.drc` and Draco-compressed glTF via `draco-core`).
-- [x] CAD and BIM: IFC2x3/IFC4 (`.ifc`) and OCCT XBF (`.xbf`, `igv-load/src/xbf.rs`) done natively in `igv-load`. XCAF colours: every OCCT-family part carries F3D's per-cell `Colors` array, and `xcaf-colors.xbf` matches F3D;
-      `xcaf-colors.stp` still differs in the converter's STEP colour resolution.
+- [x] CAD and BIM: IFC2x3/IFC4 (`.ifc`) and OCCT XBF (`.xbf`, `igv-load/src/xbf.rs`) done natively in `igv-load`. XCAF colours: every OCCT-family part carries F3D's per-cell `Colors` array, and `xcaf-colors.xbf` and
+      `xcaf-colors.stp` match F3D, edges included (igc 0.2.0).
 - [x] Point clouds: all 9 F3D PDAL formats done (`.pcd` via converter; `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` TerraScan, `.csd`, `.qi`, `.sbet`, and `.slpk` Esri I3S/LEPCC natively in `igv-load`; `.laz` and COPC through the `laz` crate, decompressed chunk-parallel).
 - [ ] Other: OpenVDB and Esri SLPK.
 - [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.

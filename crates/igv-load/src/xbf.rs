@@ -2240,7 +2240,7 @@ impl<'a> Builder<'a> {
 fn push_edge(c: &mut BrepCtx, a: u32, b: u32, curve: BrepCurve<f64>, curv_color: Option<[f32; 3]>) -> u32 {
     c.brep.curves.push(curve);
     let ci = (c.brep.curves.len() - 1) as u32;
-    c.brep.edges.push(BrepEdge { start: a, end: b, curve: Some(ci) });
+    c.brep.edges.push(BrepEdge { start: a, end: b, curve: Some(ci), material: None });
     c.edge_colors.push(curv_color);
     (c.brep.edges.len() - 1) as u32
 }

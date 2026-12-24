@@ -1422,10 +1422,19 @@ fn convert_document_with_images_and_params(
             notes.push(msg);
         }
         if params.read_wire {
-            let wires: Vec<_> = (0..b.edges.len()).map(|e| edge_polyline(&b, e, report.angle, report.chord)).collect();
-            if let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) {
-                // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve.
-                md.line_color = Some([0.0; 3]);
+            // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve. A line mesh has one
+            // colour, so there is one mesh per edge material.
+            let mut wires: BTreeMap<Option<u32>, Vec<_>> = BTreeMap::new();
+            for (e, edge) in b.edges.iter().enumerate() {
+                let material = edge.material.filter(|&m| (m as usize) < scene.materials.len());
+                wires.entry(material).or_default().push(edge_polyline(&b, e, report.angle, report.chord));
+            }
+            for (material, wires) in wires {
+                let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) else { continue };
+                md.line_color = Some(material.map_or([0.0; 3], |m| {
+                    let [r, g, b, _] = scene.materials[m as usize].base_color;
+                    [r, g, b]
+                }));
                 scene.meshes.push(md.into());
                 mesh_remaps.push(None);
                 geom.entry(key).or_default().push((Geometry::Mesh(scene.meshes.len() - 1), None));
