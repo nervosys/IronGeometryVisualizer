@@ -397,12 +397,12 @@ mod tests {
         let along = correlation(&l, |x, y| {
             let (dx, dy) = (x - c, y - c);
             let r = (dx * dx + dy * dy).sqrt();
-            (20.0..56.0).contains(&r).then(|| [-dy / r * 3.0, dx / r * 3.0])
+            (20.0..56.0).contains(&r).then_some([-dy / r * 3.0, dx / r * 3.0])
         });
         let across = correlation(&l, |x, y| {
             let (dx, dy) = (x - c, y - c);
             let r = (dx * dx + dy * dy).sqrt();
-            (20.0..56.0).contains(&r).then(|| [dx / r * 3.0, dy / r * 3.0])
+            (20.0..56.0).contains(&r).then_some([dx / r * 3.0, dy / r * 3.0])
         });
         assert!(along > 0.6, "correlation along the flow {along}");
         assert!(across < 0.25, "correlation across the flow {across}");
