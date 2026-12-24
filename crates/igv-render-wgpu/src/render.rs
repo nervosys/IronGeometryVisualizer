@@ -1439,7 +1439,7 @@ impl WgpuRenderer {
         let rt = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         if self.targets.as_ref().is_none_or(|t| t.w != w || t.h != h) {
             let d = &self.device;
-            let hdr = make_tex(d, "hdr", w, h, HDR_FORMAT, rt);
+            let hdr = make_tex(d, "hdr", w, h, HDR_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
             let depth = make_tex(d, "depth", w, h, DEPTH_FORMAT, rt);
             let ldr = make_tex(d, "ldr", w, h, LDR_FORMAT, rt);
             let hdr_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2170,7 +2170,7 @@ impl WgpuRenderer {
                 "gaussian splats: EWA with the affine projection Jacobian, 0.3 px low-pass, quads at 3 sigma".into(),
             );
             approx.push(if splats_display {
-                "gaussian splat colours are display-referred: tone mapping and exposure are bypassed for this splat-only frame; colours are sRGB-decoded and blended in linear space".into()
+                "gaussian splat colours are display-referred: tone mapping and exposure are bypassed for this splat-only frame; they blend in sRGB values, as in training".into()
             } else {
                 "gaussian splats are tone mapped like other geometry; they are drawn after opaque geometry and before translucent meshes".into()
             });
@@ -3234,9 +3234,27 @@ impl WgpuRenderer {
                 pass.set_bind_group(1, axes_grid_bg, &[]);
                 pass.draw(0..6, 0..axes_grid_count);
             }
-            // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing.
             if !splat_draws.is_empty() && !display_depth {
-                self.splats.encode(&mut pass, frame_bg, &splat_draws);
+                // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing. They
+                // blend in their own layer, so what follows them needs a new pass.
+                drop(pass);
+                let t = targets;
+                self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.view);
+                pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("after splats"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.hdr.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth.view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
             }
             // Alpha-blended translucent meshes (`none`, `sort`, `sort_cpu`), depth-tested, not depth-writing.
             if has_alpha {

@@ -72,6 +72,8 @@ type OrderState = (u64, Vec<OrderKey>, Vec<(u32, u32)>, bool);
 pub(crate) struct SplatRenderer {
     layout: wgpu::BindGroupLayout,
     pipeline: Option<wgpu::RenderPipeline>,
+    composite: Option<wgpu::RenderPipeline>,
+    layer: Option<Layer>,
     sets: HashMap<usize, SetGpu>,
     fingerprint: u64,
     order: Option<(wgpu::Buffer, u64)>,
@@ -86,6 +88,17 @@ pub(crate) struct SplatRenderer {
     pub last_sort_ms: f64,
     /// Number of splats sorted by the last frame that sorted.
     pub last_sorted: usize,
+}
+
+/// Splats blend into their own layer, in sRGB values. Eight bits match what the scans are trained against.
+const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// The splat layer, and a copy of the frame it is laid over, for one frame size.
+struct Layer {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    under: wgpu::Texture,
+    bg: wgpu::BindGroup,
 }
 
 /// vec4s needed for the higher-order SH coefficients of `degree`, stored as half floats.
@@ -144,6 +157,8 @@ impl SplatRenderer {
         Self {
             layout,
             pipeline: None,
+            composite: None,
+            layer: None,
             sets: HashMap::new(),
             fingerprint: 0,
             order: None,
@@ -197,7 +212,7 @@ impl SplatRenderer {
                 entry_point: Some("fs_splat"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
+                    format: LAYER_FORMAT,
                     blend: Some(wgpu::BlendState { color: over, alpha: over }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -215,6 +230,55 @@ impl SplatRenderer {
             multiview: None,
             cache: None,
         }));
+        self.composite = Some(Self::composite_pipeline(device, layouts));
+    }
+
+    fn composite_pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::RenderPipeline {
+        let source = [include_str!("shaders/common.wgsl"), include_str!("shaders/splat_composite.wgsl")].join("\n");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("splat composite"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let own = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("splat composite"),
+            entries: &[texture(0), texture(1)],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("splat composite"),
+            bind_group_layouts: &[&layouts.frame, &own],
+            push_constant_ranges: &[],
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("splat composite"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_composite"),
+                compilation_options: Default::default(),
+                targets: &[Some(HDR_FORMAT.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        })
     }
 
     /// Drop resident sets when the scene's splat content changed.
@@ -475,7 +539,85 @@ impl SplatRenderer {
     }
 
     /// Record the splat draws into the main pass (after opaque geometry).
-    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>, frame_bg: &wgpu::BindGroup, draws: &[Draw]) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        frame_bg: &wgpu::BindGroup,
+        draws: &[Draw],
+        frame: &wgpu::Texture,
+        frame_view: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
+        let Some(composite) = &self.composite else { return };
+        let size = (frame.width(), frame.height());
+        if self.layer.as_ref().is_none_or(|l| l.size != size) {
+            let tex = |label, format, usage| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: frame.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            };
+            let view = tex("splat layer", LAYER_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT)
+                .create_view(&Default::default());
+            let under = tex("under splats", HDR_FORMAT, wgpu::TextureUsages::COPY_DST);
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("splat composite"),
+                layout: &composite.get_bind_group_layout(1),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&under.create_view(&Default::default())),
+                    },
+                ],
+            });
+            self.layer = Some(Layer { size, view, under, bg });
+        }
+        let Some(layer) = &self.layer else { return };
+        let target = |view, load| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })
+        };
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("splats"),
+                color_attachments: &[target(&layer.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.draw(&mut pass, frame_bg, draws);
+        }
+        enc.copy_texture_to_texture(frame.as_image_copy(), layer.under.as_image_copy(), frame.size());
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("splat composite"),
+            color_attachments: &[target(frame_view, wgpu::LoadOp::Load)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(composite);
+        pass.set_bind_group(0, frame_bg, &[0]);
+        pass.set_bind_group(1, &layer.bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame_bg: &wgpu::BindGroup, draws: &[Draw]) {
         let (Some(pipeline), Some((order, _))) = (&self.pipeline, &self.order) else { return };
         pass.set_pipeline(pipeline);
         for d in draws {

@@ -80,7 +80,8 @@ fn splat_is_a_round_gaussian_at_the_projected_position() {
     assert!(peak > 0.9, "peak {peak}");
     let dx = (sigma * k).round() as u32;
     let want = (-0.5f32).exp();
-    let v = lum(&out.image, pxx + dx, pyy) / peak;
+    // Splats blend in sRGB values, so the falloff is Gaussian in those.
+    let v = f32::from(px(&out.image, pxx + dx, pyy)[0]) / f32::from(px(&out.image, pxx, pyy)[0]);
     assert!((v - want).abs() < 0.05, "falloff at 1 sigma: {v} vs {want}");
     assert!(lum(&out.image, pxx + (3.4 * sigma * k) as u32, pyy) < 0.003);
     assert!(out.meta.approximations.iter().any(|a| a.contains("gaussian splats are composited")));

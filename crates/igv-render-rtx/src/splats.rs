@@ -6,7 +6,8 @@
 //! sorted back to front by view depth (ties to the lower index, so the output is deterministic) and alpha blended onto
 //! the RGBA8 frame on the CPU, in parallel over bands of rows. Each splat is depth-tested at its centre against the
 //! mean primary-hit depth the tone-map pass writes next to the pixels, so meshes occlude splats exactly like in the
-//! wgpu rasteriser. Splat colour gets the frame's exposure and tone curve and is blended in display-linear space.
+//! wgpu rasteriser. Splat colour gets the frame's exposure and tone curve and is blended in sRGB values, which is
+//! how the scans are trained.
 //! Splats do not take part in secondary rays (no lighting, shadows, reflections or occlusion of other geometry).
 
 use glam::{DMat3, DMat4, DVec3};
@@ -48,7 +49,7 @@ struct Proj {
     x1: i32,
     y0: i32,
     y1: i32,
-    /// Display-linear colour (exposure and tone curve applied).
+    /// sRGB colour (exposure and tone curve applied).
     rgb: [f32; 3],
     opacity: f32,
 }
@@ -224,6 +225,8 @@ fn project_set(sd: &SplatData, m: &DMat4, cam: &Cam, opts: &RenderOptions, out: 
                 ToneMapping::Aces => aces_fitted(lin),
                 ToneMapping::Khronos => khronos_neutral(lin).map(|v| v.clamp(0.0, 1.0)),
             };
+            // Splats are trained with their display values blended directly, so blend in sRGB.
+            let rgb = rgb.map(srgb_encode);
             Some(Proj {
                 depth: d as f32,
                 cx: cx as f32,
@@ -280,15 +283,14 @@ pub(crate) fn composite(scene: &Scene, cam: &Cam, opts: &RenderOptions, depth: &
         })
         .collect();
 
-    // Premultiplied display-linear destination.
-    let lut: Vec<f32> = (0..256).map(|v| srgb_decode(v as f32 / 255.0)).collect();
+    // Premultiplied destination, in sRGB values.
     let mut dst: Vec<[f32; 4]> = rgba8
         .as_chunks::<4>()
         .0
         .iter()
         .map(|p| {
             let a = f32::from(p[3]) / 255.0;
-            [lut[p[0] as usize] * a, lut[p[1] as usize] * a, lut[p[2] as usize] * a, a]
+            [0, 1, 2, 3].map(|c| if c == 3 { a } else { f32::from(p[c]) / 255.0 * a })
         })
         .collect();
 
@@ -331,7 +333,7 @@ pub(crate) fn composite(scene: &Scene, cam: &Cam, opts: &RenderOptions, depth: &
     rgba8.par_chunks_exact_mut(4).zip(dst.par_iter()).for_each(|(p, d)| {
         let inv = if d[3] > 0.0 { 1.0 / d[3] } else { 0.0 };
         for c in 0..3 {
-            p[c] = (srgb_encode(d[c] * inv) * 255.0 + 0.5) as u8;
+            p[c] = ((d[c] * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
         p[3] = (d[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     });

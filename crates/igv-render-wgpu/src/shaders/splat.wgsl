@@ -169,8 +169,9 @@ fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
     dir = normalize(dir);
     let dc = sp_f(b + 3u).xyz;
     let degree = u32(draw.color.w + 0.5);
-    var rgb = eval_sh(b + 4u, degree, dc, dir);
-    rgb = srgb_decode(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    // Left in sRGB: splats are trained with their display values blended directly, so the layer they draw into holds
+    // those (splat_composite.wgsl takes it to the linear frame).
+    let rgb = clamp(eval_sh(b + 4u, degree, dc, dir), vec3<f32>(0.0), vec3<f32>(1.0));
 
     var o: SOut;
     o.clip = vec4<f32>(clip0.xy + off_px * px_to_ndc * clip0.w, clip0.z, clip0.w);

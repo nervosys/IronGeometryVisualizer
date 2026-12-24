@@ -551,10 +551,12 @@ is [SplatWalk](https://github.com/willeastcott/splat-walk) (PlayCanvas, WebGPU):
 such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of chunked SOG, CC BY 4.0) is the benchmark.
 
 - [ ] **Walkable splat scenes.** Run: chunked SOG (`lod-meta.json`) is read, and off-screen splats are left out of
-      the sort's visible set. Baseline on an RTX 3090 Ti shared with other work (`splat_speed` test, best of 60 frames,
-      GPU stage only): 11 ms at 1080p, 30 ms at 2160p, 6 ms at 270p; the sort is 3.4 ms of it. So pixels cost more than
-      splats at 1080p and up. Tried without gain: shrinking the quads of faint splats. Next: a compute rasteriser that
-      stops at opaque pixels, compact storage (256 bytes a splat now), and the same scene timed in SplatWalk itself. Create: write SOG from any splat format
+      the sort's visible set. On an RTX 3090 Ti shared with other work,
+      best GPU times: igv 9.0 ms at 1080p and 21 ms at 2160p (was 11 to 13 and 30); PlayCanvas 2.25, the engine
+      SplatWalk uses, on the same scene and view 4.5 ms and 11.7 ms by its own profiler (7.1 and 14 from submit to
+      done, which is closer to how igv is timed). **PlayCanvas is still faster.** Its sort and projection take under
+      1 ms together; igv's sort takes 3.4. Tried without gain: shrinking the quads of faint splats. Next: project each
+      splat once in a compute pass, sort only visible splats, and blend splats in sRGB in ray-traced reflections too. Create: write SOG from any splat format
       (`igv convert`), faster than `splat-transform`. Play: a camera path on the timeline, motion blur and rolling
       shutter, export to video frames.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done

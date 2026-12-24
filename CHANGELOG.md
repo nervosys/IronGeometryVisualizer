@@ -31,6 +31,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Rendering
 
+- Gaussian splats blend in sRGB values, as they do in training, instead of linear light. Scans were too light and hazy.
+- Splat scenes upload faster and need less memory: a degree 3 splat takes 160 bytes on the GPU instead of 256.
 - The default look matches F3D 4.0.1: its studio environment (stored as a 137 KB image instead of F3D's 2.5 MB HDR),
   VTK's own light-kit strengths, and linear grey 0.65 for surfaces without a material. glTF surfaces without a
   material stay white, as the format requires, and so do uncoloured CAD faces.
