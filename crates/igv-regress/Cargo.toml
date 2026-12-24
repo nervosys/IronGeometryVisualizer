@@ -18,7 +18,7 @@ image.workspace = true
 
 # Used only by the integration tests (tests/regress.rs, tests/vs_f3d.rs).
 [dev-dependencies]
-igv-load = { workspace = true, features = ["native-cad", "threemf", "spz", "draco"] }
+igv-load = { workspace = true, features = ["native-cad", "threemf", "spz", "draco", "e57"] }
 igv-command.workspace = true
 igv-render-wgpu.workspace = true
 igv-render-rtx.workspace = true

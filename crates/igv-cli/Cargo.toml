@@ -25,7 +25,7 @@ native-cad = ["igv-load/native-cad"]
 igv-scene.workspace = true
 igv-command.workspace = true
 # 3MF and SPZ are small (zip/roxmltree/flate2), so every build reads them; native CAD stays optional.
-igv-load = { workspace = true, features = ["threemf", "spz", "draco"] }
+igv-load = { workspace = true, features = ["threemf", "spz", "draco", "e57"] }
 igv-render-wgpu.workspace = true
 igv-agent.workspace = true
 igv-app = { workspace = true, optional = true }

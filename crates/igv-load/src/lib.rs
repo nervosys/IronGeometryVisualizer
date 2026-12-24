@@ -11,6 +11,8 @@ mod dicom;
 mod directx;
 #[cfg(feature = "draco")]
 mod drc;
+#[cfg(feature = "e57")]
+mod e57;
 mod exodus;
 mod fluidx3d;
 #[cfg(feature = "draco")]
@@ -99,7 +101,7 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if is_drc_hint(hint) {
         return Some("drc");
     }
-    for ext in ["urdf", "ksplat", "sog"] {
+    for ext in ["urdf", "ksplat", "sog", "e57"] {
         if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
             return Some(ext);
         }
@@ -171,6 +173,9 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if pointcloud::looks_like_las(bytes) {
         return Some("las");
+    }
+    if bytes.starts_with(b"ASTM-E57") {
+        return Some("e57");
     }
     if bytes.starts_with(b"DRACO") {
         return Some("drc");
@@ -427,6 +432,18 @@ impl ConverterLoader {
         if forced.is_some_and(pointcloud::is_las_hint) || (forced.is_none() && pointcloud::is_las_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return pointcloud::load_las(path, &bytes, forced);
+        }
+        if forced.is_some_and(is_e57_hint) || (forced.is_none() && is_e57_path(path)) {
+            #[cfg(feature = "e57")]
+            {
+                let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+                return e57::load(path, &bytes, forced);
+            }
+            #[cfg(not(feature = "e57"))]
+            return Err(LoadError::UnsupportedFormat(format!(
+                "{}: E57 needs igv built with the `e57` feature",
+                path.display()
+            )));
         }
         if forced.is_some_and(is_drc_hint) || (forced.is_none() && is_drc_path(path)) {
             #[cfg(feature = "draco")]
@@ -838,7 +855,15 @@ impl Loader for ConverterLoader {
             FormatInfo {
                 name: "LAS Lidar".into(),
                 extensions: vec!["las".into(), "laz".into()],
-                carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB; LASzip-compressed .laz".into(),
+                carries:
+                    "ASPRS LAS 1.0-1.4 lidar point clouds with intensity, RGB and GPS time; LASzip-compressed .laz"
+                        .into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "E57 laser scans".into(),
+                extensions: vec!["e57".into()],
+                carries: "Registered laser scans (ASTM E2807) with intensity and RGB".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
@@ -1138,6 +1163,14 @@ fn flip_uv_v(scene: &mut Scene) {
 
 fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn is_e57_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("e57"))
+}
+
+fn is_e57_hint(hint: &str) -> bool {
+    hint.trim().trim_start_matches('.').eq_ignore_ascii_case("e57")
 }
 
 fn is_drc_path(path: &Path) -> bool {

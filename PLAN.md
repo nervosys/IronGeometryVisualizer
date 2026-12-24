@@ -543,8 +543,9 @@ animation, and file series. Time-stamped data goes onto the existing timeline: p
 in the transform hierarchy. All readers are native Rust in `igv-load`, each with fixtures, a load test and fuzz cases.
 
 - [ ] **LiDAR.** `.laz` and COPC done (pure-Rust `laz` crate, chunk-parallel). KITTI and nuScenes Velodyne `.bin` done (`capture.rs`).
-      Still to do: E57 (structured scans with poses, intensity and colour), and per-point GPS time as a scalar for
-      colouring and time filtering.
+      E57 done (`e57.rs`, pure-Rust `e57` crate behind the `e57` feature; one cloud per scan, posed; panorama images and
+      per-point timestamps are not read). LAS/LAZ GPS time is the `GpsTime` scalar, in seconds since the first return.
+      Still to do: filtering points by time.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
       Still to do: splat sequences (4D captures) through file series, and SPZ-compressed glTF splats.

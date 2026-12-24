@@ -14,6 +14,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
   memory (no base64 round trip) and hands that to the converter's glTF reader.
 - `.laz` (LASzip-compressed LAS, and COPC, which is LAZ) is read natively with the pure-Rust `laz` crate, decompressing
   chunks in parallel.
+- LAS and LAZ GPS time is a `GpsTime` scalar for colouring, in seconds since the first return.
+- E57 laser scans (`.e57`) load, each scan as its own cloud in its registered place, with colour and intensity.
 - SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP sparse models and NeRF `transforms.json`
   camera rigs load as geometry, with poses on the timeline; so do KITTI and nuScenes Velodyne sweeps (`.bin`).
 - URDF robots load with their meshes and joints. A joint log beside the file (`<robot>.csv`) drives the robot;

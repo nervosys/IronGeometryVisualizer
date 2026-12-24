@@ -21,6 +21,8 @@ flate2 = "1.1"
 lzma-rs = "0.3"
 # LASzip decompression for `.laz` (pure Rust port of LASzip).
 laz = { version = "0.14", features = ["parallel"] }
+# E57 laser scans: pure Rust, needs only roxmltree.
+e57 = { version = "0.11", optional = true }
 # Draco (`.drc`) decoding: pure Rust, no dependencies; decoder only.
 draco-core = { version = "2.6", default-features = false, features = ["decoder", "point_cloud_decode", "edgebreaker_valence_decode", "legacy_bitstream_decode"], optional = true }
 serde_json.workspace = true
@@ -28,13 +30,15 @@ glam.workspace = true
 log.workspace = true
 
 [features]
-default = ["native-cad", "threemf", "spz", "draco"]
+default = ["native-cad", "threemf", "spz", "draco", "e57"]
 # 3MF packages (zip + XML).
 threemf = ["igc-formats/threemf"]
 # Niantic SPZ Gaussian splats (gzip).
 spz = ["igc-formats/spz"]
 # Google Draco compressed meshes and point clouds (`.drc`).
 draco = ["dep:draco-core"]
+# E57 laser scans.
+e57 = ["dep:e57"]
 # Native CAD formats via cadmpeg (SolidWorks, CATIA, NX, Creo, Inventor, Fusion 360, Rhino, FreeCAD, IGES, ACIS,
 # binary USD). Large: see bench/out/results.md for its cost in binary size.
 native-cad = ["igc-formats/native-cad"]
