@@ -2681,6 +2681,8 @@ pub(crate) fn load(bytes: &[u8], path: &Path, params: &LoadParams) -> Result<Sce
         scene.instances.push(inst);
     }
 
+    // 9. F3D's per-cell `Colors` array (face colour, white when unset), which its XCAF tests colour by.
+    crate::add_occt_face_colors(&mut scene);
     Ok(scene)
 }
 
@@ -2699,6 +2701,7 @@ fn plain_instance(name: String, geometry: Geometry) -> Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use igv_scene::ScalarLocation;
 
     fn sample(name: &str) -> Option<(std::path::PathBuf, Vec<u8>)> {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data").join(name);
@@ -2742,6 +2745,43 @@ mod tests {
             if let Some((p, bytes)) = sample(name) {
                 assert!(load(&bytes, &p, &LoadParams::default()).is_err(), "{name} should fail to load");
             }
+        }
+    }
+    /// F3D's `TestXCAFColorsXBF` colours by the per-cell `Colors` array (`-csy`): a face's surface colour, inherited
+    /// from its solid and then its compound when it has none of its own, and white when nothing sets one. Curve
+    /// colours do not reach faces.
+    #[test]
+    fn xcaf_colors_fill_the_cell_colors_array() {
+        let Some((p, bytes)) = sample("xcaf-colors.xbf") else {
+            eprintln!("SKIP xcaf-colors.xbf: reference data missing");
+            return;
+        };
+        let scene = load(&bytes, &p, &LoadParams::default()).unwrap();
+        let colors_of = |part: &str| -> Vec<[u8; 3]> {
+            let inst = scene.instances.iter().find(|i| i.name == part).unwrap_or_else(|| panic!("no part {part}"));
+            let Geometry::Mesh(mi) = inst.geometry else { panic!("{part} is not a mesh") };
+            let m = &scene.meshes[mi];
+            let a = m.scalars.iter().find(|s| s.name == "Colors").unwrap_or_else(|| panic!("{part} has no Colors"));
+            assert_eq!((a.location, a.components, a.values.len()), (ScalarLocation::Cell, 3, m.indices.len()));
+            let mut c: Vec<[u8; 3]> = a.values.as_chunks::<3>().0.iter().map(|v| v.map(|x| x as u8)).collect();
+            c.sort();
+            c.dedup();
+            c
+        };
+        let (white, blue, green, red) = ([255, 255, 255], [0, 0, 255], [0, 255, 0], [255, 0, 0]);
+        for (part, want) in [
+            ("default compound, default shape, default faces", white),
+            ("default compound, default shape, blue faces", blue),
+            ("default compound, default shape, blue curv faces", white),
+            ("default compound, green shape, blue curv faces", green),
+            ("default compound, green curv shape, default faces", white),
+            ("red compound, default shape, default faces", red),
+            ("red surf compound, green curv shape, blue curv faces", red),
+            ("red curv compound, green surf shape, blue curv faces", green),
+            ("red curv compound, green curv shape, blue curv faces", white),
+            ("red compound, green surf shape, blue surf faces", blue),
+        ] {
+            assert_eq!(colors_of(part), vec![want], "{part}");
         }
     }
 }

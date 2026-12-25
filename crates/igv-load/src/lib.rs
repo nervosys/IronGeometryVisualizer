@@ -5,11 +5,16 @@
 //! exposed as `scene.metadata["up"]` (`"+z"`, `"-y"`, ...).
 
 mod alembic;
+mod capture;
 mod citygml;
 mod dicom;
 mod directx;
+#[cfg(feature = "draco")]
+mod drc;
 mod exodus;
 mod fluidx3d;
+#[cfg(feature = "draco")]
+mod gltf_draco;
 mod gltf_extra;
 mod ifc;
 pub mod img;
@@ -23,8 +28,10 @@ mod nrrd;
 mod physicality;
 mod pointcloud;
 mod slpk;
+mod splat_formats;
 mod splats;
 mod stl;
+mod urdf;
 mod vdb;
 mod vol_common;
 mod vrml;
@@ -45,7 +52,7 @@ use igc_formats::{Format, ImportContext, Registry};
 use igc_geom::brep::Curve;
 use igc_geom::{Brep, Document, GeometryRef, TessellationOptions};
 use igv_scene::{
-    AnimationSupport, FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, Scene,
+    AnimationSupport, FormatInfo, Geometry, Instance, LoadError, Loader, MeshData, ScalarArray, ScalarLocation, Scene,
     animation_support_for_extension,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -88,6 +95,14 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     }
     if pointcloud::is_las_hint(hint) {
         return Some("las");
+    }
+    if is_drc_hint(hint) {
+        return Some("drc");
+    }
+    for ext in ["urdf", "ksplat", "sog"] {
+        if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
+            return Some(ext);
+        }
     }
     if lidar_bin::is_bpf_hint(hint) {
         return Some("bpf");
@@ -156,6 +171,9 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if pointcloud::looks_like_las(bytes) {
         return Some("las");
+    }
+    if bytes.starts_with(b"DRACO") {
+        return Some("drc");
     }
     if lidar_bin::looks_like_bpf(bytes) {
         return Some("bpf");
@@ -367,6 +385,16 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
         }
+        if let Some(result) = splat_formats::try_load(path, forced) {
+            return result;
+        }
+        if forced.is_some_and(urdf::is_urdf_hint) || (forced.is_none() && urdf::is_urdf_path(path)) {
+            let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+            return urdf::load(path, &bytes, &|p| self.load_inner(p, None, &BTreeMap::new()));
+        }
+        if let Some(kind) = forced.map_or_else(|| capture::detect(path), capture::kind_for_hint) {
+            return capture::load(path, kind, &|p| self.load_inner(p, None, &BTreeMap::new()));
+        }
         if forced.is_some_and(vti::is_vtk_xml_grid_hint) || (forced.is_none() && vti::is_vtk_xml_grid_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vti::load(path, &bytes, forced);
@@ -399,6 +427,18 @@ impl ConverterLoader {
         if forced.is_some_and(pointcloud::is_las_hint) || (forced.is_none() && pointcloud::is_las_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return pointcloud::load_las(path, &bytes, forced);
+        }
+        if forced.is_some_and(is_drc_hint) || (forced.is_none() && is_drc_path(path)) {
+            #[cfg(feature = "draco")]
+            {
+                let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+                return drc::load(path, &bytes, forced);
+            }
+            #[cfg(not(feature = "draco"))]
+            return Err(LoadError::UnsupportedFormat(format!(
+                "{}: Draco (.drc) needs igv built with the `draco` feature",
+                path.display()
+            )));
         }
         if forced.is_some_and(lidar_bin::is_bpf_hint) || (forced.is_none() && lidar_bin::is_bpf_path(path)) {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
@@ -509,6 +549,42 @@ impl ConverterLoader {
             );
             (detection.format, line, bytes)
         };
+        // Gaussian splats in glTF go straight into the scene; what is left of the file is read as usual.
+        let mut gltf_splats = Vec::new();
+        let (format, bytes) = if matches!(format, Format::Gltf | Format::Glb) {
+            let base = path.parent().unwrap_or_else(|| Path::new("."));
+            match splat_formats::from_gltf(format, &bytes, base) {
+                Ok(None) => (format, bytes),
+                Ok(Some(found)) => {
+                    gltf_splats = found.placed;
+                    let Some(rest) = found.rest else {
+                        let mut scene = Scene::new(path.file_stem().and_then(|s| s.to_str()).unwrap_or("splats"));
+                        scene.metadata.insert("format".into(), format.name().into());
+                        scene.provenance.push(provenance_line);
+                        splat_formats::add_to(&mut scene, gltf_splats);
+                        return Ok(scene);
+                    };
+                    (format, rest)
+                }
+                Err(e) => return Err(LoadError::Parse(format!("{}: {e}", path.display()))),
+            }
+        } else {
+            (format, bytes)
+        };
+        // Draco-compressed glTF primitives are decoded here, into a plain GLB the converter reads as usual.
+        #[cfg(feature = "draco")]
+        let (format, bytes, draco_note) = if matches!(format, Format::Gltf | Format::Glb) {
+            let base = path.parent().unwrap_or_else(|| Path::new("."));
+            match gltf_draco::rewrite(format, &bytes, base) {
+                Ok(Some((glb, n))) => (Format::Glb, glb, Some(format!("decoded {n} Draco-compressed primitive(s)"))),
+                Ok(None) => (format, bytes, None),
+                Err(e) => return Err(LoadError::Parse(format!("{}: {e}", path.display()))),
+            }
+        } else {
+            (format, bytes, None)
+        };
+        #[cfg(not(feature = "draco"))]
+        let draco_note: Option<String> = None;
         if (forced.is_none() || format == Format::VtkLegacy)
             && let Some(result) = fluidx3d::load(&bytes, path)
         {
@@ -568,6 +644,9 @@ impl ConverterLoader {
             lines.add_to(&mut scene);
         }
         phys.apply(&mut scene);
+        if matches!(format, Format::Step | Format::Iges | Format::OcctBrep) {
+            add_occt_face_colors(&mut scene);
+        }
         if format == Format::Dxf {
             apply_dxf_default_material(&mut scene);
         }
@@ -589,7 +668,11 @@ impl ConverterLoader {
             scene.provenance.push(format!("reader options: {}", pairs.join(", ")));
         }
         scene.provenance.insert(0, provenance_line);
+        if let Some(note) = draco_note {
+            scene.provenance.insert(1, note);
+        }
         scene.metadata.insert("format".into(), format.name().into());
+        splat_formats::add_to(&mut scene, gltf_splats);
         scene.touch();
         Ok(scene)
     }
@@ -706,9 +789,51 @@ impl Loader for ConverterLoader {
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
+                name: "URDF".into(),
+                extensions: vec!["urdf".into()],
+                carries: "Robot links, joints and visual meshes; joint logs or a joint sweep as animation".into(),
+                animation_support: AnimationSupport::Single,
+            },
+            FormatInfo {
+                name: "GaussianSplats3D".into(),
+                extensions: vec!["ksplat".into()],
+                carries: "Gaussian splats with SH up to degree 2, compression levels 0 to 2".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "PlayCanvas SOG".into(),
+                extensions: vec!["sog".into()],
+                carries: "Gaussian splats packed into images, versions 1 to 3 (also an unpacked meta.json)".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Trajectory".into(),
+                extensions: vec!["tum".into(), "kitti".into(), "g2o".into()],
+                carries: "SLAM and VIO camera paths (TUM, KITTI, EuRoC) and g2o pose graphs, played over time".into(),
+                animation_support: AnimationSupport::Single,
+            },
+            FormatInfo {
+                name: "COLMAP".into(),
+                extensions: vec!["colmap".into()],
+                carries: "Sparse reconstructions: points, camera poses and images (text or binary model files)".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Velodyne scan".into(),
+                extensions: vec!["velodyne".into()],
+                carries: "KITTI and nuScenes lidar sweeps (.bin) with intensity and ring".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "Google Draco".into(),
+                extensions: vec!["drc".into()],
+                carries: "Draco-compressed triangle meshes and point clouds with normals, colours and UVs".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
                 name: "LAS Lidar".into(),
-                extensions: vec!["las".into()],
-                carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB".into(),
+                extensions: vec!["las".into(), "laz".into()],
+                carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB; LASzip-compressed .laz".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
@@ -925,6 +1050,59 @@ fn apply_dxf_default_material(scene: &mut Scene) {
     }
 }
 
+/// F3D's OCCT reader (STEP, IGES, BREP, XBF) gives every part a cell array named `Colors`: one RGB triple per
+/// triangle, the face's XCAF surface colour as sRGB bytes, or white for a face without one. F3D's XCAF tests colour
+/// by it (`-csy`: cell data, scalar colouring, direct scalars). Build the same array from each triangle's material:
+/// the converter's per-triangle `material` index when the mesh has one, else the instance's material.
+pub(crate) fn add_occt_face_colors(scene: &mut Scene) {
+    let bases: Vec<[f32; 4]> = scene.materials.iter().map(|m| m.base_color).collect();
+    let mut inst_mat: Vec<Option<usize>> = vec![None; scene.meshes.len()];
+    let mut seen = vec![false; scene.meshes.len()];
+    for inst in &scene.instances {
+        if let Geometry::Mesh(mi) = inst.geometry
+            && let Some(s) = seen.get_mut(mi)
+            && !*s
+        {
+            *s = true;
+            inst_mat[mi] = inst.material;
+        }
+    }
+    let byte = |c: f32| (linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0).round();
+    let rgb = |m: Option<usize>| match m.and_then(|m| bases.get(m)) {
+        Some(c) => [byte(c[0]), byte(c[1]), byte(c[2])],
+        None => [255.0; 3],
+    };
+    for (mi, mesh) in scene.meshes.iter_mut().enumerate() {
+        let tris = mesh.indices.len() / 3;
+        if tris == 0 || mesh.scalars.iter().any(|s| s.name == "Colors" && s.location == ScalarLocation::Cell) {
+            continue;
+        }
+        let per_tri = mesh
+            .scalars
+            .iter()
+            .find(|s| s.name == igc_geom::attribute::names::MATERIAL && s.location == ScalarLocation::Cell)
+            .filter(|s| s.components == 1 && s.values.len() == tris);
+        let values: Vec<f32> = match per_tri {
+            Some(s) => s
+                .values
+                .iter()
+                .flat_map(|&v| rgb((v >= 0.0 && v.is_finite()).then_some(v as usize).or(inst_mat[mi])))
+                .collect(),
+            None => {
+                let c = rgb(inst_mat[mi]);
+                (0..tris).flat_map(|_| c).collect()
+            }
+        };
+        std::sync::Arc::make_mut(mesh).scalars.push(ScalarArray {
+            name: "Colors".into(),
+            location: ScalarLocation::Cell,
+            components: 3,
+            values,
+            units: None,
+        });
+    }
+}
+
 /// Mirror every mesh's texture V (`v -> 1 - v`) for formats whose V axis points up.
 fn flip_uv_v(scene: &mut Scene) {
     for m in &mut scene.meshes {
@@ -939,6 +1117,15 @@ fn flip_uv_v(scene: &mut Scene) {
 
 fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn is_drc_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("drc"))
+}
+
+fn is_drc_hint(hint: &str) -> bool {
+    let h = hint.trim().trim_start_matches('.');
+    h.eq_ignore_ascii_case("drc") || h.eq_ignore_ascii_case("draco")
 }
 
 fn map_io(e: &std::io::Error, path: &Path) -> LoadError {
@@ -1694,6 +1881,11 @@ mod f3d_parity_tests {
         assert!(las.points[0].scalars.iter().any(|s| s.name == "Intensity"));
         assert!(las.points[0].scalars.iter().any(|s| s.name == "Classification"));
         assert!(las.points[0].origin[0] > 600_000.0, "LAS UTM coordinates must preserve precision via origin");
+
+        // LASzip-compressed: F3D's TestLAZ sample (LAS 1.2, point format 3 with RGB).
+        let laz = loader.load(&root.join("simple.laz")).unwrap();
+        assert_eq!(laz.points[0].positions.len(), 1065);
+        assert!(laz.points[0].colors.is_some());
     }
 
     #[test]

@@ -39,20 +39,20 @@ pub(crate) fn looks_like_slpk(bytes: &[u8]) -> bool {
     head.contains("3dSceneLayer.json") || head.contains("nodepages/") || head.contains(".pccxyz")
 }
 
-struct ZipEntry {
+pub(crate) struct ZipEntry {
     method: u16,
     comp_size: usize,
     uncomp_size: usize,
     local_header_off: usize,
 }
 
-struct ZipArchive<'a> {
+pub(crate) struct ZipArchive<'a> {
     buf: &'a [u8],
-    entries: HashMap<String, ZipEntry>,
+    pub(crate) entries: HashMap<String, ZipEntry>,
 }
 
 impl<'a> ZipArchive<'a> {
-    fn open(buf: &'a [u8]) -> Result<Self, LoadError> {
+    pub(crate) fn open(buf: &'a [u8]) -> Result<Self, LoadError> {
         if buf.len() < 22 {
             return Err(LoadError::Parse("truncated SLPK ZIP archive".into()));
         }
@@ -146,7 +146,7 @@ impl<'a> ZipArchive<'a> {
         Ok(Self { buf, entries })
     }
 
-    fn read_entry(&self, name: &str) -> Result<Vec<u8>, LoadError> {
+    pub(crate) fn read_entry(&self, name: &str) -> Result<Vec<u8>, LoadError> {
         let entry = self.entries.get(name).ok_or_else(|| LoadError::Parse(format!("missing SLPK entry '{name}'")))?;
         if entry.uncomp_size > MAX_ENTRY_UNCOMPRESSED {
             return Err(LoadError::Parse(format!("SLPK entry '{name}' exceeds size limit")));

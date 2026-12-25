@@ -5,6 +5,27 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Formats
+
+- Draco (`.drc`) meshes and point clouds are read with the pure-Rust `draco-core` decoder, behind igv-load's
+  `draco` feature (on in every igv build). Authored normals are also a `Normals` point array, as in F3D. Formats parity
+  is now 53 of 53.
+- Draco-compressed glTF and GLB (`KHR_draco_mesh_compression`) load: igv decodes the primitives into a plain GLB in
+  memory (no base64 round trip) and hands that to the converter's glTF reader.
+- `.laz` (LASzip-compressed LAS, and COPC, which is LAZ) is read natively with the pure-Rust `laz` crate, decompressing
+  chunks in parallel.
+- SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP sparse models and NeRF `transforms.json`
+  camera rigs load as geometry, with poses on the timeline; so do KITTI and nuScenes Velodyne sweeps (`.bin`).
+- URDF robots load with their meshes and joints. A joint log beside the file (`<robot>.csv`) drives the robot;
+  without one a "joint sweep" clip moves each joint through its limits.
+- More Gaussian splats: `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting`.
+- STEP, IGES, BREP and XBF parts carry F3D's per-cell `Colors` array (the face's colour, white when unset), so F3D's
+  XCAF colour views (`-csy`) work. `xcaf-colors.xbf` now matches F3D face for face.
+
+### Platforms
+
+- Linux: the window runs (checked under WSLg), and `scripts/package.ps1` packages a `.tar.gz` there.
+
 ### Building
 
 - IronGeometryConverter (`igc-*` 0.1.0) now comes from crates.io instead of a pinned GitHub commit. To build against

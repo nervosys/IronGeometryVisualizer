@@ -39,7 +39,9 @@ impl AnimationSupport {
 pub fn animation_support_for_extension(ext: &str) -> AnimationSupport {
     match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "gltf" | "glb" => AnimationSupport::Multi,
-        "fbx" | "dae" | "usd" | "usda" | "usdc" | "usdz" | "x" | "mdl" => AnimationSupport::Single,
+        "fbx" | "dae" | "usd" | "usda" | "usdc" | "usdz" | "x" | "mdl" | "urdf" | "tum" | "kitti" | "g2o" => {
+            AnimationSupport::Single
+        }
         "abc" | "vtkhdf" | "e" | "ex2" | "exo" | "g" | "nc" | "cdf" | "ncdf" | "series" => AnimationSupport::Unique,
         _ => AnimationSupport::None,
     }

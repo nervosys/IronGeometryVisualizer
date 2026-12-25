@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Build a release of the igv binary and package it as dist/igv-<version>-<target>[-lean].zip.
+  Build a release of the igv binary and package it as dist/igv-<version>-<target>[-lean].zip (a .tar.gz on Linux and
+  macOS).
 
 .DESCRIPTION
   The archive holds igv(.exe), README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE, NOTICE and
@@ -58,7 +59,8 @@ Write-Host "Building igv $version for $target ($features) into $TargetDir"
 cargo build --release --locked -p igv-cli --target-dir $TargetDir @featureArgs
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
-$exe = if ($IsWindows -or $env:OS -eq "Windows_NT") { "igv.exe" } else { "igv" }
+$onWindows = $IsWindows -or $env:OS -eq "Windows_NT"
+$exe = if ($onWindows) { "igv.exe" } else { "igv" }
 $bin = Join-Path $TargetDir "release/$exe"
 
 # Third-party licences: every crate igv-cli links for the features actually built (normal dependencies only). `cargo
@@ -93,14 +95,22 @@ $md = @("# Third-party licences", "",
 foreach ($r in $rows) { $md += "| $($r.Name) | $($r.Version) | $($r.License) | $($r.Source) |" }
 $md | Set-Content -Encoding utf8 (Join-Path $stage "THIRD-PARTY-LICENSES.md")
 
-$zip = "$stage.zip"
-if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
-$hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-"$hash  $(Split-Path -Leaf $zip)" | Set-Content -Encoding ascii "$zip.sha256"
+# Windows gets a zip. Elsewhere a gzipped tarball keeps the binary's executable bit, which a zip made here loses.
+if ($onWindows) {
+    $archive = "$stage.zip"
+    if (Test-Path $archive) { Remove-Item -Force $archive }
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive
+} else {
+    $archive = "$stage.tar.gz"
+    if (Test-Path $archive) { Remove-Item -Force $archive }
+    tar -czf $archive -C (Split-Path -Parent $stage) (Split-Path -Leaf $stage)
+    if ($LASTEXITCODE -ne 0) { throw "tar failed" }
+}
+$hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+"$hash  $(Split-Path -Leaf $archive)" | Set-Content -Encoding ascii "$archive.sha256"
 
 $size = [math]::Round((Get-Item $bin).Length / 1MB, 1)
-Write-Host "Packaged $zip ($size MB binary, $($rows.Count) crates)"
+Write-Host "Packaged $archive ($size MB binary, $($rows.Count) crates)"
 if ($noLicence.Count -gt 0) {
     Write-Warning "crates without a licence field (check by hand): $(($noLicence | ForEach-Object { $_.Name }) -join ', ')"
 }

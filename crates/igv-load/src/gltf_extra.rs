@@ -433,7 +433,7 @@ fn remap_f32x4(raw: &[f64], remap: Option<&[u32]>, nv: usize) -> Vec<[f32; 4]> {
     }
 }
 
-fn split_container(format: Format, bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+pub(crate) fn split_container(format: Format, bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     if format == Format::Gltf {
         return Some((bytes, None));
     }
@@ -462,7 +462,7 @@ fn json_usize(v: &Value) -> Option<usize> {
     v.as_u64().and_then(|u| usize::try_from(u).ok())
 }
 
-fn scene_roots(json: &Value, nodes: &[Value]) -> Vec<usize> {
+pub(crate) fn scene_roots(json: &Value, nodes: &[Value]) -> Vec<usize> {
     let scenes = json["scenes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if scenes.is_empty() {
         let children: HashSet<usize> =
@@ -476,7 +476,7 @@ fn scene_roots(json: &Value, nodes: &[Value]) -> Vec<usize> {
     scene["nodes"].as_array().into_iter().flatten().filter_map(json_usize).collect()
 }
 
-fn parse_node(idx: usize, entry: &Value) -> SceneNode {
+pub(crate) fn parse_node(idx: usize, entry: &Value) -> SceneNode {
     let name = entry["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("node{idx}"));
     if let Some(arr) = entry["matrix"].as_array()
         && arr.len() >= 16
@@ -681,7 +681,7 @@ fn update_camera_world_transforms(scene: &mut Scene) {
     }
 }
 
-fn load_buffers(json: &Value, glb_bin: Option<&[u8]>, base: &Path) -> Vec<Vec<u8>> {
+pub(crate) fn load_buffers(json: &Value, glb_bin: Option<&[u8]>, base: &Path) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for (idx, entry) in json["buffers"].as_array().into_iter().flatten().enumerate() {
         let data = match entry["uri"].as_str() {
@@ -769,7 +769,7 @@ fn read_component(comp_type: u64, s: &[u8], normalized: bool) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
-fn read_accessor_f64(
+pub(crate) fn read_accessor_f64(
     json: &Value,
     buffers: &[Vec<u8>],
     accessor_idx: usize,
