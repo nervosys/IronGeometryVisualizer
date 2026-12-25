@@ -20,6 +20,23 @@ pub fn resolve_output_frame(cli: &Cli, out: &str, frame: Option<u64>) -> Result<
     template::expand_fs(out, &ctx).map_err(|e| CommandError::new("invalid_params", format!("--output: {e}")))
 }
 
+/// Whether `--output` names a Gaussian-splat file to write rather than a picture to render.
+pub fn is_splat_output(out: &std::path::Path) -> bool {
+    out.extension().is_some_and(|e| e.eq_ignore_ascii_case("sog"))
+}
+
+fn write_splats(session: &Session, cli: &Cli, target: &str) -> Result<(), CommandError> {
+    let path = std::path::Path::new(target);
+    let n = igv_load::write_sog(&session.scene, path).map_err(|e| CommandError::new("export_error", e))?;
+    mark("splats written");
+    let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+    emit(cli, "export", &json!({"path": target, "splats": n, "bytes": bytes}));
+    if !cli.json {
+        eprintln!("igv: wrote {target} ({n} splats, {:.1} MB)", bytes as f64 / 1e6);
+    }
+    Ok(())
+}
+
 /// Render and write the image(s) to the `--output` target, then report.
 ///
 /// When `--output` contains `{frame}` (or `{frame:W}`), exports every frame of the active snapshot / file-group
@@ -75,6 +92,9 @@ fn write_animation_frames(session: &mut Session, cli: &Cli, raw: &str) -> Result
 }
 
 fn render_single_output(session: &mut Session, cli: &Cli, target: &str) -> Result<(), CommandError> {
+    if is_splat_output(target.as_ref()) {
+        return write_splats(session, cli, target);
+    }
     let to_stdout = target == "-";
     let mut p = json!({});
     if !to_stdout {

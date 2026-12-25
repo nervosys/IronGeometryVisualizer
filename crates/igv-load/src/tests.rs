@@ -624,7 +624,7 @@ fn gaussian_splat_ply_becomes_splats_not_points() {
     let base = 100.0 * i as f32;
     let expect: Vec<f32> = (0..3).flat_map(|j| (0..3).map(move |ch| base + (ch * 3 + j) as f32)).collect();
     assert_eq!(&sp.sh_rest[i * 9..i * 9 + 9], expect.as_slice());
-    assert!(s.provenance.iter().any(|p| p.contains("gaussian splats")), "{:?}", s.provenance);
+    assert!(s.provenance.iter().any(|p| p.contains("3DGS PLY (3 splats")), "{:?}", s.provenance);
     let b = s.bounds();
     assert!(b.min[0] < 1000.0 && b.max[0] > 1002.0, "bounds include the 3-sigma padding");
 }

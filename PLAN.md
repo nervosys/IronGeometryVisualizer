@@ -558,8 +558,11 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       2160p. Tried without gain: smaller quads for faint splats, a 3-pass sort on 24-bit keys. Not worth doing:
       projecting each splat once in a compute pass (a shader that does no projection only takes draw from 3.6 to
       2.9 ms at 270p; SH costs nothing measurable). What would pay: drawing fewer splats, since most are hidden behind
-      nearer ones, and sorting only the visible ones. Splats in ray-traced reflections still blend in linear light. Create: write SOG from any splat format
-      (`igv convert`), faster than `splat-transform`. Play: a camera path on the timeline, motion blur and rolling
+      nearer ones, and sorting only the visible ones. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
+      (`sog_write.rs`, `webp_write.rs`). The scene as a 1.2 GB `.ply` to SOG, 24 threads shared with other work: igv
+      15.5 s on the CPU, 69.4 MB, 38.5 dB against the `.ply` rendered; `splat-transform` 3.13 77 s with the RTX 3090 Ti,
+      68.4 MB, 37.0 dB. Most of the time left is the palette search, bound by memory. Still to do: chunked output
+      (`lod-meta.json`) and levels of detail. Play: a camera path on the timeline, motion blur and rolling
       shutter, export to video frames.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).

@@ -1,5 +1,6 @@
 //! Compressed Gaussian-splat containers beyond the 3DGS `.ply`, `.splat` and `.spz` files the converter reads:
 //!
+//! * plain 3DGS `.ply` as trainers write it, much faster than through the converter;
 //! * PlayCanvas / SuperSplat compressed `.ply` (`packed_position`, 256-splat chunks, optional SH);
 //! * PlayCanvas SOG, versions 1 to 3: a `.sog` archive, an unpacked `meta.json` beside its WebP images, or a chunked
 //!   scene (`lod-meta.json`), of which the most detailed level is read;
@@ -56,6 +57,8 @@ pub(crate) fn try_load(path: &Path, forced: Option<&str>) -> Option<Result<Scene
         ("SOG", |_, b| sog_archive(b))
     } else if want("ply") && find(&head(4096), "packed_position") {
         ("compressed PLY splats", |_, b| compressed_ply(b))
+    } else if want("ply") && plain_layout(&head(1 << 16)).is_some() {
+        ("3DGS PLY", |_, b| plain_ply(b))
     } else if want("json") && {
         let h = head(1 << 20);
         find(&h, "\"means\"") && find(&h, "\"quats\"") && find(&h, "\"sh0\"")
@@ -69,7 +72,8 @@ pub(crate) fn try_load(path: &Path, forced: Option<&str>) -> Option<Result<Scene
     } else {
         return None;
     };
-    let bytes = match std::fs::read(path) {
+    // SAFETY: the file is only read; a program that shortens it meanwhile can end this one, as with every mapped file.
+    let bytes = match std::fs::File::open(path).and_then(|f| unsafe { memmap2::Mmap::map(&f) }) {
         Ok(b) => b,
         Err(e) => return Some(Err(map_io(&e, path))),
     };
@@ -178,6 +182,92 @@ fn u32_at(b: &[u8], i: usize) -> u32 {
 
 fn u16_at(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
+}
+
+/// Where a plain 3DGS `.ply` keeps its values.
+struct PlainLayout {
+    data: usize,
+    count: usize,
+    /// Bytes per splat.
+    stride: usize,
+    /// Column of x, y, z, scale_0..2, rot_0..3, opacity, f_dc_0..2.
+    cols: [usize; 14],
+    /// Column of `f_rest_0`; the others follow it.
+    rest: usize,
+    degree: u32,
+}
+
+/// The layout of a binary little-endian 3DGS `.ply` made of floats alone, as every trainer writes it. Any other goes to
+/// the converter's general reader, which is much slower on files of this size.
+fn plain_layout(head: &[u8]) -> Option<PlainLayout> {
+    let end = head.windows(11).position(|w| w == b"end_header\n")? + 11;
+    let mut lines = std::str::from_utf8(&head[..end]).ok()?.lines().map(str::trim_end);
+    if lines.next()? != "ply" || lines.next()? != "format binary_little_endian 1.0" {
+        return None;
+    }
+    let (mut count, mut names) = (None, Vec::new());
+    for l in lines {
+        match l.split(' ').collect::<Vec<_>>()[..] {
+            ["comment" | "obj_info", ..] | ["end_header"] => {}
+            ["element", "vertex", n] if count.is_none() => count = Some(n.parse::<usize>().ok()?),
+            ["property", "float" | "float32", name] if count.is_some() => names.push(name),
+            _ => return None,
+        }
+    }
+    let col = |n: &str| names.iter().position(|x| *x == n);
+    let mut cols = [0; 14];
+    let wanted = ["x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3", "opacity"];
+    for (c, n) in cols.iter_mut().zip(wanted.into_iter().chain(["f_dc_0", "f_dc_1", "f_dc_2"])) {
+        *c = col(n)?;
+    }
+    let rest = names.iter().filter(|n| n.starts_with("f_rest_")).count();
+    let degree = degree_for(rest / 3).filter(|_| rest % 3 == 0)?;
+    let first = if rest > 0 { col("f_rest_0")? } else { 0 };
+    if (0..rest).any(|k| names.get(first + k).is_none_or(|n| *n != format!("f_rest_{k}"))) {
+        return None;
+    }
+    Some(PlainLayout { data: end, count: count?, stride: names.len() * 4, cols, rest: first, degree })
+}
+
+fn plain_ply(bytes: &[u8]) -> Result<SplatData, String> {
+    let l = plain_layout(&bytes[..bytes.len().min(1 << 16)]).ok_or("unexpected header")?;
+    let need = l.count.checked_mul(l.stride).ok_or("bad splat count")?;
+    let data = bytes[l.data..].get(..need).ok_or_else(|| format!("the file ends before its {} splats do", l.count))?;
+    if l.count > MAX_SPLATS {
+        return Err(format!("{} splats is over the limit of {MAX_SPLATS}", l.count));
+    }
+    let at = |i: usize, col: usize| f32_at(data, i * l.stride + col * 4);
+    // Centre the scene, as the converter's path does.
+    let none = ([f32::MAX; 3], [f32::MIN; 3]);
+    let grow = |r: ([f32; 3], [f32; 3]), a: [f32; 3], b: [f32; 3]| {
+        (std::array::from_fn(|k| r.0[k].min(a[k])), std::array::from_fn(|k| r.1[k].max(b[k])))
+    };
+    let (lo, hi) = (0..l.count)
+        .into_par_iter()
+        .with_min_len(4096)
+        .map(|i| std::array::from_fn(|k| at(i, l.cols[k])))
+        .filter(|p: &[f32; 3]| p.iter().all(|v| v.is_finite()))
+        .fold(|| none, |r, p| grow(r, p, p))
+        .reduce(|| none, |a, b| grow(a, b.0, b.1));
+    let origin: [f64; 3] =
+        if lo[0] <= hi[0] { std::array::from_fn(|k| (f64::from(lo[k]) + f64::from(hi[k])) * 0.5) } else { [0.0; 3] };
+    let per = ((l.degree + 1) * (l.degree + 1) - 1) as usize;
+    let mut d = collect(l.count, l.degree, |i, sh| {
+        // Stored channel by channel; the scene wants RGB triples.
+        for (k, v) in sh.iter_mut().enumerate() {
+            *v = at(i, l.rest + (k % 3) * per + k / 3);
+        }
+        let c = |k: usize| at(i, l.cols[k]);
+        One {
+            pos: std::array::from_fn(|k| (f64::from(c(k)) - origin[k]) as f32),
+            scale: std::array::from_fn(|k| c(3 + k).exp().min(1e12)),
+            rot: std::array::from_fn(|k| c(6 + k)),
+            opacity: 1.0 / (1.0 + (-c(10)).exp()),
+            color: std::array::from_fn(|k| 0.5 + C0 * c(11 + k)),
+        }
+    });
+    d.origin = origin;
+    Ok(d)
 }
 
 fn compressed_ply(bytes: &[u8]) -> Result<SplatData, String> {

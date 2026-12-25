@@ -32,6 +32,7 @@ mod pointcloud;
 #[cfg(feature = "ros")]
 mod ros;
 mod slpk;
+mod sog_write;
 mod splat_formats;
 mod splats;
 mod stl;
@@ -43,8 +44,11 @@ mod vti;
 mod vtk;
 mod vtkhdf;
 mod vtm;
+mod webp_write;
 mod weld;
 mod xbf;
+
+pub use sog_write::write_sog;
 
 use glam::DMat4;
 use igc_core::Vec3;

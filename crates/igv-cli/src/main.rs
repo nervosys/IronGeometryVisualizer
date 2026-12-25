@@ -953,8 +953,9 @@ fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
 
 fn build_session(cli: &Cli) -> Session {
     let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
+    let picture = cli.output.as_ref().is_some_and(|o| !output::is_splat_output(o));
     let headless = !cli.no_render.unwrap_or(false)
-        && (cli.output.is_some() || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
+        && (picture || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
     if headless {
         // GPU start-up runs on a thread while files load; the backend is joined on first use.
         let wgpu_thread = std::thread::spawn(igv_render_wgpu::WgpuRenderer::new_headless);
