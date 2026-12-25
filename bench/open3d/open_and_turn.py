@@ -26,13 +26,17 @@ view.add_geometry(shape)
 view.poll_events()
 view.capture_screen_float_buffer(do_render=True)
 first = ms(start)
-turn = []
+turn, draw = [], []
 for _ in range(frames):
     t = time.perf_counter()
     view.get_view_control().rotate(2000 / frames, 0)
     view.poll_events()
     view.capture_screen_float_buffer(do_render=True)
     turn.append(ms(t))
+    # The same copy without drawing; the difference is the drawing.
+    t = time.perf_counter()
+    view.capture_screen_float_buffer(do_render=False)
+    draw.append(turn[-1] - ms(t))
 if len(sys.argv) > 5:
     view.capture_screen_image(sys.argv[5], do_render=True)
-print(json.dumps({"load_ms": round(load, 1), "first_ms": round(first, 1), "frame_ms": round(statistics.median(turn), 2)}))
+print(json.dumps({"load_ms": round(load, 1), "first_ms": round(first, 1), "frame_ms": round(statistics.median(turn), 2), "draw_ms": round(statistics.median(draw), 2)}))

@@ -108,6 +108,8 @@ class IgvView(context: Context, appContext: AppContext) : ExpoView(context, appC
         tapping = true
       }
       MotionEvent.ACTION_POINTER_DOWN -> tapping = false
+      // The speed of a pinch must not turn into a fling when the last finger leaves.
+      MotionEvent.ACTION_POINTER_UP -> velocity?.clear()
       MotionEvent.ACTION_MOVE -> moved(e)
       MotionEvent.ACTION_UP -> released(e)
     }

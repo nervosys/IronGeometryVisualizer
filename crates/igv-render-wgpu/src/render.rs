@@ -974,6 +974,7 @@ impl WgpuRenderer {
             PipeKey::Depth { cull_back: true },
             PipeKey::Points { compact: true, variant: PointVariant::Flat },
             PipeKey::Points { compact: false, variant: PointVariant::Flat },
+            PipeKey::PointCloud,
             PipeKey::Lines,
             PipeKey::Grid,
             PipeKey::Sky { depth: true },
@@ -1768,6 +1769,11 @@ impl WgpuRenderer {
             PointSprites::Gaussian => PointVariant::Gaussian,
             _ => PointVariant::Flat,
         };
+        let cloud_key = if sprites == PointSprites::None {
+            PipeKey::PointCloud
+        } else {
+            PipeKey::Points { compact: true, variant: point_variant }
+        };
         let sprite_params = if sprites == PointSprites::None {
             [0.0f32; 4]
         } else {
@@ -2463,7 +2469,7 @@ impl WgpuRenderer {
                     d,
                     l,
                     match a.kind {
-                        AuxKind::PointChunk { .. } => PipeKey::Points { compact: true, variant: point_variant },
+                        AuxKind::PointChunk { .. } => cloud_key,
                         AuxKind::MeshPoints { .. } => PipeKey::Points { compact: false, variant: point_variant },
                         AuxKind::Segments { .. } => PipeKey::Lines,
                     },
@@ -3186,7 +3192,7 @@ impl WgpuRenderer {
             let mut current: Option<PipeKey> = None;
             for a in aux.iter() {
                 let key = match a.kind {
-                    AuxKind::PointChunk { .. } => PipeKey::Points { compact: true, variant: point_variant },
+                    AuxKind::PointChunk { .. } => cloud_key,
                     AuxKind::MeshPoints { .. } => PipeKey::Points { compact: false, variant: point_variant },
                     AuxKind::Segments { .. } => PipeKey::Lines,
                 };
@@ -3202,8 +3208,12 @@ impl WgpuRenderer {
                         let c = &g.chunks[chunk];
                         let bg = if a.scalar { c.scalar.as_ref().map_or(&c.base_bg, |s| &s.1) } else { &c.base_bg };
                         pass.set_bind_group(1, bg, &[]);
-                        pass.set_vertex_buffer(0, c.buf.slice(..));
-                        pass.draw(0..4, 0..c.count);
+                        if cloud_key == PipeKey::PointCloud {
+                            pass.draw(0..c.count * 3, 0..1);
+                        } else {
+                            pass.set_vertex_buffer(0, c.buf.slice(..));
+                            pass.draw(0..4, 0..c.count);
+                        }
                     }
                     AuxKind::MeshPoints { mesh } => {
                         let Some(Some(g)) = sg.meshes.get(mesh) else { continue };
