@@ -28,6 +28,7 @@ mod metaimage;
 mod netcdf;
 mod nrrd;
 mod physicality;
+mod ply;
 mod pointcloud;
 #[cfg(feature = "ros")]
 mod ros;
@@ -627,6 +628,9 @@ impl ConverterLoader {
             return result.map_err(|reason| LoadError::Parse(format!("{}: {reason}", path.display())));
         }
         let context = ImportContext::for_path(path);
+        // Large plain PLY files: the converter reads a small stand-in, and the real values go into its scene below.
+        let plain = if format == Format::PlyBinary { ply::Ply::parse(&bytes) } else { None };
+        let stand_in = plain.as_ref().map(ply::Ply::stand_in);
         // glTF/GLB images stored inside the file come back beside the document, still encoded.
         let mut vtk_data = (None, None);
         let (doc, images) = match format {
@@ -660,7 +664,10 @@ impl ConverterLoader {
                 vtk_data = (volume, lines);
                 (doc, Vec::new())
             }
-            format => (self.registry.read_as(format, &bytes, &context).map_err(|e| map_error(e, path))?, Vec::new()),
+            format => {
+                let bytes = stand_in.as_ref().unwrap_or(&bytes);
+                (self.registry.read_as(format, bytes, &context).map_err(|e| map_error(e, path))?, Vec::new())
+            }
         };
         let phys = physicality::extract(format, &bytes);
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -671,6 +678,11 @@ impl ConverterLoader {
         let (mut scene, doc_nodes, mesh_remaps) =
             convert_document_with_images_and_params(doc, &base, path, &images, &params);
         gltf_extra::attach(format, &bytes, &base, &doc_nodes, &mesh_remaps, &mut scene);
+        if let (Some(plain), Some(stand_in)) = (plain, stand_in)
+            && !plain.fill(&mut scene, bytes.len(), stand_in.len())
+        {
+            return Err(LoadError::Parse(format!("{}: unexpected PLY layout", path.display())));
+        }
         drop(bytes);
         let (volume, lines) = vtk_data;
         if let Some(volume) = volume {

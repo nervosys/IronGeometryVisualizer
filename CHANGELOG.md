@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Mobile app
+
+- `mobile/` is an Expo app for Android and iOS on the same Rust engine: `crates/igv-mobile` draws into the native view
+  on a thread of its own, and TypeScript only draws the interface. A model and its material, buffer and texture files
+  are opened by choosing them together.
+
 ### Camera walks
 
 - `--camera-walk=walk.json` (command `camera_walk`) moves the camera along waypoints, turning to look at things on the
@@ -15,6 +21,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Formats
 
+- Binary `.ply` meshes of triangles and point clouds are read in parallel straight from the file, with the result the
+  converter gives. Other PLY files go through the converter as before.
 - Draco (`.drc`) meshes and point clouds are read with the pure-Rust `draco-core` decoder, behind igv-load's
   `draco` feature (on in every igv build). Authored normals are also a `Normals` point array, as in F3D. Formats parity
   is now 53 of 53.
