@@ -564,6 +564,10 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       68.4 MB, 37.0 dB. Most of the time left is the palette search, bound by memory. Still to do: chunked output
       (`lod-meta.json`) and levels of detail. Play: a camera path on the timeline, motion blur and rolling
       shutter, export to video frames.
+- [x] **Camera walks.** `igv-scene/src/walk.rs` turns a JSON route into an animated camera, so seeking, playing and
+      `{frame}` export are the ordinary ones; `igv-command/src/shutter.rs` averages renders over exposure and readout.
+      SplatWalk reprojects one render with a hand-made depth proxy; igv renders every picture. The SplatWalk scene at
+      1080p, RTX 3090 Ti, load included: 58 frames in 4.7 s, or 12 frames of 16 pictures each in 6.5 s.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
       Still to do: splat sequences (4D captures) through file series, and SPZ-compressed glTF splats.

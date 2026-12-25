@@ -1,6 +1,7 @@
 //! `--output`: filename templates (`{model}`, `{n}`, ...), `--output=-` for stdout, and the render itself.
 
 use crate::{Cli, emit, mark};
+use igv_command::shutter::{Exposure, Shutter};
 use igv_command::template::{self, TemplateCtx};
 use igv_command::{CommandError, Session};
 use serde_json::json;
@@ -47,7 +48,27 @@ pub fn write_output(session: &mut Session, cli: &Cli) -> Result<(), CommandError
         return write_animation_frames(session, cli, &raw);
     }
     let target = resolve_output(cli, &raw)?;
-    render_single_output(session, cli, &target)
+    match shutter(cli)? {
+        Some(shutter) if session.uses_scene_animation() => {
+            let time = session.playback.time.unwrap_or(0.0);
+            write_exposed(session, cli, &target, time, shutter)
+        }
+        Some(_) => {
+            log::warn!("nothing moves in this scene, so --shutter and --rolling-shutter do nothing");
+            render_single_output(session, cli, &target)
+        }
+        None => render_single_output(session, cli, &target),
+    }
+}
+
+/// The shutter asked for, if any.
+fn shutter(cli: &Cli) -> Result<Option<Shutter>, CommandError> {
+    match (cli.shutter.unwrap_or(0.0), cli.rolling_shutter.unwrap_or(0.0)) {
+        (0.0, 0.0) => Ok(None),
+        (exposure, readout) => Shutter::new(exposure, readout, cli.shutter_samples.unwrap_or(16))
+            .map(Some)
+            .map_err(|e| CommandError::new("invalid_params", e)),
+    }
 }
 
 fn write_animation_frames(session: &mut Session, cli: &Cli, raw: &str) -> Result<(), CommandError> {
@@ -62,12 +83,17 @@ fn write_animation_frames(session: &mut Session, cli: &Cli, raw: &str) -> Result
             30.0
         };
         let start_t = cli.animation_time.map_or(lo, |t| t.clamp(lo, hi));
+        let shutter = shutter(cli)?;
         let count = (((hi - start_t).max(0.0) * fps).floor() as usize).saturating_add(1).max(1);
         for frame in 0..count {
             let t = (start_t + frame as f64 / fps).min(hi);
-            session.apply_scene_animation(t);
             let target = resolve_output_frame(cli, raw, Some(frame as u64))?;
-            render_single_output(session, cli, &target)?;
+            if let Some(shutter) = shutter {
+                write_exposed(session, cli, &target, t, shutter)?;
+            } else {
+                session.apply_scene_animation(t);
+                render_single_output(session, cli, &target)?;
+            }
         }
         return Ok(());
     }
@@ -91,20 +117,56 @@ fn write_animation_frames(session: &mut Session, cli: &Cli, raw: &str) -> Result
     Ok(())
 }
 
-fn render_single_output(session: &mut Session, cli: &Cli, target: &str) -> Result<(), CommandError> {
-    if is_splat_output(target.as_ref()) {
-        return write_splats(session, cli, target);
+/// Render the frame that starts at `time` as a camera with this shutter would take it.
+fn write_exposed(
+    session: &mut Session,
+    cli: &Cli,
+    target: &str,
+    time: f64,
+    shutter: Shutter,
+) -> Result<(), CommandError> {
+    let mut sum: Option<Exposure> = None;
+    let params = render_params(cli);
+    for i in 0..shutter.samples {
+        session.apply_scene_animation(time + shutter.time(i));
+        session.execute("render", params.clone())?;
+        let img = session.last_frame.as_ref().map(|f| &f.image);
+        let img = img.ok_or_else(|| CommandError::new("render_error", "no frame was rendered"))?;
+        sum.get_or_insert_with(|| Exposure::new(shutter, img.width, img.height)).add(i, img);
     }
-    let to_stdout = target == "-";
+    let img = sum.ok_or_else(|| CommandError::new("render_error", "no frame was rendered"))?.develop();
+    if target == "-" {
+        let png = igv_command::encode_png(&img)?;
+        return crate::pipe::write_stdout(&png).map_err(|e| CommandError::new("io_error", e));
+    }
+    igv_command::write_png(target.as_ref(), &img)?;
+    let r = json!({"path": target, "width": img.width, "height": img.height, "time": time, "samples": shutter.samples});
+    emit(cli, "render", &r);
+    if !cli.json {
+        eprintln!("igv: wrote {target} ({}x{}, {} pictures)", img.width, img.height, shutter.samples);
+    }
+    Ok(())
+}
+
+fn render_params(cli: &Cli) -> serde_json::Value {
     let mut p = json!({});
-    if !to_stdout {
-        p["path"] = json!(target);
-    }
     if let Some(b) = &cli.backend {
         p["backend"] = json!(b);
     }
     if cli.no_background.unwrap_or(false) {
         p["no_background"] = json!(true);
+    }
+    p
+}
+
+fn render_single_output(session: &mut Session, cli: &Cli, target: &str) -> Result<(), CommandError> {
+    if is_splat_output(target.as_ref()) {
+        return write_splats(session, cli, target);
+    }
+    let to_stdout = target == "-";
+    let mut p = render_params(cli);
+    if !to_stdout {
+        p["path"] = json!(target);
     }
     let r = session.execute("render", p)?;
     if to_stdout {

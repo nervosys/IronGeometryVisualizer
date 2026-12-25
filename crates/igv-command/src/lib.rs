@@ -18,6 +18,7 @@ pub mod playback;
 pub mod reference;
 mod script;
 mod series;
+pub mod shutter;
 pub mod template;
 pub mod verbose;
 
@@ -483,6 +484,11 @@ pub fn specs() -> Vec<CommandSpec> {
             ),
         },
         CommandSpec {
+            name: "camera_walk",
+            summary: "Add a camera walk as an animation and look through it: waypoints [[x,y,z],...] the eye passes, speed (units/s), looks [{time, target, hold, turn}], hold [before, after] in seconds, fov (degrees), up, steps (0 glides, 1 is a person walking in a scene in metres). Give it inline as walk, or as the path of a JSON file. Play it with set_animation, seek_time or advance_animation.",
+            params: obj(json!({"path": {"type": "string"}, "walk": {"type": "object"}}), &[]),
+        },
+        CommandSpec {
             name: "jump_to_keyframe",
             summary: "Jump to a keyframe timestamp of the active document animation clip(s) (F3D jump_to_keyframe): relative steps from the current keyframe, or absolute (negative counts from the end).",
             params: obj(
@@ -527,6 +533,8 @@ pub struct Session {
     aliases: BTreeMap<String, String>,
     /// (revision, content hash) of the last hashed scene.
     hash_cache: Option<(u64, u64)>,
+    /// (scene revision, with volumes, bounds), for cameras that move while the scene stays.
+    bounds_cache: Option<(u64, bool, igv_scene::Aabb)>,
     /// CFD commands re-run on every load that replaces the scene.
     filters: Vec<Filter>,
     /// The union colouring range, when that mode is on.
@@ -558,6 +566,7 @@ impl Session {
             history: Vec::new(),
             aliases: BTreeMap::new(),
             hash_cache: None,
+            bounds_cache: None,
             filters: Vec::new(),
             union_range: None,
             playback: Playback::default(),
@@ -1239,6 +1248,7 @@ impl Session {
             "seek_time" => self.seek_time(p),
             "jump_to_frame" => self.jump_to_frame(p),
             "jump_to_keyframe" => self.jump_to_keyframe(p),
+            "camera_walk" => self.camera_walk(p),
             "advance_animation" => self.advance_animation(p),
             "history" => Ok(json!({"commands": self.history})),
             "replay" => {

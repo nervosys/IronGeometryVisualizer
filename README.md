@@ -95,6 +95,18 @@ joins a filter pipeline that runs again on every snapshot you load (`list_filter
 `clear_filters`; give a command `"persist": false` to apply it once). Space plays the snapshots over solver time
 and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
 `--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
+
+`--camera-walk=walk.json` walks the camera through any scene, on the same timeline:
+
+```json
+{"waypoints": [[2.5, -2.6, -21.4], [2.3, -2.6, -19.9], [2.2, -2.5, -16.9]], "speed": 1.2, "up": [0, -1, 0],
+ "steps": 1, "hold": [0.5, 0.5], "fov": 50,
+ "looks": [{"time": 1.2, "target": [-0.8, -2.5, -16.6], "hold": 0.6, "turn": 0.9}]}
+```
+
+Only `waypoints` is required. `speed` is in scene units per second; `steps` adds the movement of someone walking (0
+glides). `--shutter=0.0125 --rolling-shutter=0.016` give exported frames motion blur and the slant of a phone's sensor,
+from `--shutter-samples` (16) real renders per frame.
 `--coloring-range-mode=union` keeps one colour range over the snapshots (`coloring_range` with `scan` computes it
 at once).
 

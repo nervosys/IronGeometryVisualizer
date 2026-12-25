@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Camera walks
+
+- `--camera-walk=walk.json` (command `camera_walk`) moves the camera along waypoints, turning to look at things on the
+  way, with optional steps. It plays on the timeline and exports with `{frame}`.
+- `--shutter`, `--rolling-shutter` and `--shutter-samples` expose exported frames as a camera would, averaging real
+  renders in linear light.
+- Animations that move only the camera no longer re-hash the scene or upload it again for each frame.
+
 ### Formats
 
 - Draco (`.drc`) meshes and point clouds are read with the pure-Rust `draco-core` decoder, behind igv-load's
