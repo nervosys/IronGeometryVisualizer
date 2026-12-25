@@ -153,7 +153,11 @@ impl Walk {
         if self.up.is_some_and(|u| !fine(&u) || DVec3::from(u).length() < 1e-9) {
             return Err("up must not be zero".into());
         }
-        if self.looks.iter().any(|l| !fine(&l.target) || !fine(&[l.time, l.hold, l.turn]) || l.hold < 0.0 || l.turn <= 0.0) {
+        if self
+            .looks
+            .iter()
+            .any(|l| !fine(&l.target) || !fine(&[l.time, l.hold, l.turn]) || l.hold < 0.0 || l.turn <= 0.0)
+        {
             return Err("looks: each needs a time, a target, a hold of 0 or more and a turn above 0".into());
         }
         // An hour at 60 keyframes a second.
