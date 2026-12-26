@@ -49,14 +49,15 @@ impl Timer {
         }
     }
 
-    pub fn render(&mut self, stage: usize) -> wgpu::RenderPassTimestampWrites<'_> {
+    /// `first` and `last` say whether the pass begins and ends the stage.
+    pub fn render(&mut self, stage: usize, first: bool, last: bool) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         self.used[stage] = true;
         let i = stage as u32 * 2;
-        wgpu::RenderPassTimestampWrites {
+        (first || last).then_some(wgpu::RenderPassTimestampWrites {
             query_set: &self.set,
-            beginning_of_pass_write_index: Some(i),
-            end_of_pass_write_index: Some(i + 1),
-        }
+            beginning_of_pass_write_index: first.then_some(i),
+            end_of_pass_write_index: last.then_some(i + 1),
+        })
     }
 
     /// Record the copy of this frame's times, after its last stage.

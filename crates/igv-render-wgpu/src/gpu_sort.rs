@@ -15,6 +15,8 @@ const TILE: u32 = 256;
 const SCAN_BLOCK: u32 = 1024;
 /// Dynamic-offset stride of the parameter blocks (the default `min_uniform_buffer_offset_alignment`).
 const PARAM_STRIDE: u64 = 256;
+/// Bytes per indirect-args slot: the arguments of an indexed draw, then its number of splats; bound one at a time.
+pub(crate) const SLOT_BYTES: u64 = 256;
 /// Largest sortable instance: one tile per workgroup, 65535 workgroups per dimension.
 pub(crate) const MAX_ELEMENTS: u32 = 65535 * TILE;
 
@@ -78,6 +80,7 @@ enum Kernel {
     Scatter,
     ScanBlock,
     ScanAdd,
+    Slices,
 }
 
 /// One instance to sort: `n` splats of `data` (stride vec4s each, position + opacity first), results go to
@@ -91,6 +94,8 @@ pub(crate) struct SortJob<'a> {
     pub cull: Cull,
     pub out_off: u32,
     pub slot: u32,
+    /// Draws to share the visible splats between; their arguments go to the slots after `slot`.
+    pub slices: u32,
 }
 
 pub(crate) struct GpuSorter {
@@ -100,6 +105,7 @@ pub(crate) struct GpuSorter {
     scatter: wgpu::ComputePipeline,
     scan_block: wgpu::ComputePipeline,
     scan_add: wgpu::ComputePipeline,
+    slices: wgpu::ComputePipeline,
     params: Option<(wgpu::Buffer, u64)>,
     kv: Option<(wgpu::Buffer, wgpu::Buffer, u64)>,
     scan: Option<(wgpu::Buffer, u64)>,
@@ -205,6 +211,7 @@ impl GpuSorter {
             scatter: pipe("rs_scatter"),
             scan_block: pipe("scan_block"),
             scan_add: pipe("scan_add"),
+            slices: pipe("slice_args"),
             layout,
             params: None,
             kv: None,
@@ -222,7 +229,7 @@ impl GpuSorter {
             && order_elems * 4 <= self.max_binding
     }
 
-    /// The `DrawIndirectArgs` slots (16 bytes each); valid after [`GpuSorter::record`].
+    /// The indirect-args slots ([`SLOT_BYTES`] each); valid after [`GpuSorter::record`].
     pub fn indirect(&self) -> Option<&wgpu::Buffer> {
         self.indirect.as_ref().map(|(b, _)| b)
     }
@@ -275,7 +282,7 @@ impl GpuSorter {
             self.indirect = Some((
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("splat indirect"),
-                    size: u64::from(cap) * 16,
+                    size: u64::from(cap) * SLOT_BYTES,
                     usage: wgpu::BufferUsages::STORAGE
                         | wgpu::BufferUsages::INDIRECT
                         | wgpu::BufferUsages::COPY_DST
@@ -285,7 +292,8 @@ impl GpuSorter {
                 cap,
             ));
         }
-        let args: Vec<[u32; 4]> = (0..slots).map(|_| [4, 0, 0, 0]).collect();
+        let mut args = vec![[0u32; SLOT_BYTES as usize / 4]; slots as usize];
+        args.iter_mut().for_each(|a| a[0] = crate::splats::BATCH * 6);
         let (indirect, _) = self.indirect.as_ref().expect("indirect");
         queue.write_buffer(indirect, 0, bytemuck::cast_slice(&args));
 
@@ -344,6 +352,7 @@ impl GpuSorter {
                 }
                 push(Kernel::Scatter, pb, tiles, &mut params);
             }
+            push(Kernel::Slices, Params { scan_len: j.slices, ..base }, 1, &mut params);
             steps.push(s);
         }
         let need = params.len() as u64 * PARAM_STRIDE;
@@ -399,6 +408,7 @@ impl GpuSorter {
                     Kernel::Scatter => &self.scatter,
                     Kernel::ScanBlock => &self.scan_block,
                     Kernel::ScanAdd => &self.scan_add,
+                    Kernel::Slices => &self.slices,
                 });
                 pass.set_bind_group(0, bg, &[pi * PARAM_STRIDE as u32]);
                 pass.dispatch_workgroups(groups, 1, 1);
@@ -458,10 +468,20 @@ pub(crate) fn sort_blocking(
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let job = [SortJob { data: &buf, stride: 1, n: n as u32, zrow, ortho, cull: Cull::default(), out_off: 0, slot: 0 }];
+    let job = [SortJob {
+        data: &buf,
+        stride: 1,
+        n: n as u32,
+        zrow,
+        ortho,
+        cull: Cull::default(),
+        out_off: 0,
+        slot: 0,
+        slices: 1,
+    }];
     let run = |sorter: &mut GpuSorter| {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sort test") });
-        sorter.record(device, queue, &mut enc, &job, 1, &out, n as u64, None);
+        sorter.record(device, queue, &mut enc, &job, 2, &out, n as u64, None);
         queue.submit([enc.finish()]);
         device.poll(wgpu::Maintain::Wait);
     };

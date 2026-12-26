@@ -553,12 +553,16 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
 - [ ] **Walkable splat scenes.** Run: chunked SOG (`lod-meta.json`) is read, and off-screen splats are left out of
       the sort's visible set. `IGV_TIMING=1` prints GPU
       timestamps per stage. RTX 3090 Ti, the SplatWalk scene looking down the passage, best of 60 frames: sort 2.2 ms;
-      draw 5.0 ms at 1080p, 13.7 ms at 2160p. PlayCanvas 2.25, the engine SplatWalk uses, on the same view: 7.1 and
+      draw 4.6 ms at 1080p, 13.2 ms at 2160p (5.05 and 13.7 before the slices below). PlayCanvas 2.25, the engine SplatWalk uses, on the same view: 7.1 and
       14 ms from submit to done, 4.5 and 11.7 ms by its own profiler. So roughly level at 1080p, a little behind at
       2160p. Tried without gain: smaller quads for faint splats, a 3-pass sort on 24-bit keys. Not worth doing:
       projecting each splat once in a compute pass (a shader that does no projection only takes draw from 3.6 to
-      2.9 ms at 270p; SH costs nothing measurable). What would pay: drawing fewer splats, since most are hidden behind
-      nearer ones, and sorting only the visible ones. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
+      2.9 ms at 270p; SH costs nothing measurable). Splats are drawn 128 to an instance, in eight
+      slices from near to far; between slices, pixels and tiles that are 99% covered are closed. A looser limit gains
+      nothing: at 2160p the time goes to blending splats that do show. Blending everything front to back needs half
+      floats (eight bits come out two levels dark), which blend at half speed and lost the gain; each slice blends in
+      eight bits and is laid under a half-float total instead. Left to try: sorting only the visible splats, and
+      levels of detail, which cut the splats that show. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
       (`sog_write.rs`, `webp_write.rs`). The scene as a 1.2 GB `.ply` to SOG, 24 threads shared with other work: igv
       15.5 s on the CPU, 69.4 MB, 38.5 dB against the `.ply` rendered; `splat-transform` 3.13 77 s with the RTX 3090 Ti,
       68.4 MB, 37.0 dB. Most of the time left is the palette search, bound by memory. Still to do: chunked output

@@ -241,17 +241,17 @@ fn rendering_is_deterministic_and_the_sort_is_stable() {
         let b = render(r, &scene.clone(), &cam, &o);
         assert_eq!(a.image.hash(), b.image.hash());
         save_png("splat_grid", &a.image);
-        // The CPU order itself: equal depths keep index order, farthest first.
+        // The CPU order itself: equal depths keep index order, nearest first.
         let sd = splat_data(&list, 0);
         let order = igv_render_wgpu::__splat_order(&sd, [0.0, 0.0, 1.0, -4.0], false);
         assert_eq!(order.len(), list.len());
         assert!(order.windows(2).all(|w| w[0] < w[1]), "ties go to the lower index");
-        // Moving some splats nearer pulls them to the end of the order.
+        // Moving some splats nearer pulls them to the start of the order.
         let mut sd2 = sd.clone();
         sd2.positions[5][2] = 1.0;
         sd2.positions[900][2] = 2.0;
         let order = igv_render_wgpu::__splat_order(&sd2, [0.0, 0.0, 1.0, -4.0], false);
-        assert_eq!(&order[order.len() - 2..], &[5, 900]);
+        assert_eq!(&order[..2], &[900, 5]);
     });
 }
 
@@ -404,5 +404,50 @@ fn splats_blend_in_display_values() {
             let p = &img.rgba8[(32 * 65 + 32) * 4..][..4];
             assert!(p[0].abs_diff(want[0]) <= 2 && p[3].abs_diff(want[1]) <= 2, "{background:?}: {p:?}");
         }
+    });
+}
+
+/// A large set is drawn nearest first in slices, and what is opaque already hides the rest: a wall covers what is behind
+/// it and nothing beside it, whichever way the splats are sorted.
+#[test]
+fn slices_hide_only_what_is_covered() {
+    with_renderer(|r| {
+        let mut list = Vec::new();
+        // Ten layers of red on the left, then thirty of green everywhere.
+        for layer in 0..40 {
+            let red = layer < 10;
+            for i in 0..60 {
+                for j in 0..60 {
+                    let x = (i as f32 - 30.0) * 0.1;
+                    if red && x > 0.0 {
+                        continue;
+                    }
+                    let pos = [x, (j as f32 - 30.0) * 0.1, -0.02 * layer as f32];
+                    let mut s = S::new(pos, 0.06, if red { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
+                    s.opacity = 0.8;
+                    list.push(s);
+                }
+            }
+        }
+        assert!(list.len() > 100_000, "enough for slices");
+        let scene = scene_of(&list, 0);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = opts(320, 320);
+        o.anti_aliasing = igv_scene::AntiAliasing::None;
+        let gpu = render(r, &scene, &cam, &o).image;
+        r.set_splat_gpu_sort(false);
+        let cpu = render(r, &scene, &cam, &o).image;
+        r.set_splat_gpu_sort(true);
+        for img in [&gpu, &cpu] {
+            for y in (100..220).step_by(7) {
+                assert_eq!(pixel(img, 120, y)[..3], [255, 0, 0], "wall at {y}");
+                assert_eq!(pixel(img, 200, y)[..3], [0, 255, 0], "beside it at {y}");
+            }
+        }
+        let off = gpu.rgba8.iter().zip(&cpu.rgba8).map(|(a, b)| a.abs_diff(*b)).max();
+        // The slices differ, as only the GPU leaves out what is off screen, so a pixel may close at another point:
+        // less than one hundredth from the end.
+        assert!(off <= Some(3), "GPU and CPU sort differ by {off:?}");
+        save_png("splat_slices", &gpu);
     });
 }

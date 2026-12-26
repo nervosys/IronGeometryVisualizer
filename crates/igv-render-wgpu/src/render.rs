@@ -1444,7 +1444,7 @@ impl WgpuRenderer {
         if self.targets.as_ref().is_none_or(|t| t.w != w || t.h != h) {
             let d = &self.device;
             let hdr = make_tex(d, "hdr", w, h, HDR_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
-            let depth = make_tex(d, "depth", w, h, DEPTH_FORMAT, rt);
+            let depth = make_tex(d, "depth", w, h, DEPTH_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
             let ldr = make_tex(d, "ldr", w, h, LDR_FORMAT, rt);
             let hdr_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("hdr bg"),
@@ -3239,11 +3239,11 @@ impl WgpuRenderer {
                 pass.draw(0..6, 0..axes_grid_count);
             }
             if !splat_draws.is_empty() && !display_depth {
-                // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing. They
+                // Gaussian splats: depth-tested against the opaque depth, sorted front to back, not depth-writing. They
                 // blend in their own layer, so what follows them needs a new pass.
                 drop(pass);
                 let t = targets;
-                self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.view);
+                self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.tex);
                 pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("after splats"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {

@@ -39,6 +39,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Rendering
 
+- Large splat scenes draw 9% faster at 1080p and 4% at 2160p: near splats go first, and what they cover is skipped.
 - Gaussian splats blend in sRGB values, as they do in training, instead of linear light. Scans were too light and hazy.
 - `--output=scene.sog` writes Gaussian splats as PlayCanvas SOG, from any splat format igv reads. No GPU needed: 5 million
   splats take about 15 s, where `splat-transform` takes 77 s with one, for a file of nearly the same size (+1.4%) and accuracy.

@@ -12,8 +12,9 @@ fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let at = vec2<i32>(pos.xy);
-    let s = textureLoad(layer, at, 0);
+    var s = textureLoad(layer, at, 0);
     if (s.a <= 0.0) { discard; }
+    if (s.a >= OPAQUE) { s = vec4<f32>(s.rgb / s.a, 1.0); }
     var b = textureLoad(scene, at, 0);
     if (frame.bg.a >= 1.0 && frame.misc2.z == 0u) {
         // The resolve pass mixes a plain background in linear light, so take it in here. Not under a tone curve, which

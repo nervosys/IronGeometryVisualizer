@@ -73,7 +73,7 @@ fn gpu_order_of_arbitrary_floats_is_a_depth_sorted_permutation() {
     with_renderer(|r| {
         // General floats: the GPU may fuse multiply-adds, so depths can differ from the CPU by an ulp or two. The
         // order must still be exactly the CPU order of the depths the GPU would compute, i.e. the same set of splats,
-        // sorted back to front with ties by index, up to those ulps.
+        // sorted front to back with ties by index, up to those ulps.
         for n in [255usize, 257, 100_003] {
             let sd = cloud(n, 77 + n as u64, false);
             let zrow = [0.31f32, -0.17, 0.93, -2.3];
@@ -93,7 +93,7 @@ fn gpu_order_of_arbitrary_floats_is_a_depth_sorted_permutation() {
             assert!(differing <= 2, "{differing} splats differ in the visible set");
             for w in gpu.windows(2) {
                 let (d0, d1) = (depth(w[0]), depth(w[1]));
-                assert!(d0 >= d1 - 1e-5 * d0.abs().max(1.0), "not back to front: {d0} then {d1}");
+                assert!(d0 <= d1 + 1e-5 * d0.abs().max(1.0), "not front to back: {d0} then {d1}");
             }
             let exact = gpu == cpu;
             eprintln!("n={n}: arbitrary floats, bit-exact with CPU order: {exact}");

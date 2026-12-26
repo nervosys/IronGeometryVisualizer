@@ -1,7 +1,7 @@
 // 3D Gaussian splats: screen-space EWA projection, SH colour, instanced quads sized to 3 sigma.
 //
-// One instance per splat, in back-to-front order (the order buffer is the instance-rate vertex attribute); four
-// vertices (triangle strip) per instance. Per-splat data lives in a storage buffer of `stride` vec4s:
+// Back to front within a slice of the order buffer, two indexed triangles per splat, BATCH splats per instance.
+// Per-splat data lives in a storage buffer of `stride` vec4s:
 //   [0] position.xyz, opacity     [1] scale.xyz, -     [2] rotation (w, x, y, z)     [3] colour.rgb (SH0), -
 //   [4..] higher-order SH coefficients as a flat array of half floats, RGB triple per coefficient.
 // It is declared as integers because a pair of halves need not survive being loaded as a float.
@@ -10,6 +10,28 @@
 // space (orthographic SH direction).
 
 @group(1) @binding(0) var<storage, read> sp: array<vec4<u32>>;
+/// 1 where all 8 x 8 pixels are opaque already (splat_mask.wgsl).
+@group(2) @binding(0) var tiles: texture_2d<f32>;
+/// The splats of this draw, nearest first; they are drawn from the end.
+@group(2) @binding(1) var<storage, read> order: array<u32>;
+/// The draw's arguments, then how many entries of `order` are visible splats.
+@group(2) @binding(2) var<storage, read> slice_args: array<u32, 6>;
+/// Splats per instance: hardware fills its vertex batches better than with one each.
+const BATCH: u32 = 128u;
+
+// Whether every tile within `r` pixels of `at` is opaque. Only asked of splats that touch few tiles.
+fn hidden(at: vec2<f32>, r: f32) -> bool {
+    if (r > 12.0) { return false; }
+    let size = frame.viewport.xy;
+    let lo = vec2<i32>(clamp(at - r, vec2<f32>(0.0), size - 1.0)) >> vec2<u32>(3u);
+    let hi = vec2<i32>(clamp(at + r, vec2<f32>(0.0), size - 1.0)) >> vec2<u32>(3u);
+    for (var y = lo.y; y <= hi.y; y++) {
+        for (var x = lo.x; x <= hi.x; x++) {
+            if (textureLoad(tiles, vec2<i32>(x, y), 0).r < 0.5) { return false; }
+        }
+    }
+    return true;
+}
 
 struct SOut {
     @builtin(position) clip: vec4<f32>,
@@ -91,7 +113,13 @@ fn degenerate() -> SOut {
 }
 
 @vertex
-fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
+fn vs_splat(@builtin(vertex_index) vertex: u32, @builtin(instance_index) batch: u32) -> SOut {
+    let nth = batch * BATCH + (vertex >> 2u);
+    let count = min(slice_args[5], arrayLength(&order));
+    if (nth >= count) { return degenerate(); }
+    let index = order[count - 1u - nth];
+    if (index == 0xFFFFFFFFu) { return degenerate(); }
+    let vid = vertex & 3u;
     let stride = u32(draw.params.x);
     let b = index * stride;
     let p0 = sp_f(b);
@@ -107,8 +135,24 @@ fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
     let clip0 = frame.proj * vec4<f32>(t, 1.0);
     if (clip0.w <= 1e-6 || clip0.z < 0.0 || clip0.z > clip0.w) { return degenerate(); }
 
+    let size = sp_f(b + 1u);
+    let scale = size.xyz;
+    if (!ortho) {
+        // At most this far from the centre in pixels: 3 sqrt(trace) of the projected covariance, for the splat's
+        // largest axis under the model's largest stretch (bounded by the row sums of its Gram matrix).
+        let k = vec2<f32>(frame.proj[0][0], frame.proj[1][1]);
+        let s = clamp(t.xy / d, -1.3 / k, 1.3 / k);
+        let f = k * 0.5 * frame.viewport.xy / d;
+        let jacobian2 = f.x * f.x * (1.0 + s.x * s.x) + f.y * f.y * (1.0 + s.y * s.y);
+        let w = mat3x3<f32>(draw.mv[0].xyz, draw.mv[1].xyz, draw.mv[2].xyz);
+        let gram = transpose(w) * w;
+        let one = vec3<f32>(1.0);
+        let stretch2 = max(dot(abs(gram[0]), one), max(dot(abs(gram[1]), one), dot(abs(gram[2]), one)));
+        let at = (clip0.xy / clip0.w * vec2<f32>(0.5, -0.5) + 0.5) * frame.viewport.xy;
+        if (hidden(at, 3.0 * sqrt(jacobian2 * size.w * size.w * stretch2 + 2.0 * LOWPASS) + 0.5)) { return degenerate(); }
+    }
+
     // 3D covariance in splat-local space, then in view space.
-    let scale = sp_f(b + 1u).xyz;
     let rot = quat_to_mat(normalize(sp_f(b + 2u)));
     let m = mat3x3<f32>(rot[0] * scale.x, rot[1] * scale.y, rot[2] * scale.z);
     let sigma = m * transpose(m);
