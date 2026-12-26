@@ -16,6 +16,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Point clouds drawn as plain discs go to the graphics card as one list of triangles instead of an instance per point:
   5 million points take 2.8 ms instead of 4.0 ms at 5 px, and 1.8 ms instead of 4.0 ms at 2 px (RTX 3090 Ti,
   1600x1000). At 10 px, where filling the discs dominates, nothing changes.
+- From 8 px, big point clouds draw the depth of every eighth point first, so the graphics card skips discs hidden behind
+  others: 5 million points take about 20% less time at 10 px and 30-45% less at 20 px, with the same picture.
 
 ### Camera walks
 

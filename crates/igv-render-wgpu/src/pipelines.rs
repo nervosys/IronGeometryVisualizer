@@ -55,6 +55,8 @@ pub enum PipeKey {
     },
     /// A point set as plain discs, without instances.
     PointCloud,
+    /// Depth of a sample of a point set's discs, drawn first to hide the discs behind them.
+    PointCloudDepth,
     Lines,
     /// Unoccluded X-ray thick lines (F3D `--armature` skeleton overlay, drawn after geometry without depth testing).
     LinesOverlay,
@@ -896,23 +898,28 @@ impl Pipelines {
                     cache,
                 })
             }
-            PipeKey::PointCloud => {
+            PipeKey::PointCloud | PipeKey::PointCloudDepth => {
+                let depth_only = key == PipeKey::PointCloudDepth;
                 let m = Self::get_module(modules, device, "points");
                 let lay = layout("points layout", &[&l.frame, &l.geom, &l.cmap]);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("point cloud"),
+                    label: Some(if depth_only { "point cloud depth" } else { "point cloud" }),
                     layout: Some(&lay),
                     vertex: wgpu::VertexState {
                         module: m,
-                        entry_point: Some("vs_cloud"),
+                        entry_point: Some(if depth_only { "vs_cloud_depth" } else { "vs_cloud" }),
                         compilation_options: Default::default(),
                         buffers: &[],
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: m,
-                        entry_point: Some("fs_point"),
+                        entry_point: Some(if depth_only { "fs_cloud_depth" } else { "fs_point" }),
                         compilation_options: Default::default(),
-                        targets: &[opaque(HDR_FORMAT)],
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: None,
+                            write_mask: if depth_only { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
+                        })],
                     }),
                     primitive: Default::default(),
                     depth_stencil: depth_state(true, wgpu::CompareFunction::GreaterEqual),
