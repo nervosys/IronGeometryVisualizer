@@ -9,7 +9,7 @@
 @group(2) @binding(1) var cmap_samp: sampler;
 
 struct POut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) corner: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) view_pos: vec3<f32>,
@@ -86,6 +86,21 @@ fn vs_cloud(@builtin(vertex_index) vid: u32) -> POut {
     let color = unpack4x8unorm(p.w);
     return point_vertex(bitcast<vec3<f32>>(p.xyz), vec4<f32>(srgb_decode(color.rgb), color.a), corners[vid % 3u], i);
 }
+
+// Depth of every CLOUD_SAMPLE-th disc, drawn before the discs themselves so that the graphics card can skip the hidden
+// ones. The triangle lies one pixel inside the disc, so it never covers a pixel that the disc leaves open.
+const CLOUD_SAMPLE: u32 = 8u; // CLOUD_SAMPLE in render.rs
+
+@vertex
+fn vs_cloud_depth(@builtin(vertex_index) vid: u32) -> @builtin(position) @invariant vec4<f32> {
+    var corners = array<vec2<f32>, 3>(vec2<f32>(0.0, 1.0), vec2<f32>(-0.8660254, -0.5), vec2<f32>(0.8660254, -0.5));
+    let p = cloud[vid / 3u * CLOUD_SAMPLE];
+    let inside = max(1.0 - 2.0 / (frame.override_mr.z * frame.misc0.w), 0.0);
+    return point_vertex(bitcast<vec3<f32>>(p.xyz), vec4<f32>(1.0), corners[vid % 3u] * inside, 0u).clip;
+}
+
+@fragment
+fn fs_cloud_depth() -> @location(0) vec4<f32> { return vec4<f32>(0.0); }
 
 fn smooth_edge(a: f32, b: f32, x: f32) -> f32 {
     let t = clamp((x - a) / (b - a), 0.0, 1.0);

@@ -29,6 +29,11 @@ fn next_res_id() -> u64 {
 }
 
 const SHADOW_SIZE: u32 = 2048;
+/// Every how many points one has its depth drawn first (`CLOUD_SAMPLE` in points.wgsl).
+const CLOUD_SAMPLE: u32 = 8;
+/// The point size in pixels from which that is done, and the fewest points.
+const CLOUD_DEPTH_SIZE: f32 = 8.0;
+const CLOUD_DEPTH_COUNT: u32 = 100_000;
 /// F3D's default HDRI as ambient light is used at full strength.
 const DEFAULT_ENV_INTENSITY: f32 = 1.0;
 /// Key light of the default light kit as radiance divided by pi. `vtkLightKit`'s key intensity is 0.75, and VTK's
@@ -1774,6 +1779,8 @@ impl WgpuRenderer {
         } else {
             PipeKey::Points { compact: true, variant: point_variant }
         };
+        // Hiding points pays off once discs are big enough to cover each other many times over.
+        let cloud_depth = cloud_key == PipeKey::PointCloud && options.point_size >= CLOUD_DEPTH_SIZE;
         let sprite_params = if sprites == PointSprites::None {
             [0.0f32; 4]
         } else {
@@ -2474,6 +2481,9 @@ impl WgpuRenderer {
                         AuxKind::Segments { .. } => PipeKey::Lines,
                     },
                 );
+            }
+            if cloud_depth && aux.iter().any(|a| matches!(a.kind, AuxKind::PointChunk { .. })) {
+                p.ensure(d, l, PipeKey::PointCloudDepth);
             }
             if options.grid && !bounds.is_empty() {
                 p.ensure(d, l, PipeKey::Grid);
@@ -3209,6 +3219,11 @@ impl WgpuRenderer {
                         let bg = if a.scalar { c.scalar.as_ref().map_or(&c.base_bg, |s| &s.1) } else { &c.base_bg };
                         pass.set_bind_group(1, bg, &[]);
                         if cloud_key == PipeKey::PointCloud {
+                            if cloud_depth && c.count >= CLOUD_DEPTH_COUNT {
+                                pass.set_pipeline(pipes.get(PipeKey::PointCloudDepth));
+                                pass.draw(0..c.count.div_ceil(CLOUD_SAMPLE) * 3, 0..1);
+                                pass.set_pipeline(pipes.get(cloud_key));
+                            }
                             pass.draw(0..c.count * 3, 0..1);
                         } else {
                             pass.set_vertex_buffer(0, c.buf.slice(..));
