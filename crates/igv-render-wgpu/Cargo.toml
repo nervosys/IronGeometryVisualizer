@@ -13,6 +13,7 @@ igv-scene.workspace = true
 wgpu.workspace = true
 naga.workspace = true
 glam.workspace = true
+half = "2"
 bytemuck.workspace = true
 pollster.workspace = true
 image.workspace = true

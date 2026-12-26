@@ -162,7 +162,7 @@ limit, so the main session never reviewed its work. The config and piping work p
 ### M2: version control, CI and hygiene
 
 - [x] Initial commit (needs your go-ahead). First confirm that `.gitignore` excludes `reference/` and
-      `bench/out/` but keeps the committed `.spv` files, the colour-map PNGs and `defaultHDRI.png`.
+      `bench/out/` but keeps the committed `.spv` files, the colour-map PNGs and `default_env_log.png`.
 - [x] Create the GitHub repository (`nervosys/IronGeometryVisualizer`, as in `Cargo.toml`), choose its visibility
       and push.
 - [x] CI variables `IRON_GEOMETRY_CONVERTER_REPO` and `PHYSICALITY_REPO` are set, and the workflow now also checks
@@ -511,8 +511,8 @@ For each new converter reader, igv adds the extension, any orientation fixes, a 
 - [x] VTK / Scientific: all 6 VTK XML formats (`.vtp`/`.vtu` via converter; `.vti`, `.vtr`, `.vts` with zlib/LZMA + `.vtm` via `igv-load`), NetCDF-3 (`.nc`/`.cdf`/`.ncdf`), EXODUS II (`.e`/`.ex2`/`.exo`/`.g`), VTKHDF (`.vtkhdf`), and OpenVDB (`.vdb` volumes & `PointDataGrid`) all done.
 - [x] Medical: DICOM (`.dcm`, uncompressed 8/16-bit 2D/3D), NRRD (`.nrrd`/`.nhdr`, raw/ascii/gzip), and MetaImage (`.mhd`/`.mha`, raw/ascii/zlib) all done natively in `igv-load`.
 - [~] Meshes and scenes: QuakeMDL (`.mdl`), CityGML (`.gml`), VRML 2.0 (`.wrl`/`.vrml`), DirectX (`.x` with `SkinWeights` + `AnimationSet`), and Alembic Ogawa (`.abc` with `IXform`/`IPolyMesh`/`ICurves`/`ICamera` + animations) done natively in `igv-load`; Draco `.drc` and Draco-compressed glTF via `draco-core`).
-- [x] CAD and BIM: IFC2x3/IFC4 (`.ifc`) and OCCT XBF (`.xbf`, `igv-load/src/xbf.rs`) done natively in `igv-load`. XCAF colours: every OCCT-family part carries F3D's per-cell `Colors` array, and `xcaf-colors.xbf` matches F3D;
-      `xcaf-colors.stp` still differs in the converter's STEP colour resolution.
+- [x] CAD and BIM: IFC2x3/IFC4 (`.ifc`) and OCCT XBF (`.xbf`, `igv-load/src/xbf.rs`) done natively in `igv-load`. XCAF colours: every OCCT-family part carries F3D's per-cell `Colors` array, and `xcaf-colors.xbf` and
+      `xcaf-colors.stp` match F3D, edges included (igc 0.2.0).
 - [x] Point clouds: all 9 F3D PDAL formats done (`.pcd` via converter; `.pts`, `.ptx`, `.las`, `.bpf`, `.bin` TerraScan, `.csd`, `.qi`, `.sbet`, and `.slpk` Esri I3S/LEPCC natively in `igv-load`; `.laz` and COPC through the `laz` crate, decompressed chunk-parallel).
 - [ ] Other: OpenVDB and Esri SLPK.
 - [x] Reader options (`set_reader_option`, `-D Reader.option=value`): wired through `RenderOptions.reader_options`, F3D scripts, and `Loader::load_with_options`, applying `OCCT.linear_deflection`, `OCCT.angular_deflection`, `OCCT.relative_deflection`, `OCCT.read_wire`, `QuakeMDL.skin_index`, `IGV.surface_samples`, `IGV.curve_samples`, and `STL.weld` in `igv-load`.
@@ -543,12 +543,35 @@ animation, and file series. Time-stamped data goes onto the existing timeline: p
 in the transform hierarchy. All readers are native Rust in `igv-load`, each with fixtures, a load test and fuzz cases.
 
 - [ ] **LiDAR.** `.laz` and COPC done (pure-Rust `laz` crate, chunk-parallel). KITTI and nuScenes Velodyne `.bin` done (`capture.rs`).
-      Still to do: E57 (structured scans with poses, intensity and colour), and per-point GPS time as a scalar for
-      colouring and time filtering.
+      E57 done (`e57.rs`, pure-Rust `e57` crate behind the `e57` feature; one cloud per scan, posed; panorama images and
+      per-point timestamps are not read). LAS/LAZ GPS time is the `GpsTime` scalar, in seconds since the first return.
+      Still to do: filtering points by time.
+**Priority from 2026-12-24:** once igv is ahead of F3D, Gaussian splats, NeRF and time series come first. The yardstick
+is [SplatWalk](https://github.com/willeastcott/splat-walk) (PlayCanvas, WebGPU): igv should be faster both at creating
+such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of chunked SOG, CC BY 4.0) is the benchmark.
+
+- [ ] **Walkable splat scenes.** Run: chunked SOG (`lod-meta.json`) is read, and off-screen splats are left out of
+      the sort's visible set. `IGV_TIMING=1` prints GPU
+      timestamps per stage. RTX 3090 Ti, the SplatWalk scene looking down the passage, best of 60 frames: sort 2.2 ms;
+      draw 5.0 ms at 1080p, 13.7 ms at 2160p. PlayCanvas 2.25, the engine SplatWalk uses, on the same view: 7.1 and
+      14 ms from submit to done, 4.5 and 11.7 ms by its own profiler. So roughly level at 1080p, a little behind at
+      2160p. Tried without gain: smaller quads for faint splats, a 3-pass sort on 24-bit keys. Not worth doing:
+      projecting each splat once in a compute pass (a shader that does no projection only takes draw from 3.6 to
+      2.9 ms at 270p; SH costs nothing measurable). What would pay: drawing fewer splats, since most are hidden behind
+      nearer ones, and sorting only the visible ones. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
+      (`sog_write.rs`, `webp_write.rs`). The scene as a 1.2 GB `.ply` to SOG, 24 threads shared with other work: igv
+      15.5 s on the CPU, 69.4 MB, 38.5 dB against the `.ply` rendered; `splat-transform` 3.13 77 s with the RTX 3090 Ti,
+      68.4 MB, 37.0 dB. Most of the time left is the palette search, bound by memory. Still to do: chunked output
+      (`lod-meta.json`) and levels of detail. Play: a camera path on the timeline, motion blur and rolling
+      shutter, export to video frames.
+- [x] **Camera walks.** `igv-scene/src/walk.rs` turns a JSON route into an animated camera, so seeking, playing and
+      `{frame}` export are the ordinary ones; `igv-command/src/shutter.rs` averages renders over exposure and readout.
+      SplatWalk reprojects one render with a hand-made depth proxy; igv renders every picture. The SplatWalk scene at
+      1080p, RTX 3090 Ti, load included: 58 frames in 4.7 s, or 12 frames of 16 pictures each in 6.5 s.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
       Still to do: splat sequences (4D captures) through file series, and SPZ-compressed glTF splats.
-- [ ] **SLAM and VIO.** Done except ROS bags (`capture.rs`). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
+- [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP and ROS 1 bags, not ROS 2 `.db3`; sweeps form one thinned map rather than playing back one by one). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
       loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.

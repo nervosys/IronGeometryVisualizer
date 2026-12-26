@@ -95,6 +95,18 @@ joins a filter pipeline that runs again on every snapshot you load (`list_filter
 `clear_filters`; give a command `"persist": false` to apply it once). Space plays the snapshots over solver time
 and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
 `--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
+
+`--camera-walk=walk.json` walks the camera through any scene, on the same timeline:
+
+```json
+{"waypoints": [[2.5, -2.6, -21.4], [2.3, -2.6, -19.9], [2.2, -2.5, -16.9]], "speed": 1.2, "up": [0, -1, 0],
+ "steps": 1, "hold": [0.5, 0.5], "fov": 50,
+ "looks": [{"time": 1.2, "target": [-0.8, -2.5, -16.6], "hold": 0.6, "turn": 0.9}]}
+```
+
+Only `waypoints` is required. `speed` is in scene units per second; `steps` adds the movement of someone walking (0
+glides). `--shutter=0.0125 --rolling-shutter=0.016` give exported frames motion blur and the slant of a phone's sensor,
+from `--shutter-samples` (16) real renders per frame.
 `--coloring-range-mode=union` keeps one colour range over the snapshots (`coloring_range` with `scan` computes it
 at once).
 
@@ -130,7 +142,7 @@ SDK when present; precompiled SPIR-V is committed as a fallback.
 
 Beyond F3D's formats, every build also reads SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP
 sparse models, NeRF `transforms.json` camera rigs, Velodyne sweeps, URDF robots (with CSV joint logs), and Gaussian
-splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`.
+splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`. `igv scan.ply --output=scan.sog` writes any of them as SOG.
 
 `scripts/package.ps1` (PowerShell 7, also on Linux) builds a release and packages it with the licences: a `.zip` on
 Windows, a `.tar.gz` elsewhere, each with a SHA-256 file.
@@ -173,9 +185,8 @@ See the end of PLAN.md ("Status") for the current list. The main gaps:
 
 - Formats: IGES, binary USD and the proprietary CAD formats need the `native-cad` build.
 - STEP colours: MAPPED_ITEM and product colours, non-RGB colour specs and per-face colours on faceted solids are not
-  read yet. Per-face materials are in progress. IGES colours are per body only. On F3D's `xcaf-colors.stp` the face
-  colours match F3D, but edges are drawn black (F3D colours them from XCAF curve colours) and the 64 products load as
-  four merged meshes; both wait on the converter (igc 0.2.0). `xcaf-colors.xbf` matches.
+  read yet. Per-face materials are in progress. IGES colours are per body only. Face and edge colours of
+  F3D's `xcaf-colors.stp` and `xcaf-colors.xbf` match F3D.
 - Rendering: meshlets, GPU occlusion culling and LOD are not done (per-instance frustum culling is). The RTX backend
   does not draw volumes, as F3D gives ray tracing precedence over volume rendering.
 - RTX: Intel OIDN, OptiX and DLSS-RR are not wired in. The built-in a-trous denoiser ships.

@@ -179,7 +179,7 @@ fn looks_like_velodyne(path: &Path, head: &[u8]) -> bool {
 
 /// Which way a pose's own axes point.
 #[derive(Clone, Copy, PartialEq)]
-enum Marker {
+pub(crate) enum Marker {
     /// A camera with +Z forward and +Y down (computer-vision convention).
     CvCamera,
     /// A camera with -Z forward and +Y up (OpenGL and glTF convention).
@@ -190,13 +190,13 @@ enum Marker {
 
 /// Camera intrinsics reduced to what the frustum needs: half extents at unit depth.
 #[derive(Clone, Copy)]
-struct Lens {
+pub(crate) struct Lens {
     hx: f64,
     hy: f64,
 }
 
 impl Lens {
-    const DEFAULT: Self = Self { hx: 0.6, hy: 0.4 };
+    pub(crate) const DEFAULT: Self = Self { hx: 0.6, hy: 0.4 };
 
     fn new(w: f64, h: f64, fx: f64, fy: f64) -> Self {
         let l = Self { hx: 0.5 * w / fx, hy: 0.5 * h / fy };
@@ -208,20 +208,20 @@ impl Lens {
     }
 }
 
-struct Pose {
-    time: f64,
-    pos: DVec3,
-    rot: DQuat,
+pub(crate) struct Pose {
+    pub(crate) time: f64,
+    pub(crate) pos: DVec3,
+    pub(crate) rot: DQuat,
 }
 
 impl Pose {
-    fn matrix(&self) -> DMat4 {
+    pub(crate) fn matrix(&self) -> DMat4 {
         DMat4::from_rotation_translation(self.rot, self.pos)
     }
 }
 
 /// Time ramp (blue, cyan, green, yellow, red), linear RGB.
-fn ramp(t: f64) -> [f32; 3] {
+pub(crate) fn ramp(t: f64) -> [f32; 3] {
     const C: [[f32; 3]; 5] =
         [[0.05, 0.12, 0.85], [0.0, 0.6, 0.85], [0.1, 0.75, 0.15], [0.95, 0.75, 0.05], [0.9, 0.08, 0.05]];
     let x = (t.clamp(0.0, 1.0) * 4.0) as f32;
@@ -266,7 +266,7 @@ fn diagonal(points: impl Iterator<Item = DVec3>) -> f64 {
 }
 
 /// Draw the path itself: line strips coloured along time, each with a `Time` scalar.
-fn add_path(scene: &mut Scene, poses: &[Pose]) {
+pub(crate) fn add_path(scene: &mut Scene, poses: &[Pose]) {
     if poses.len() < 2 {
         return;
     }
@@ -291,7 +291,7 @@ fn add_path(scene: &mut Scene, poses: &[Pose]) {
 }
 
 /// A marker that travels along the poses on the timeline, with a camera riding on it.
-fn add_mover(scene: &mut Scene, poses: &[Pose], marker: Marker, lens: Lens, size: f64) {
+pub(crate) fn add_mover(scene: &mut Scene, poses: &[Pose], marker: Marker, lens: Lens, size: f64) {
     let mut instances = Vec::new();
     if marker == Marker::Body {
         for (axis, color) in
@@ -445,7 +445,7 @@ fn add_views(scene: &mut Scene, views: &[View], marker: Marker, size: f64) {
 }
 
 /// Frustum size for a set of camera centres: a fraction of the spacing of the rig, never zero.
-fn marker_size(centres: impl Iterator<Item = DVec3>) -> f64 {
+pub(crate) fn marker_size(centres: impl Iterator<Item = DVec3>) -> f64 {
     let d = diagonal(centres) * 0.03;
     if d > 1e-9 { d } else { 0.25 }
 }
@@ -979,8 +979,15 @@ fn velodyne(path: &Path, bytes: &[u8]) -> Result<Scene, LoadError> {
             units: None,
         });
     }
-    // Sweeps have no colour of their own: colour by height, over the 2nd to 98th percentile so that a few stray
-    // returns do not flatten the range. Intensity and ring stay available as scalars.
+    // Sweeps have no colour of their own. Intensity and ring stay available as scalars.
+    let colors = height_colors(&positions);
+    let name = s.name.clone();
+    s.add_points(PointData { name, origin: [0.0; 3], positions, colors: Some(colors), normals: None, scalars });
+    Ok(s)
+}
+
+/// Colours by height, over the 2nd to 98th percentile so that a few stray returns do not flatten the range.
+pub(crate) fn height_colors(positions: &[[f32; 3]]) -> Vec<[f32; 4]> {
     let mut z: Vec<f32> = positions.iter().map(|p| p[2]).collect();
     let mut at = |q: usize| {
         let k = (z.len() * q / 100).min(z.len().saturating_sub(1));
@@ -988,14 +995,11 @@ fn velodyne(path: &Path, bytes: &[u8]) -> Result<Scene, LoadError> {
     };
     let (lo, hi) = (at(2), at(98));
     let span = (hi - lo).max(1e-3);
-    let colors = positions.iter().map(|p| {
+    let color = |p: &[f32; 3]| {
         let [r, g, b] = ramp(f64::from((p[2] - lo) / span));
         [r, g, b, 1.0]
-    });
-    let colors = colors.collect();
-    let name = s.name.clone();
-    s.add_points(PointData { name, origin: [0.0; 3], positions, colors: Some(colors), normals: None, scalars });
-    Ok(s)
+    };
+    positions.iter().map(color).collect()
 }
 
 #[cfg(test)]

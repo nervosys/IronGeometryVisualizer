@@ -8,7 +8,7 @@ use glam::{DMat4, DVec3};
 use igv_scene::{Aabb, LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_to_linear};
 use std::path::Path;
 
-const MAX_POINTS: usize = 50_000_000;
+pub(crate) const MAX_POINTS: usize = 50_000_000;
 
 pub(crate) fn is_pts_path(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pts"))
@@ -344,6 +344,15 @@ fn las_rgb_offset(fmt: u8) -> Option<usize> {
     }
 }
 
+/// Byte offset of the f64 GPS time inside a LAS point record.
+fn las_gps_offset(fmt: u8) -> Option<usize> {
+    match fmt {
+        1 | 3 | 4 | 5 => Some(20),
+        6..=10 => Some(22),
+        _ => None,
+    }
+}
+
 /// Byte offset of classification byte inside a LAS point record.
 fn las_class_offset(fmt: u8) -> usize {
     if fmt >= 6 { 16 } else { 15 }
@@ -474,7 +483,9 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
 
     let rgb_off = las_rgb_offset(pt_fmt).filter(|&o| o + 6 <= rec_len);
     let cls_off = las_class_offset(pt_fmt);
+    let gps_off = las_gps_offset(pt_fmt).filter(|&o| o + 8 <= rec_len);
 
+    let mut gps = Vec::with_capacity(if gps_off.is_some() { pt_count } else { 0 });
     let mut world_pts = Vec::with_capacity(pt_count);
     let mut intensities = Vec::with_capacity(pt_count);
     let mut classifications = Vec::with_capacity(pt_count);
@@ -492,6 +503,9 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
         intensities.push(f32::from(read_u16_le(rec, 12).unwrap_or(0)));
         let cls = rec.get(cls_off).copied().unwrap_or(0);
         classifications.push(f32::from(if pt_fmt < 6 { cls & 0x1F } else { cls }));
+        if let Some(o) = gps_off {
+            gps.push(read_f64_le(rec, o).unwrap_or(0.0));
+        }
         if let Some(ro) = rgb_off {
             raw_rgb.push([
                 read_u16_le(rec, ro).unwrap_or(0),
@@ -519,7 +533,7 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
         None
     };
 
-    let scalars = vec![
+    let mut scalars = vec![
         ScalarArray {
             name: "Intensity".into(),
             location: ScalarLocation::Point,
@@ -536,13 +550,36 @@ pub(crate) fn load_las(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resul
         },
     ];
 
+    // GPS times are around 1e5 to 1e9 s, where f32 steps are up to a minute: keep seconds since the first return.
+    let (t0, t1) = gps
+        .iter()
+        .filter(|t| t.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &t| (lo.min(t), hi.max(t)));
+    let timed = t1 > t0;
+    if timed {
+        scalars.push(ScalarArray {
+            name: "GpsTime".into(),
+            location: ScalarLocation::Point,
+            components: 1,
+            values: gps.iter().map(|&t| if t.is_finite() { (t - t0) as f32 } else { f32::NAN }).collect(),
+            units: Some("s".into()),
+        });
+    }
+
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("las");
     let kind = if compressed { "LAZ" } else { "LAS" };
     let provenance = match forced {
         Some(h) => format!("loaded {} as {kind} {ver_maj}.{ver_min} (forced by --force-reader={h})", path.display()),
         None => format!("loaded {} as {kind} {ver_maj}.{ver_min} (fmt {pt_fmt}, {pt_count} points)", path.display()),
     };
-    build_point_cloud_scene(stem, kind, &world_pts, colors_srgb, scalars, Some("+z"), provenance)
+    let mut scene = build_point_cloud_scene(stem, kind, &world_pts, colors_srgb, scalars, Some("+z"), provenance)?;
+    if timed {
+        // Bit 0 of the global encoding: adjusted standard GPS time (minus 1e9 s) rather than seconds of the GPS week.
+        let clock = if read_u16_le(bytes, 6).unwrap_or(0) & 1 == 1 { "adjusted standard" } else { "week" };
+        scene.metadata.insert("gps_time_start".into(), format!("{t0:.6}"));
+        scene.metadata.insert("gps_time_kind".into(), clock.into());
+    }
+    Ok(scene)
 }
 
 #[cfg(test)]
@@ -617,6 +654,28 @@ mod tests {
         assert_eq!(pa.positions, pb.positions);
         assert_eq!(pa.colors, pb.colors);
         assert_eq!(pa.scalars, pb.scalars);
+    }
+
+    /// GPS times keep sub-millisecond steps although adjusted standard time is far beyond f32 precision.
+    #[test]
+    fn las_gps_time_is_relative_to_the_first_return() {
+        for (fmt, len, at) in [(1u8, 28usize, 20usize), (6, 30, 22)] {
+            let mut f = las12_header(3, fmt, 227, 0);
+            f[105..107].copy_from_slice(&(len as u16).to_le_bytes());
+            f[6] = 1;
+            for t in [300_000_000.002_f64, 300_000_000.0, 300_000_000.001_5] {
+                let mut r = vec![0u8; len];
+                r[at..at + 8].copy_from_slice(&t.to_le_bytes());
+                f.extend_from_slice(&r);
+            }
+            let s = load_las(Path::new("t.las"), &f, None).unwrap();
+            let g = s.points[0].scalars.iter().find(|s| s.name == "GpsTime").unwrap();
+            for (v, want) in g.values.iter().zip([0.002, 0.0, 0.0015]) {
+                assert!((v - want).abs() < 1e-6, "format {fmt}: {v} vs {want}");
+            }
+            assert_eq!(s.metadata["gps_time_start"], "300000000.000000");
+            assert_eq!(s.metadata["gps_time_kind"], "adjusted standard");
+        }
     }
 
     /// A compressed header with no LASzip VLR, or a truncated stream, is an error, not a panic.

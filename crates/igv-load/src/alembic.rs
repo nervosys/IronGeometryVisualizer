@@ -1489,7 +1489,7 @@ pub(crate) fn parse_alembic_bytes(bytes: &[u8], name: &str) -> Result<Scene, Loa
 
     let mut scene = Scene::new(name);
     scene.metadata = metadata;
-    scene.materials.push(PbrMaterial { name: "default".into(), ..PbrMaterial::default() });
+    scene.materials.push(PbrMaterial { name: "default".into(), ..PbrMaterial::unassigned() });
 
     let mut builder = Builder { ogawa: &ogawa, scene, channels: Vec::new(), max_time: 0.0, default_mat: 0 };
 

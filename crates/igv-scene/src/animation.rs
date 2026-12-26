@@ -39,9 +39,8 @@ impl AnimationSupport {
 pub fn animation_support_for_extension(ext: &str) -> AnimationSupport {
     match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "gltf" | "glb" => AnimationSupport::Multi,
-        "fbx" | "dae" | "usd" | "usda" | "usdc" | "usdz" | "x" | "mdl" | "urdf" | "tum" | "kitti" | "g2o" => {
-            AnimationSupport::Single
-        }
+        "fbx" | "dae" | "usd" | "usda" | "usdc" | "usdz" | "x" | "mdl" | "urdf" | "tum" | "kitti" | "g2o" | "mcap"
+        | "bag" => AnimationSupport::Single,
         "abc" | "vtkhdf" | "e" | "ex2" | "exo" | "g" | "nc" | "cdf" | "ncdf" | "series" => AnimationSupport::Unique,
         _ => AnimationSupport::None,
     }
@@ -646,6 +645,8 @@ impl Scene {
         let skinned_instances: HashSet<usize> = self.skins.iter().flat_map(|s| s.instances.iter().copied()).collect();
         let identity_cols = DMat4::IDENTITY.to_cols_array();
 
+        // Moving only cameras is no change to the scene, and must not make the renderers upload it again.
+        let mut drawn = !self.skins.is_empty() || !self.morphs.is_empty();
         for (node, world) in self.nodes.iter_mut().zip(worlds.iter()) {
             let cols = world.to_cols_array();
             node.world_transform = Some(cols);
@@ -653,7 +654,9 @@ impl Scene {
                 if let Some(inst) = self.instances.get_mut(inst_idx) {
                     // glTF 2.0 §3.7.3.2: skinned mesh vertices are already placed in world space by the
                     // joint matrices, so the skinned mesh node's transform MUST be ignored.
-                    inst.transform = if skinned_instances.contains(&inst_idx) { identity_cols } else { cols };
+                    let to = if skinned_instances.contains(&inst_idx) { identity_cols } else { cols };
+                    drawn |= inst.transform != to;
+                    inst.transform = to;
                 }
             }
             if let Some(cam_idx) = node.camera
@@ -817,7 +820,9 @@ impl Scene {
             }
         }
 
-        self.touch();
+        if drawn {
+            self.touch();
+        }
         true
     }
 }

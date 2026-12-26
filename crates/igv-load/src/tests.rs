@@ -624,7 +624,7 @@ fn gaussian_splat_ply_becomes_splats_not_points() {
     let base = 100.0 * i as f32;
     let expect: Vec<f32> = (0..3).flat_map(|j| (0..3).map(move |ch| base + (ch * 3 + j) as f32)).collect();
     assert_eq!(&sp.sh_rest[i * 9..i * 9 + 9], expect.as_slice());
-    assert!(s.provenance.iter().any(|p| p.contains("gaussian splats")), "{:?}", s.provenance);
+    assert!(s.provenance.iter().any(|p| p.contains("3DGS PLY (3 splats")), "{:?}", s.provenance);
     let b = s.bounds();
     assert!(b.min[0] < 1000.0 && b.max[0] > 1002.0, "bounds include the 3-sigma padding");
 }
@@ -828,6 +828,31 @@ fn f3d_cheese_stp_is_yellow() {
     assert!(colours.iter().any(|c| c[0] > 0.5 && c[1] > 0.4 && c[2] < 0.2), "{colours:?}");
 }
 
+/// The STEP and XBF files hold the same parts, so the drawn length of edges in each colour is the same.
+#[test]
+fn f3d_xcaf_colors_stp_edges_match_the_xbf() {
+    let (Some(stp), Some(xbf)) = (f3d_data("xcaf-colors.stp"), f3d_data("xcaf-colors.xbf")) else { return };
+    let lengths = |p: &Path| {
+        let s = ConverterLoader::new().load(p).unwrap();
+        let mut out = std::collections::BTreeMap::<[u8; 3], f64>::new();
+        for inst in &s.instances {
+            let Geometry::Mesh(m) = inst.geometry else { continue };
+            let (m, w) = (&s.meshes[m], inst.matrix());
+            let Some(c) = m.line_color else { continue };
+            let at = |i: u32| w.transform_point3(glam::Vec3::from(m.positions[i as usize]).as_dvec3());
+            let len: f64 = m.lines.as_chunks::<2>().0.iter().map(|l| at(l[0]).distance(at(l[1]))).sum();
+            *out.entry(c.map(|v| (v * 255.0).round() as u8)).or_default() += len;
+        }
+        out
+    };
+    let (a, b) = (lengths(&stp), lengths(&xbf));
+    assert_eq!(a.len(), 4, "black, red, green and blue edges: {a:?}");
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+    for (k, v) in &a {
+        assert!((v / b[k] - 1.0).abs() < 1e-3, "{k:?}: STEP {v}, XBF {}", b[k]);
+    }
+}
+
 #[test]
 fn f3d_xcaf_colors_stp_has_red_green_blue_white() {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/f3d/testing/data/xcaf-colors.stp");
@@ -840,16 +865,9 @@ fn f3d_xcaf_colors_stp_has_red_green_blue_white() {
     assert!(has(&|c| c[0] > 0.7 && c[1] < 0.3 && c[2] < 0.3), "red: {colours:?}");
     assert!(has(&|c| c[1] > 0.7 && c[0] < 0.3 && c[2] < 0.3), "green: {colours:?}");
     assert!(has(&|c| c[2] > 0.7 && c[0] < 0.3 && c[1] < 0.3), "blue: {colours:?}");
-    // White faces carry no colour of their own: they use the default material (no instance material).
-    assert_eq!(colours.len(), 3, "{colours:?}");
-    assert!(
-        scene
-            .instances
-            .iter()
-            .any(|i| i.material.is_none()
-                && matches!(i.geometry, Geometry::Mesh(m) if scene.meshes[m].triangle_count() > 0)),
-        "white (uncoloured) faces"
-    );
+    // Faces without a colour of their own are white, as F3D's CAD settings draw them.
+    assert!(has(&|c| *c == [1.0; 4]), "white: {colours:?}");
+    assert_eq!(colours.len(), 4, "{colours:?}");
 }
 
 #[test]

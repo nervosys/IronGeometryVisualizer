@@ -21,6 +21,7 @@ mod render;
 pub mod scalar_bar;
 mod scene_gpu;
 mod splats;
+mod timer;
 mod volume;
 
 pub use render::{WgpuRenderer, backend_preference, instance_flags, required_features};

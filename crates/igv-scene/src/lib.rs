@@ -23,6 +23,7 @@ pub mod streamlines;
 pub mod text;
 pub mod volume;
 pub mod volume_render;
+pub mod walk;
 
 pub use animation::{
     AnimationChannel, AnimationClip, AnimationSupport, ChannelPath, Interpolation, MorphBinding, MorphTarget,

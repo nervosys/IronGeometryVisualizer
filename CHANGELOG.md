@@ -5,8 +5,30 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Mobile app
+
+- `mobile/` is an Expo app for Android and iOS on the same Rust engine: `crates/igv-mobile` draws into the native view
+  on a thread of its own, and TypeScript only draws the interface. A model and its material, buffer and texture files
+  are opened by choosing them together.
+
+### Drawing
+
+- Point clouds drawn as plain discs go to the graphics card as one list of triangles instead of an instance per point:
+  5 million points take 2.8 ms instead of 4.0 ms at 5 px, and 1.8 ms instead of 4.0 ms at 2 px (RTX 3090 Ti,
+  1600x1000). At 10 px, where filling the discs dominates, nothing changes.
+
+### Camera walks
+
+- `--camera-walk=walk.json` (command `camera_walk`) moves the camera along waypoints, turning to look at things on the
+  way, with optional steps. It plays on the timeline and exports with `{frame}`.
+- `--shutter`, `--rolling-shutter` and `--shutter-samples` expose exported frames as a camera would, averaging real
+  renders in linear light.
+- Animations that move only the camera no longer re-hash the scene or upload it again for each frame.
+
 ### Formats
 
+- Binary `.ply` meshes of triangles and point clouds are read in parallel straight from the file, with the result the
+  converter gives. Other PLY files go through the converter as before.
 - Draco (`.drc`) meshes and point clouds are read with the pure-Rust `draco-core` decoder, behind igv-load's
   `draco` feature (on in every igv build). Authored normals are also a `Normals` point array, as in F3D. Formats parity
   is now 53 of 53.
@@ -14,13 +36,31 @@ and versions follow [Semantic Versioning](https://semver.org/).
   memory (no base64 round trip) and hands that to the converter's glTF reader.
 - `.laz` (LASzip-compressed LAS, and COPC, which is LAZ) is read natively with the pure-Rust `laz` crate, decompressing
   chunks in parallel.
+- LAS and LAZ GPS time is a `GpsTime` scalar for colouring, in seconds since the first return.
+- E57 laser scans (`.e57`) load, each scan as its own cloud in its registered place, with colour and intensity.
+- ROS recordings load: MCAP (`.mcap`) and ROS 1 bags (`.bag`), with lz4, zstd or bz2 chunks. Poses and odometry become
+  trajectories on the timeline; point clouds and laser scans are placed by the recorded TF tree into one map.
 - SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP sparse models and NeRF `transforms.json`
   camera rigs load as geometry, with poses on the timeline; so do KITTI and nuScenes Velodyne sweeps (`.bin`).
 - URDF robots load with their meshes and joints. A joint log beside the file (`<robot>.csv`) drives the robot;
   without one a "joint sweep" clip moves each joint through its limits.
-- More Gaussian splats: `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting`.
+- More Gaussian splats: `.ksplat`, PlayCanvas compressed `.ply`, SOG and chunked SOG scenes (`lod-meta.json`), and glTF `KHR_gaussian_splatting`.
 - STEP, IGES, BREP and XBF parts carry F3D's per-cell `Colors` array (the face's colour, white when unset), so F3D's
   XCAF colour views (`-csy`) work. `xcaf-colors.xbf` now matches F3D face for face.
+
+- STEP edges take the colour the file gives them (`xcaf-colors.stp` matches its `.xbf` twin), and STEP products keep
+  their own named nodes.
+
+### Rendering
+
+- Gaussian splats blend in sRGB values, as they do in training, instead of linear light. Scans were too light and hazy.
+- `--output=scene.sog` writes Gaussian splats as PlayCanvas SOG, from any splat format igv reads. No GPU needed: 5 million
+  splats take about 15 s, where `splat-transform` takes 77 s with one, for a file of nearly the same size (+1.4%) and accuracy.
+- Splat `.ply` files load about 30 times faster (5 million splats: 0.7 s instead of 22 s).
+- Splat scenes upload faster and need less memory: a degree 3 splat takes 160 bytes on the GPU instead of 256.
+- The default look matches F3D 4.0.1: its studio environment (stored as a 137 KB image instead of F3D's 2.5 MB HDR),
+  VTK's own light-kit strengths, and linear grey 0.65 for surfaces without a material. glTF surfaces without a
+  material stay white, as the format requires, and so do uncoloured CAD faces.
 
 ### Platforms
 
@@ -28,7 +68,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Building
 
-- IronGeometryConverter (`igc-*` 0.1.0) now comes from crates.io instead of a pinned GitHub commit. To build against
+- IronGeometryConverter (`igc-*` 0.2.0) now comes from crates.io instead of a pinned GitHub commit. To build against
   a local checkout, use the `[patch.crates-io]` note in `Cargo.toml`.
 - `.cargo/config.toml` no longer sets a machine-specific target directory, which broke `cargo test` on Linux; builds
   go to `./target` unless `CARGO_TARGET_DIR` is set.

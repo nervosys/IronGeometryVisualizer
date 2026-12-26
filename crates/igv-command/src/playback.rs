@@ -245,11 +245,15 @@ impl Session {
             if let Some(idx) = self.options.camera_index
                 && let Some(sc) = self.scene.cameras.get(idx as usize).filter(|c| c.node.is_some())
             {
-                let bounds = self.view_bounds();
+                let volumes = self.options.volume && !self.options.raytracing;
+                let bounds = match self.bounds_cache {
+                    Some((rev, v, b)) if rev == self.scene.revision && v == volumes => b,
+                    _ => self.view_bounds(),
+                };
+                self.bounds_cache = Some((self.scene.revision, volumes, bounds));
                 self.camera = sc.to_camera(&bounds);
             }
             self.playback.time = Some(time);
-            self.hash_cache = None;
             self.last_frame = None;
         }
         evaluated
@@ -566,6 +570,33 @@ impl Session {
         };
         let k = k as usize;
         self.show_frame(&tl, k, tl.time(k))
+    }
+
+    /// Add a camera walk to the scene, make it the camera, and show its start.
+    pub(crate) fn camera_walk(&mut self, p: &Value) -> Result<Value, CommandError> {
+        let text = match (p.get("path").and_then(Value::as_str), p.get("walk")) {
+            (Some(path), None) => {
+                std::fs::read_to_string(path).map_err(|e| CommandError::new("io_error", format!("{path}: {e}")))?
+            }
+            (None, Some(walk)) => walk.to_string(),
+            _ => return Err(CommandError::params("give either path or walk")),
+        };
+        if self.timeline().len() >= 2 {
+            return Err(CommandError::new("unsupported", "a walk through a file series is not supported yet"));
+        }
+        let up = self.options.up.vector();
+        let add = igv_scene::walk::Walk::from_json(&text).and_then(|w| w.add_to(&mut self.scene, up));
+        let (camera, clip) = add.map_err(|e| CommandError::params(format!("camera walk: {e}")))?;
+        // Clips that play already go on playing. The default, 0, may be the walk itself.
+        let mut clips = self.active_animation_clips();
+        if !clips.contains(&clip) {
+            clips.push(clip);
+        }
+        self.options.animation_indices = clips.iter().map(|&c| c as i32).collect();
+        self.options.camera_index = Some(camera as u32);
+        self.apply_scene_animation(0.0);
+        let duration = self.scene.animations[clip].duration;
+        Ok(json!({"camera_index": camera, "animation_index": clip, "duration": duration}))
     }
 
     /// F3D `jump_to_keyframe`: jump to a keyframe timestamp of the active document animation clip(s) (or snapshot

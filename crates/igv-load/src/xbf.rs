@@ -2240,7 +2240,7 @@ impl<'a> Builder<'a> {
 fn push_edge(c: &mut BrepCtx, a: u32, b: u32, curve: BrepCurve<f64>, curv_color: Option<[f32; 3]>) -> u32 {
     c.brep.curves.push(curve);
     let ci = (c.brep.curves.len() - 1) as u32;
-    c.brep.edges.push(BrepEdge { start: a, end: b, curve: Some(ci) });
+    c.brep.edges.push(BrepEdge { start: a, end: b, curve: Some(ci), material: None });
     c.edge_colors.push(curv_color);
     (c.brep.edges.len() - 1) as u32
 }
@@ -2683,6 +2683,7 @@ pub(crate) fn load(bytes: &[u8], path: &Path, params: &LoadParams) -> Result<Sce
 
     // 9. F3D's per-cell `Colors` array (face colour, white when unset), which its XCAF tests colour by.
     crate::add_occt_face_colors(&mut scene);
+    crate::whiten_unassigned(&mut scene);
     Ok(scene)
 }
 

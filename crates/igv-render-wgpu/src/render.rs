@@ -29,14 +29,13 @@ fn next_res_id() -> u64 {
 }
 
 const SHADOW_SIZE: u32 = 2048;
-/// Intensity of F3D's default HDRI as ambient light, calibrated against F3D 4.0 renders (`vs_f3d`).
-const DEFAULT_ENV_INTENSITY: f32 = 0.9;
-/// Key light intensity of the default light kit (fill and back lights follow vtkLightKit's ratios), as radiance
-/// divided by pi; calibrated against F3D 4.0 renders.
-const KIT_KEY_INTENSITY: f32 = 0.1;
-/// Head light as a fraction of the key light. vtkLightKit's default is 1/3; F3D's coloured models (cube, cheese) fit
-/// best with a stronger head light, which lifts faces turned towards the camera over those lit from above.
-const KIT_HEAD_RATIO: f32 = 1.0;
+/// F3D's default HDRI as ambient light is used at full strength.
+const DEFAULT_ENV_INTENSITY: f32 = 1.0;
+/// Key light of the default light kit as radiance divided by pi. `vtkLightKit`'s key intensity is 0.75, and VTK's
+/// PBR shader divides the Lambert term by pi without scaling the light up by it.
+const KIT_KEY_INTENSITY: f32 = 0.75 * std::f32::consts::FRAC_1_PI;
+/// Head light as a fraction of the key light (`vtkLightKit`'s key-to-head ratio of 3).
+const KIT_HEAD_RATIO: f32 = 1.0 / 3.0;
 
 struct Tex {
     tex: wgpu::Texture,
@@ -447,7 +446,11 @@ pub fn instance_flags() -> wgpu::InstanceFlags {
 
 /// Optional adapter features requested by IGV (currently hardware pipeline caching when supported).
 pub fn required_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features() & wgpu::Features::PIPELINE_CACHE
+    let mut wanted = wgpu::Features::PIPELINE_CACHE;
+    if std::env::var_os("IGV_TIMING").is_some() {
+        wanted |= wgpu::Features::TIMESTAMP_QUERY;
+    }
+    adapter.features() & wanted
 }
 
 fn validate_interactive() -> bool {
@@ -514,7 +517,7 @@ impl WgpuRenderer {
     pub fn from_device(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, adapter_info: wgpu::AdapterInfo) -> Self {
         let limits = device.limits();
         let layouts = Layouts::new(&device);
-        let splats = SplatRenderer::new(&device);
+        let splats = SplatRenderer::new(&device, &queue);
         let volumes = VolumeRenderer::new(&device);
         let defaults = Defaults::new(&device, &queue);
         let mk = |label: &str, size: u64, usage: wgpu::BufferUsages| {
@@ -971,6 +974,7 @@ impl WgpuRenderer {
             PipeKey::Depth { cull_back: true },
             PipeKey::Points { compact: true, variant: PointVariant::Flat },
             PipeKey::Points { compact: false, variant: PointVariant::Flat },
+            PipeKey::PointCloud,
             PipeKey::Lines,
             PipeKey::Grid,
             PipeKey::Sky { depth: true },
@@ -1440,7 +1444,7 @@ impl WgpuRenderer {
         let rt = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         if self.targets.as_ref().is_none_or(|t| t.w != w || t.h != h) {
             let d = &self.device;
-            let hdr = make_tex(d, "hdr", w, h, HDR_FORMAT, rt);
+            let hdr = make_tex(d, "hdr", w, h, HDR_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
             let depth = make_tex(d, "depth", w, h, DEPTH_FORMAT, rt);
             let ldr = make_tex(d, "ldr", w, h, LDR_FORMAT, rt);
             let hdr_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1725,10 +1729,7 @@ impl WgpuRenderer {
             approx
                 .push("image-based lighting: GGX prefiltered cubemap 256 (SH9 irradiance, split-sum BRDF LUT)".into());
         } else {
-            approx.push(
-                "neutral procedural gradient environment for ambient lighting (SH9 irradiance, prefiltered cubemap)"
-                    .into(),
-            );
+            approx.push("default studio environment for ambient lighting (SH9 irradiance, prefiltered cubemap)".into());
         }
         let display_depth = options.display_depth;
         if display_depth && options.scalar_coloring.is_some() {
@@ -1767,6 +1768,11 @@ impl WgpuRenderer {
             PointSprites::Sphere => PointVariant::Sphere,
             PointSprites::Gaussian => PointVariant::Gaussian,
             _ => PointVariant::Flat,
+        };
+        let cloud_key = if sprites == PointSprites::None {
+            PipeKey::PointCloud
+        } else {
+            PipeKey::Points { compact: true, variant: point_variant }
         };
         let sprite_params = if sprites == PointSprites::None {
             [0.0f32; 4]
@@ -1842,7 +1848,7 @@ impl WgpuRenderer {
                     shadow_dir_world = Some((view_rot3.transpose() * d).normalize());
                 }
             } else {
-                // vtkLightKit defaults (F3D adds one when the scene has no lights): key 1, fill key/3, back lights
+                // vtkLightKit defaults (F3D adds one when the scene has no lights): key 0.75, fill key/3, back lights
                 // key/3.5 each, head light key/3.
                 let ls = KIT_KEY_INTENSITY * light_scale;
                 let key = kit(10.0, 50.0);
@@ -2096,6 +2102,11 @@ impl WgpuRenderer {
                     splat_pending.push(splats::Pending {
                         set: si,
                         zrow: splats::z_row(&mv),
+                        cull: if ortho {
+                            Default::default()
+                        } else {
+                            crate::gpu_sort::Cull::new(&mv, &proj, [iw as f32, ih as f32])
+                        },
                         ortho,
                         uniform_offset: (uniforms.len() as u64 * stride) as u32,
                     });
@@ -2169,7 +2180,7 @@ impl WgpuRenderer {
                 "gaussian splats: EWA with the affine projection Jacobian, 0.3 px low-pass, quads at 3 sigma".into(),
             );
             approx.push(if splats_display {
-                "gaussian splat colours are display-referred: tone mapping and exposure are bypassed for this splat-only frame; colours are sRGB-decoded and blended in linear space".into()
+                "gaussian splat colours are display-referred: tone mapping and exposure are bypassed for this splat-only frame; they blend in sRGB values, as in training".into()
             } else {
                 "gaussian splats are tone mapped like other geometry; they are drawn after opaque geometry and before translucent meshes".into()
             });
@@ -2458,7 +2469,7 @@ impl WgpuRenderer {
                     d,
                     l,
                     match a.kind {
-                        AuxKind::PointChunk { .. } => PipeKey::Points { compact: true, variant: point_variant },
+                        AuxKind::PointChunk { .. } => cloud_key,
                         AuxKind::MeshPoints { .. } => PipeKey::Points { compact: false, variant: point_variant },
                         AuxKind::Segments { .. } => PipeKey::Lines,
                     },
@@ -3181,7 +3192,7 @@ impl WgpuRenderer {
             let mut current: Option<PipeKey> = None;
             for a in aux.iter() {
                 let key = match a.kind {
-                    AuxKind::PointChunk { .. } => PipeKey::Points { compact: true, variant: point_variant },
+                    AuxKind::PointChunk { .. } => cloud_key,
                     AuxKind::MeshPoints { .. } => PipeKey::Points { compact: false, variant: point_variant },
                     AuxKind::Segments { .. } => PipeKey::Lines,
                 };
@@ -3197,8 +3208,12 @@ impl WgpuRenderer {
                         let c = &g.chunks[chunk];
                         let bg = if a.scalar { c.scalar.as_ref().map_or(&c.base_bg, |s| &s.1) } else { &c.base_bg };
                         pass.set_bind_group(1, bg, &[]);
-                        pass.set_vertex_buffer(0, c.buf.slice(..));
-                        pass.draw(0..4, 0..c.count);
+                        if cloud_key == PipeKey::PointCloud {
+                            pass.draw(0..c.count * 3, 0..1);
+                        } else {
+                            pass.set_vertex_buffer(0, c.buf.slice(..));
+                            pass.draw(0..4, 0..c.count);
+                        }
                     }
                     AuxKind::MeshPoints { mesh } => {
                         let Some(Some(g)) = sg.meshes.get(mesh) else { continue };
@@ -3233,9 +3248,27 @@ impl WgpuRenderer {
                 pass.set_bind_group(1, axes_grid_bg, &[]);
                 pass.draw(0..6, 0..axes_grid_count);
             }
-            // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing.
             if !splat_draws.is_empty() && !display_depth {
-                self.splats.encode(&mut pass, frame_bg, &splat_draws);
+                // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing. They
+                // blend in their own layer, so what follows them needs a new pass.
+                drop(pass);
+                let t = targets;
+                self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.view);
+                pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("after splats"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.hdr.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth.view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
             }
             // Alpha-blended translucent meshes (`none`, `sort`, `sort_cpu`), depth-tested, not depth-writing.
             if has_alpha {
@@ -3951,6 +3984,9 @@ impl WgpuRenderer {
         });
         self.device.poll(wgpu::Maintain::Wait);
         tm("frame complete", t0);
+        if let Some(t) = &mut self.splats.timer {
+            t.report(&self.device);
+        }
         rx.recv()
             .map_err(|e| RenderError::Gpu(format!("readback channel closed: {e}")))?
             .map_err(|e| RenderError::Gpu(format!("readback map failed: {e}")))?;

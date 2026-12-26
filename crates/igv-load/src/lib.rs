@@ -11,6 +11,8 @@ mod dicom;
 mod directx;
 #[cfg(feature = "draco")]
 mod drc;
+#[cfg(feature = "e57")]
+mod e57;
 mod exodus;
 mod fluidx3d;
 #[cfg(feature = "draco")]
@@ -26,8 +28,12 @@ mod metaimage;
 mod netcdf;
 mod nrrd;
 mod physicality;
+mod ply;
 mod pointcloud;
+#[cfg(feature = "ros")]
+mod ros;
 mod slpk;
+mod sog_write;
 mod splat_formats;
 mod splats;
 mod stl;
@@ -39,8 +45,11 @@ mod vti;
 mod vtk;
 mod vtkhdf;
 mod vtm;
+mod webp_write;
 mod weld;
 mod xbf;
+
+pub use sog_write::write_sog;
 
 use glam::DMat4;
 use igc_core::Vec3;
@@ -99,7 +108,7 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if is_drc_hint(hint) {
         return Some("drc");
     }
-    for ext in ["urdf", "ksplat", "sog"] {
+    for ext in ["urdf", "ksplat", "sog", "e57", "mcap", "bag"] {
         if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
             return Some(ext);
         }
@@ -171,6 +180,13 @@ pub fn sniff_volume_extension(bytes: &[u8]) -> Option<&'static str> {
     }
     if pointcloud::looks_like_las(bytes) {
         return Some("las");
+    }
+    #[cfg(feature = "ros")]
+    if ros::looks_like_ros(bytes) {
+        return Some("mcap");
+    }
+    if bytes.starts_with(b"ASTM-E57") {
+        return Some("e57");
     }
     if bytes.starts_with(b"DRACO") {
         return Some("drc");
@@ -428,6 +444,27 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return pointcloud::load_las(path, &bytes, forced);
         }
+        if forced.is_some_and(is_e57_hint) || (forced.is_none() && is_e57_path(path)) {
+            #[cfg(feature = "e57")]
+            {
+                let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
+                return e57::load(path, &bytes, forced);
+            }
+            #[cfg(not(feature = "e57"))]
+            return Err(LoadError::UnsupportedFormat(format!(
+                "{}: E57 needs igv built with the `e57` feature",
+                path.display()
+            )));
+        }
+        if forced.map_or_else(|| is_ros_path(path), is_ros_hint) {
+            #[cfg(feature = "ros")]
+            return ros::load(path);
+            #[cfg(not(feature = "ros"))]
+            return Err(LoadError::UnsupportedFormat(format!(
+                "{}: ROS recordings need igv built with the `ros` feature",
+                path.display()
+            )));
+        }
         if forced.is_some_and(is_drc_hint) || (forced.is_none() && is_drc_path(path)) {
             #[cfg(feature = "draco")]
             {
@@ -591,6 +628,9 @@ impl ConverterLoader {
             return result.map_err(|reason| LoadError::Parse(format!("{}: {reason}", path.display())));
         }
         let context = ImportContext::for_path(path);
+        // Large plain PLY files: the converter reads a small stand-in, and the real values go into its scene below.
+        let plain = if format == Format::PlyBinary { ply::Ply::parse(&bytes) } else { None };
+        let stand_in = plain.as_ref().map(ply::Ply::stand_in);
         // glTF/GLB images stored inside the file come back beside the document, still encoded.
         let mut vtk_data = (None, None);
         let (doc, images) = match format {
@@ -624,7 +664,10 @@ impl ConverterLoader {
                 vtk_data = (volume, lines);
                 (doc, Vec::new())
             }
-            format => (self.registry.read_as(format, &bytes, &context).map_err(|e| map_error(e, path))?, Vec::new()),
+            format => {
+                let bytes = stand_in.as_ref().unwrap_or(&bytes);
+                (self.registry.read_as(format, bytes, &context).map_err(|e| map_error(e, path))?, Vec::new())
+            }
         };
         let phys = physicality::extract(format, &bytes);
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -635,6 +678,11 @@ impl ConverterLoader {
         let (mut scene, doc_nodes, mesh_remaps) =
             convert_document_with_images_and_params(doc, &base, path, &images, &params);
         gltf_extra::attach(format, &bytes, &base, &doc_nodes, &mesh_remaps, &mut scene);
+        if let (Some(plain), Some(stand_in)) = (plain, stand_in)
+            && !plain.fill(&mut scene, bytes.len(), stand_in.len())
+        {
+            return Err(LoadError::Parse(format!("{}: unexpected PLY layout", path.display())));
+        }
         drop(bytes);
         let (volume, lines) = vtk_data;
         if let Some(volume) = volume {
@@ -656,6 +704,11 @@ impl ConverterLoader {
             Format::Obj | Format::Collada | Format::ThreeDs | Format::Fbx | Format::Usda | Format::UsdBinary
         ) {
             flip_uv_v(&mut scene);
+        }
+        // The grey of a surface without a material is for formats that have none. glTF defines its default as white, and
+        // F3D's CAD settings colour uncoloured faces white.
+        if matches!(format, Format::Gltf | Format::Glb | Format::Step | Format::Iges | Format::OcctBrep) {
+            whiten_unassigned(&mut scene);
         }
         // F3D draws USD double-sided whatever the stage's `doubleSided` says; a culled one-sided prim would vanish.
         if matches!(format, Format::Usda | Format::UsdBinary) {
@@ -803,7 +856,7 @@ impl Loader for ConverterLoader {
             FormatInfo {
                 name: "PlayCanvas SOG".into(),
                 extensions: vec!["sog".into()],
-                carries: "Gaussian splats packed into images, versions 1 to 3 (also an unpacked meta.json)".into(),
+                carries: "Gaussian splats packed into images, versions 1 to 3 (also an unpacked meta.json or a chunked lod-meta.json)".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
@@ -833,8 +886,22 @@ impl Loader for ConverterLoader {
             FormatInfo {
                 name: "LAS Lidar".into(),
                 extensions: vec!["las".into(), "laz".into()],
-                carries: "ASPRS LAS 1.0-1.4 lidar point clouds with intensity and RGB; LASzip-compressed .laz".into(),
+                carries:
+                    "ASPRS LAS 1.0-1.4 lidar point clouds with intensity, RGB and GPS time; LASzip-compressed .laz"
+                        .into(),
                 animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "E57 laser scans".into(),
+                extensions: vec!["e57".into()],
+                carries: "Registered laser scans (ASTM E2807) with intensity and RGB".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "ROS recordings".into(),
+                extensions: vec!["mcap".into(), "bag".into()],
+                carries: "Poses, TF, point clouds and laser scans of MCAP files and ROS 1 bags".into(),
+                animation_support: AnimationSupport::Single,
             },
             FormatInfo {
                 name: "Binary Point File (BPF)".into(),
@@ -1036,13 +1103,29 @@ fn load_binary_stl(path: &Path) -> Option<Scene> {
     Some(scene)
 }
 
+/// Give every instance without a material a white one. Lines with their own colour (B-rep edges) need none.
+pub(crate) fn whiten_unassigned(scene: &mut Scene) {
+    let white = scene.materials.len();
+    let mut used = false;
+    for inst in scene.instances.iter_mut().filter(|i| i.material.is_none()) {
+        if matches!(inst.geometry, Geometry::Mesh(m) if scene.meshes[m].line_color.is_some()) {
+            continue;
+        }
+        inst.material = Some(white);
+        used = true;
+    }
+    if used {
+        scene.materials.push(igv_scene::PbrMaterial::default());
+    }
+}
+
 /// F3D reads DXF through assimp, whose DXF loader gives every face a flat grey material, not VTK's default white.
 /// Meshes without a material of their own get that grey (a linear albedo fitted against F3D 4.0 renders, see `vs_f3d`).
 fn apply_dxf_default_material(scene: &mut Scene) {
     if !scene.materials.is_empty() {
         return;
     }
-    let g = 0.35_f32;
+    let g = 0.22_f32;
     let m = igv_scene::PbrMaterial { name: "dxf default".into(), base_color: [g, g, g, 1.0], ..Default::default() };
     scene.materials.push(m);
     for i in &mut scene.instances {
@@ -1117,6 +1200,23 @@ fn flip_uv_v(scene: &mut Scene) {
 
 fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn is_e57_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("e57"))
+}
+
+fn is_e57_hint(hint: &str) -> bool {
+    hint.trim().trim_start_matches('.').eq_ignore_ascii_case("e57")
+}
+
+fn is_ros_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(is_ros_hint)
+}
+
+fn is_ros_hint(hint: &str) -> bool {
+    let h = hint.trim().trim_start_matches('.');
+    h.eq_ignore_ascii_case("mcap") || h.eq_ignore_ascii_case("bag")
 }
 
 fn is_drc_path(path: &Path) -> bool {
@@ -1422,10 +1522,19 @@ fn convert_document_with_images_and_params(
             notes.push(msg);
         }
         if params.read_wire {
-            let wires: Vec<_> = (0..b.edges.len()).map(|e| edge_polyline(&b, e, report.angle, report.chord)).collect();
-            if let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) {
-                // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve.
-                md.line_color = Some([0.0; 3]);
+            // F3D's OCCT reader draws a B-rep's edges black unless the file colours the curve. A line mesh has one
+            // colour, so there is one mesh per edge material.
+            let mut wires: BTreeMap<Option<u32>, Vec<_>> = BTreeMap::new();
+            for (e, edge) in b.edges.iter().enumerate() {
+                let material = edge.material.filter(|&m| (m as usize) < scene.materials.len());
+                wires.entry(material).or_default().push(edge_polyline(&b, e, report.angle, report.chord));
+            }
+            for (material, wires) in wires {
+                let Some(mut md) = mesh::lines_mesh(&format!("{} edges", b.name), &wires) else { continue };
+                md.line_color = Some(material.map_or([0.0; 3], |m| {
+                    let [r, g, b, _] = scene.materials[m as usize].base_color;
+                    [r, g, b]
+                }));
                 scene.meshes.push(md.into());
                 mesh_remaps.push(None);
                 geom.entry(key).or_default().push((Geometry::Mesh(scene.meshes.len() - 1), None));

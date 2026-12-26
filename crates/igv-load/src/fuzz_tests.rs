@@ -315,7 +315,7 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "laz", "drc", "bpf", "bin", "csd", "qi", "sbet", "gml",
         "wrl", "x", "nc", "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "slpk", "vtkhdf", "vdb", "dxf", "step", "usda",
         "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif", "tum", "kitti", "g2o", "txt",
-        "csv", "json", "urdf", "ksplat", "sog",
+        "csv", "json", "urdf", "ksplat", "sog", "e57", "mcap", "bag",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -324,6 +324,7 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         b"PK\x03\x04\x00\x00\x00\x00".to_vec(),
         b"DRACO\x02\x02\x01\x01\x00\x00\xFF\xFF\xFF\xFF".to_vec(),
         b"LASF\x00\x00\x00\x00".to_vec(),
+        [&b"ASTM-E57\x01\x00\x00\x00\x00\x00\x00\x00"[..], &[0xFF; 48]].concat(),
         b"# vtk DataFile Version 5.1\ncorrupt\nBINARY\nDATASET UNSTRUCTURED_GRID\nPOINTS 999999999 float\n".to_vec(),
         b"0 1e308 -1e308 nan 0 0 0 1\n1 1e308 1e308 1e308 0 0 0 1\n".to_vec(),
         b"VERTEX_SE2 0 0 0 0\nEDGE_SE2 0 99 1 0 0\nVERTEX_SE3:QUAT 18446744073709551615 0 0 0 0 0 0 0\n".to_vec(),

@@ -407,6 +407,19 @@ struct Cli {
     /// Show the snapshot at this solver time on start (F3D --animation-time).
     #[arg(long = "animation-time", allow_negative_numbers = true)]
     animation_time: Option<f64>,
+    /// Walk the camera through the scene as this JSON file says: waypoints, speed, looks, hold, fov, up, steps (igv).
+    /// Plays on the timeline; --output=frame_{frame:4}.png writes every frame.
+    #[arg(long = "camera-walk")]
+    camera_walk: Option<PathBuf>,
+    /// Seconds each exported frame is exposed, for motion blur; 0 for none (igv; try 0.0125).
+    #[arg(long = "shutter")]
+    shutter: Option<f64>,
+    /// Seconds a sensor takes to read a frame from top to bottom, for rolling shutter (igv; phones: about 0.016).
+    #[arg(long = "rolling-shutter")]
+    rolling_shutter: Option<f64>,
+    /// Pictures rendered per exported frame with --shutter or --rolling-shutter (igv; default 16).
+    #[arg(long = "shutter-samples")]
+    shutter_samples: Option<usize>,
     /// Playback ticks per second, and the frame duration of file groups without solver times (F3D --frame-rate;
     /// default 30).
     #[arg(long = "frame-rate")]
@@ -953,8 +966,9 @@ fn camera_patch(cli: &Cli) -> Result<Option<Value>, CommandError> {
 
 fn build_session(cli: &Cli) -> Session {
     let mut session = Session::new(Arc::new(igv_load::ConverterLoader::new()));
+    let picture = cli.output.as_ref().is_some_and(|o| !output::is_splat_output(o));
     let headless = !cli.no_render.unwrap_or(false)
-        && (cli.output.is_some() || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
+        && (picture || cli.reference.is_some() || cli.mcp || cfg!(not(feature = "window")));
     if headless {
         // GPU start-up runs on a thread while files load; the backend is joined on first use.
         let wgpu_thread = std::thread::spawn(igv_render_wgpu::WgpuRenderer::new_headless);
@@ -1069,6 +1083,13 @@ fn finish_loaded_scene(cli: &Cli, session: &mut Session) -> Result<(), CommandEr
     }
     if let Some(c) = camera_patch(cli)? {
         session.execute("set_camera", c)?;
+    }
+    if let Some(walk) = &cli.camera_walk {
+        let r = session.execute("camera_walk", json!({"path": walk.to_string_lossy()}))?;
+        emit(cli, "camera_walk", &r);
+        if let Some(time) = cli.animation_time {
+            session.execute("seek_time", json!({"time": time}))?;
+        }
     }
     if cli.camera_azimuth_angle.is_some() || cli.camera_elevation_angle.is_some() {
         session.execute(

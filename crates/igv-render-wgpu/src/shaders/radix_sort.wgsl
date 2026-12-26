@@ -28,6 +28,12 @@ struct Params {
     sums_off: u32,
     min_alpha_bits: u32,
     zrow: vec4<f32>,
+    // Off-screen culling (perspective only): rows 0 and 1 of the view-model matrix; projection terms
+    // [0][0], [1][1], [2][0], [2][1]; half the viewport in pixels, the matrix's largest scale, and 1 when enabled.
+    xrow: vec4<f32>,
+    yrow: vec4<f32>,
+    proj: vec4<f32>,
+    view: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -43,6 +49,21 @@ const INVALID: u32 = 0xFFFFFFFFu;
 
 var<workgroup> vis_count: atomic<u32>;
 
+// Whether the quad vs_splat would draw cannot touch the screen. Its half extent along either axis is at most
+// 3 sqrt(trace of the projected covariance), so this drops only splats the vertex shader would discard as well.
+fn off_screen(i: u32, pos: vec3<f32>, d: f32) -> bool {
+    let c = vec4<f32>(pos, 1.0);
+    let t = vec2<f32>(dot(p.xrow, c), dot(p.yrow, c));
+    let ndc = (p.proj.xy * t - p.proj.zw * d) / d;
+    let lim = 1.3 / p.proj.xy;
+    let s = clamp(t / d, -lim, lim);
+    let f = p.proj.xy * p.view.xy / d;
+    let jacobian2 = f.x * f.x * (1.0 + s.x * s.x) + f.y * f.y * (1.0 + s.y * s.y);
+    let sigma = sp[i * p.stride + 1u].w * p.view.z;
+    let ext = (3.0 * sqrt(jacobian2 * sigma * sigma + 0.6) + 0.5) / p.view.xy;
+    return any(abs(ndc) - ext > vec2<f32>(1.0));
+}
+
 @compute @workgroup_size(256)
 fn keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let i = gid.x;
@@ -55,7 +76,7 @@ fn keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
             let depth = -(p.zrow.x * p0.x + p.zrow.y * p0.y + p.zrow.z * p0.z + p.zrow.w);
             let b = bitcast<u32>(depth);
             let finite = (b & 0x7f800000u) != 0x7f800000u;
-            if (finite && (p.ortho != 0u || depth > 0.0)) {
+            if (finite && (p.ortho != 0u || depth > 0.0) && !(p.view.w != 0.0 && off_screen(i, p0.xyz, depth))) {
                 var ob = b | 0x80000000u;
                 if ((b & 0x80000000u) != 0u) { ob = ~b; }
                 key = ~ob;

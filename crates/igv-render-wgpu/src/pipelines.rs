@@ -53,6 +53,8 @@ pub enum PipeKey {
         compact: bool,
         variant: PointVariant,
     },
+    /// A point set as plain discs, without instances.
+    PointCloud,
     Lines,
     /// Unoccluded X-ray thick lines (F3D `--armature` skeleton overlay, drawn after geometry without depth testing).
     LinesOverlay,
@@ -889,6 +891,31 @@ impl Pipelines {
                         ..Default::default()
                     },
                     depth_stencil: depth_state(variant != PointVariant::Gaussian, wgpu::CompareFunction::GreaterEqual),
+                    multisample: ms,
+                    multiview: None,
+                    cache,
+                })
+            }
+            PipeKey::PointCloud => {
+                let m = Self::get_module(modules, device, "points");
+                let lay = layout("points layout", &[&l.frame, &l.geom, &l.cmap]);
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("point cloud"),
+                    layout: Some(&lay),
+                    vertex: wgpu::VertexState {
+                        module: m,
+                        entry_point: Some("vs_cloud"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: m,
+                        entry_point: Some("fs_point"),
+                        compilation_options: Default::default(),
+                        targets: &[opaque(HDR_FORMAT)],
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: depth_state(true, wgpu::CompareFunction::GreaterEqual),
                     multisample: ms,
                     multiview: None,
                     cache,

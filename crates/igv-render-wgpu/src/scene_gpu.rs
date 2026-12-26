@@ -594,7 +594,7 @@ impl SceneGpu {
             ctx.queue.submit([enc.finish()]);
         }
         // Materials (+ the default material at the end).
-        let default_mat = PbrMaterial::default();
+        let default_mat = PbrMaterial::unassigned();
         for m in scene.materials.iter().chain(std::iter::once(&default_mat)) {
             let tv = |i: Option<usize>| i.and_then(|i| tex_views.get(i)).and_then(|v| v.as_ref());
             let ok = |i: Option<usize>| tv(i).is_some();
@@ -661,7 +661,7 @@ fn upload_points(ctx: &UploadCtx, p: &PointData) -> Result<Option<PointsGpu>, Re
     if n == 0 {
         return Ok(None);
     }
-    let chunk_points = (ctx.max_buffer / 16).min(ctx.max_storage_binding / 4).clamp(1024, 1 << 22) as usize;
+    let chunk_points = (ctx.max_buffer / 16).min(ctx.max_storage_binding / 16).clamp(1024, 1 << 22) as usize;
     let colors_ok = p.colors.as_ref().is_some_and(|c| c.len() >= n);
     let mut chunks = Vec::new();
     for (ci, start) in (0..n).step_by(chunk_points).enumerate() {
@@ -670,7 +670,7 @@ fn upload_points(ctx: &UploadCtx, p: &PointData) -> Result<Option<PointsGpu>, Re
         let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("points"),
             size: (count * size_of::<PointVertex>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
             mapped_at_creation: true,
         });
         {
@@ -688,7 +688,7 @@ fn upload_points(ctx: &UploadCtx, p: &PointData) -> Result<Option<PointsGpu>, Re
         }
         buf.unmap();
         let _ = ci;
-        let base_bg = geom_bind_group(ctx, &ctx.defaults.dummy_storage, None);
+        let base_bg = geom_bind_group(ctx, &ctx.defaults.dummy_storage, Some(&buf));
         chunks.push(PointChunk { buf, count: count as u32, base_bg, scalar: None });
     }
     let mut local_bounds = Aabb::EMPTY;
@@ -1001,7 +1001,7 @@ pub fn upload_point_scalars(
             contents: bytemuck::cast_slice(&vals[start..end]),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let bg = geom_bind_group(ctx, &buf, None);
+        let bg = geom_bind_group(ctx, &buf, Some(&c.buf));
         c.scalar = Some((buf, bg));
         start = end;
     }

@@ -7,14 +7,14 @@
 //! the order is deterministic and ties go to the lower index, uploaded as an instance-rate `u32` vertex buffer). Both
 //! paths give the same order. The shader then expands one quad per splat from the EWA-projected 2D covariance.
 
-use crate::gpu_sort::{GpuSorter, SortJob};
+use crate::gpu_sort::{Cull, GpuSorter, SortJob};
 use crate::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Layouts};
+use crate::timer::Timer;
 use glam::DMat4;
 use igv_scene::{Scene, SplatData};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::time::Instant;
-use wgpu::util::DeviceExt;
 
 /// Splats below this opacity never contribute a visible pixel (8-bit output).
 pub(crate) const MIN_ALPHA: f32 = 1.0 / 255.0;
@@ -34,6 +34,8 @@ pub(crate) struct Pending {
     /// Row 2 of the view-model matrix (view-space z of a splat-local position is `dot(row, (p, 1))`).
     pub zrow: [f32; 4],
     pub ortho: bool,
+    /// Leaves off-screen splats out of the GPU sort.
+    pub cull: Cull,
     /// Offset of this instance's [`crate::gpu_types::DrawUniform`] in the draw-uniform buffer.
     pub uniform_offset: u32,
 }
@@ -53,6 +55,7 @@ struct JobSpec {
     set: usize,
     zrow: [f32; 4],
     ortho: bool,
+    cull: Cull,
     n: u32,
     out_off: u32,
 }
@@ -62,6 +65,7 @@ struct OrderKey {
     set: usize,
     zrow: [u32; 4],
     ortho: bool,
+    cull: Cull,
 }
 
 type OrderState = (u64, Vec<OrderKey>, Vec<(u32, u32)>, bool);
@@ -69,6 +73,9 @@ type OrderState = (u64, Vec<OrderKey>, Vec<(u32, u32)>, bool);
 pub(crate) struct SplatRenderer {
     layout: wgpu::BindGroupLayout,
     pipeline: Option<wgpu::RenderPipeline>,
+    composite: Option<wgpu::RenderPipeline>,
+    layer: Option<Layer>,
+    pub timer: Option<Timer>,
     sets: HashMap<usize, SetGpu>,
     fingerprint: u64,
     order: Option<(wgpu::Buffer, u64)>,
@@ -85,10 +92,21 @@ pub(crate) struct SplatRenderer {
     pub last_sorted: usize,
 }
 
-/// vec4s needed for the higher-order SH coefficients of `degree`.
+/// Splats blend into their own layer, in sRGB values. Eight bits match what the scans are trained against.
+const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// The splat layer, and a copy of the frame it is laid over, for one frame size.
+struct Layer {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    under: wgpu::Texture,
+    bg: wgpu::BindGroup,
+}
+
+/// vec4s needed for the higher-order SH coefficients of `degree`, stored as half floats.
 fn sh_vec4s(degree: u32) -> usize {
     let coeffs = ((degree + 1) * (degree + 1) - 1) as usize;
-    (coeffs * 3).div_ceil(4)
+    (coeffs * 3).div_ceil(8)
 }
 
 fn ordered_bits(d: f32) -> u32 {
@@ -124,7 +142,7 @@ fn fingerprint(scene: &Scene) -> u64 {
 }
 
 impl SplatRenderer {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("splats"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -141,6 +159,9 @@ impl SplatRenderer {
         Self {
             layout,
             pipeline: None,
+            composite: None,
+            layer: None,
+            timer: Timer::new(device, queue),
             sets: HashMap::new(),
             fingerprint: 0,
             order: None,
@@ -194,7 +215,7 @@ impl SplatRenderer {
                 entry_point: Some("fs_splat"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
+                    format: LAYER_FORMAT,
                     blend: Some(wgpu::BlendState { color: over, alpha: over }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -212,6 +233,55 @@ impl SplatRenderer {
             multiview: None,
             cache: None,
         }));
+        self.composite = Some(Self::composite_pipeline(device, layouts));
+    }
+
+    fn composite_pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::RenderPipeline {
+        let source = [include_str!("shaders/common.wgsl"), include_str!("shaders/splat_composite.wgsl")].join("\n");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("splat composite"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let own = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("splat composite"),
+            entries: &[texture(0), texture(1)],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("splat composite"),
+            bind_group_layouts: &[&layouts.frame, &own],
+            push_constant_ranges: &[],
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("splat composite"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_composite"),
+                compilation_options: Default::default(),
+                targets: &[Some(HDR_FORMAT.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        })
     }
 
     /// Drop resident sets when the scene's splat content changed.
@@ -267,26 +337,33 @@ impl SplatRenderer {
         let stride = 4 + sh_vec4s(degree);
         let coeffs = coeffs_of(degree);
         let src_coeffs = coeffs_of(data_degree);
-        let mut data = vec![[0.0f32; 4]; n * stride];
+        // Written straight into mapped memory: a large scene's data never exists twice on the host.
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("splat data"),
+            size: (n * stride * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: true,
+        });
+        let mut map = buf.slice(..).get_mapped_range_mut();
+        let data: &mut [[f32; 4]] = bytemuck::cast_slice_mut(&mut map);
         data.par_chunks_mut(stride).enumerate().for_each(|(i, out)| {
             let (p, s, q, c) = (sd.positions[i], sd.scales[i], sd.rotations[i], sd.colors[i]);
             out[0] = [p[0], p[1], p[2], sd.opacities[i]];
-            out[1] = [s[0], s[1], s[2], 0.0];
+            // The largest axis is for off-screen culling.
+            out[1] = [s[0], s[1], s[2], s[0].max(s[1]).max(s[2])];
             out[2] = q;
             out[3] = [c[0], c[1], c[2], 0.0];
             if coeffs > 0 {
                 // The first `coeffs` triples are the lower degrees, which are a prefix of the higher-degree layout.
                 let src = &sd.sh_rest[i * src_coeffs * 3..i * src_coeffs * 3 + coeffs * 3];
-                for (f, v) in src.iter().enumerate() {
-                    out[4 + f / 4][f % 4] = *v;
+                let bits = |f: usize| src.get(f).map_or(0, |v| u32::from(half::f16::from_f32(*v).to_bits()));
+                for (k, v) in out[4..].as_flattened_mut().iter_mut().enumerate() {
+                    *v = f32::from_bits(bits(2 * k) | bits(2 * k + 1) << 16);
                 }
             }
         });
-        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("splat data"),
-            contents: bytemuck::cast_slice(&data),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        drop(map);
+        buf.unmap();
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("splat bg"),
             layout: &self.layout,
@@ -354,8 +431,10 @@ impl SplatRenderer {
         let mut pend: Vec<&Pending> = pending.iter().filter(|p| self.sets.contains_key(&p.set)).collect();
         // Instances far to near by the depth of their origin (the splats' bounding-box centre); stable.
         pend.sort_by(|a, b| a.zrow[3].partial_cmp(&b.zrow[3]).unwrap_or(std::cmp::Ordering::Equal));
-        let keys: Vec<OrderKey> =
-            pend.iter().map(|p| OrderKey { set: p.set, zrow: p.zrow.map(f32::to_bits), ortho: p.ortho }).collect();
+        let keys: Vec<OrderKey> = pend
+            .iter()
+            .map(|p| OrderKey { set: p.set, zrow: p.zrow.map(f32::to_bits), ortho: p.ortho, cull: p.cull })
+            .collect();
         self.jobs.clear();
         // The GPU path when enabled, supported by the device and within its limits.
         let total: u64 = pend.iter().map(|p| u64::from(self.sets[&p.set].count)).sum();
@@ -377,7 +456,7 @@ impl SplatRenderer {
                 for p in &pend {
                     let n = self.sets[&p.set].count;
                     spans.push((off, n));
-                    self.jobs.push(JobSpec { set: p.set, zrow: p.zrow, ortho: p.ortho, n, out_off: off });
+                    self.jobs.push(JobSpec { set: p.set, zrow: p.zrow, ortho: p.ortho, cull: p.cull, n, out_off: off });
                     off += n;
                 }
                 self.order_elems = u64::from(off);
@@ -448,12 +527,13 @@ impl SplatRenderer {
                     n: j.n,
                     zrow: j.zrow,
                     ortho: j.ortho,
+                    cull: j.cull,
                     out_off: j.out_off,
                     slot: slot as u32,
                 }
             })
             .collect();
-        sorter.record(device, queue, enc, &jobs, jobs.len() as u32, order, self.order_elems);
+        sorter.record(device, queue, enc, &jobs, jobs.len() as u32, order, self.order_elems, self.timer.as_mut());
         self.jobs.clear();
         self.last_sort_ms = t0.elapsed().as_secs_f64() * 1e3;
         if std::env::var_os("IGV_TIMING").is_some() {
@@ -462,7 +542,92 @@ impl SplatRenderer {
     }
 
     /// Record the splat draws into the main pass (after opaque geometry).
-    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>, frame_bg: &wgpu::BindGroup, draws: &[Draw]) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        frame_bg: &wgpu::BindGroup,
+        draws: &[Draw],
+        frame: &wgpu::Texture,
+        frame_view: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
+        let Some(composite) = &self.composite else { return };
+        let size = (frame.width(), frame.height());
+        if self.layer.as_ref().is_none_or(|l| l.size != size) {
+            let tex = |label, format, usage| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: frame.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            };
+            let view = tex("splat layer", LAYER_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT)
+                .create_view(&Default::default());
+            let under = tex("under splats", HDR_FORMAT, wgpu::TextureUsages::COPY_DST);
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("splat composite"),
+                layout: &composite.get_bind_group_layout(1),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&under.create_view(&Default::default())),
+                    },
+                ],
+            });
+            self.layer = Some(Layer { size, view, under, bg });
+        }
+        // Out of `self` while the passes borrow it.
+        let mut timer = self.timer.take();
+        let Some(layer) = &self.layer else { return };
+        let target = |view, load| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })
+        };
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("splats"),
+                color_attachments: &[target(&layer.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: timer.as_mut().map(|t| t.render(1)),
+                occlusion_query_set: None,
+            });
+            self.draw(&mut pass, frame_bg, draws);
+        }
+        enc.copy_texture_to_texture(frame.as_image_copy(), layer.under.as_image_copy(), frame.size());
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("splat composite"),
+            color_attachments: &[target(frame_view, wgpu::LoadOp::Load)],
+            depth_stencil_attachment: None,
+            timestamp_writes: timer.as_mut().map(|t| t.render(2)),
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(composite);
+        pass.set_bind_group(0, frame_bg, &[0]);
+        pass.set_bind_group(1, &layer.bg, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        if let Some(t) = &timer {
+            t.resolve(enc);
+        }
+        self.timer = timer;
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame_bg: &wgpu::BindGroup, draws: &[Draw]) {
         let (Some(pipeline), Some((order, _))) = (&self.pipeline, &self.order) else { return };
         pass.set_pipeline(pipeline);
         for d in draws {

@@ -43,17 +43,13 @@ fn scene_of(list: &[S], degree: u32) -> Scene {
 }
 
 /// Linear value of an sRGB-encoded byte.
-fn lin(b: u8) -> f32 {
-    let c = f32::from(b) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
+/// Mean display value, 0 to 1: splats blend in sRGB values, so that is where they are Gaussian.
 fn lum(img: &Image, x: u32, y: u32) -> f32 {
     let p = pixel(img, x, y);
-    (lin(p[0]) + lin(p[1]) + lin(p[2])) / 3.0
+    p[..3].iter().map(|&v| f32::from(v)).sum::<f32>() / 765.0
 }
 
-/// Linear-luma centroid and second moments (xx, xy, yy) of the whole image.
+/// Display-value centroid and second moments (xx, xy, yy) of the whole image.
 fn moments(img: &Image) -> ([f32; 2], [f32; 3], f32) {
     let (mut sw, mut sx, mut sy) = (0.0f64, 0.0f64, 0.0f64);
     for y in 0..img.height {
@@ -342,6 +338,71 @@ fn million_splats_sort_timing() {
                 eprintln!("1M splats sort alone: CPU {cpu_ms:.2} ms, GPU {gpu_ms:.2} ms, equal: {}", gpu == cpu)
             }
             None => eprintln!("1M splats sort alone: CPU {cpu_ms:.2} ms, GPU sort unavailable"),
+        }
+    });
+}
+
+/// Leaving off-screen splats out of the GPU sort changes no pixel: the CPU sort, which keeps them all, is the
+/// reference. Splats of very different sizes surround the camera and overlap every edge of the picture.
+#[test]
+fn off_screen_culling_changes_no_pixel() {
+    with_renderer(|r| {
+        let mut rng = 7u32;
+        let mut next = || {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rng >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut sd = SplatData { name: "surround".into(), ..Default::default() };
+        for _ in 0..4000 {
+            sd.positions.push([next() * 8.0 - 4.0, next() * 8.0 - 4.0, next() * 8.0 - 4.0]);
+            let size = 0.002 * 400f32.powf(next());
+            sd.scales.push([size, size * next(), size * next()]);
+            let q = [next() - 0.5, next() - 0.5, next() - 0.5, next() - 0.5];
+            let len = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-3);
+            sd.rotations.push(q.map(|v| v / len));
+            sd.opacities.push(next());
+            sd.colors.push([next(), next(), next()]);
+        }
+        let mut scene = Scene::new("surround");
+        scene.add_splats(sd);
+        // An instance transform that stretches unevenly.
+        scene.instances[0].transform = glam::DMat4::from_scale(glam::DVec3::new(1.0, 1.7, 0.6))
+            .mul_mat4(&glam::DMat4::from_rotation_x(0.5))
+            .to_cols_array();
+        scene.touch();
+        for (eye, fov) in [([0.0, 0.0, 0.1], 100.0), ([1.0, 2.0, 5.0], 25.0), ([-3.0, 0.5, 0.0], 60.0)] {
+            let camera = Camera { eye, projection: Projection::Perspective { fov_y_deg: fov }, ..Default::default() };
+            let options = igv_scene::RenderOptions { width: 200, height: 120, ..Default::default() };
+            r.set_splat_gpu_sort(false);
+            let all = igv_scene::RenderBackend::render(r, &scene, &camera, &options).unwrap();
+            r.set_splat_gpu_sort(true);
+            let culled = igv_scene::RenderBackend::render(r, &scene, &camera, &options).unwrap();
+            assert!(all.image.rgba8 == culled.image.rgba8, "eye {eye:?} fov {fov}");
+        }
+    });
+}
+
+/// Splats blend in sRGB values, as they do in training: a half-opaque white splat over black is mid grey (128), where
+/// blending in linear light would give 188. The same holds over an opaque background and over nothing at all.
+#[test]
+fn splats_blend_in_display_values() {
+    with_renderer(|r| {
+        let mut scene = Scene::new("veil");
+        scene.add_splats(SplatData {
+            name: "veil".into(),
+            positions: vec![[0.0; 3]],
+            scales: vec![[0.5; 3]],
+            rotations: vec![[1.0, 0.0, 0.0, 0.0]],
+            opacities: vec![0.5],
+            colors: vec![[1.0; 3]],
+            ..Default::default()
+        });
+        let camera = Camera { eye: [0.0, 0.0, 4.0], ..Default::default() };
+        for (background, want) in [([0.0, 0.0, 0.0, 1.0], [128, 255]), ([0.0; 4], [255, 128])] {
+            let options = igv_scene::RenderOptions { width: 65, height: 65, background, ..Default::default() };
+            let img = igv_scene::RenderBackend::render(r, &scene, &camera, &options).unwrap().image;
+            let p = &img.rgba8[(32 * 65 + 32) * 4..][..4];
+            assert!(p[0].abs_diff(want[0]) <= 2 && p[3].abs_diff(want[1]) <= 2, "{background:?}: {p:?}");
         }
     });
 }

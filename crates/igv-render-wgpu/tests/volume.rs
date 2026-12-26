@@ -262,7 +262,7 @@ fn image_volume_renders_directly_and_hides_shell_mesh() {
         // Without volume rendering, the opaque red shell mesh is visible across both left and right.
         let surf = render(r, &scene, &cam, &vol_opts(false));
         let sl = pixel(&surf.image, 36, 64);
-        assert!(sl[0] > 80 && sl[2] < 40, "red shell mesh expected when volume off: {sl:?}");
+        assert!(sl[0] > 80 && sl[2] < sl[0] / 3, "red shell mesh expected when volume off: {sl:?}");
 
         // With volume rendering enabled, the shell is hidden and the direct regular image grid is ray-marched.
         let vol = render(r, &scene, &cam, &vol_opts(true));
