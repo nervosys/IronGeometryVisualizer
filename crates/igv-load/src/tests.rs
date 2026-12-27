@@ -591,6 +591,38 @@ fn splat_ply(n: usize, rest: usize) -> Vec<u8> {
     out
 }
 
+/// splat-transform stores merged splats with their opacity as it is, which may be above 1.
+#[test]
+fn linear_splat_opacity_is_read() {
+    let d = dir("splat-linear");
+    let mut float = splat_ply(2, 0);
+    let at = float.windows(16).position(|w| w == b"property float o").unwrap();
+    float.splice(at..at + 22, *b"property float opacity_linear");
+    // Opacity is the tenth column of seventeen; the second splat gets e, whose flat top covers twice as much.
+    let row = float.len() - 17 * 4;
+    float[row + 36..row + 40].copy_from_slice(&std::f32::consts::E.to_le_bytes());
+    // Another first property type sends the same splats through the converter's reader.
+    let mut general = float.clone();
+    let x = general.windows(16).position(|w| w == b"property float x").unwrap();
+    general.splice(x..x, *b"property uchar tag\n");
+    let body = general.windows(11).position(|w| w == b"end_header\n").unwrap() + 11;
+    general.insert(body, 0);
+    general.insert(body + 1 + 17 * 4, 0);
+    for (name, bytes) in [("plain", float), ("general", general)] {
+        let p = d.join(format!("{name}.ply"));
+        std::fs::write(&p, bytes).unwrap();
+        let s = ConverterLoader::new().load(&p).unwrap();
+        assert_eq!(s.splats.len(), 1, "{name}");
+        let s = &s.splats[0];
+        assert_eq!(s.opacities, [0.0, 1.0], "{name}");
+        assert!(
+            (s.scales[0][2] - 2.0).abs() < 1e-5 && (s.scales[1][2] - 8f32.sqrt()).abs() < 1e-5,
+            "{name}: {:?}",
+            s.scales
+        );
+    }
+}
+
 #[test]
 fn gaussian_splat_ply_becomes_splats_not_points() {
     let d = dir("splat-synth");

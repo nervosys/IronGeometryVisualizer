@@ -23,14 +23,13 @@ pub fn resolve_output_frame(cli: &Cli, out: &str, frame: Option<u64>) -> Result<
 
 /// Whether `--output` names a Gaussian-splat file to write rather than a picture to render.
 pub fn is_splat_output(out: &std::path::Path) -> bool {
-    out.extension().is_some_and(|e| e.eq_ignore_ascii_case("sog"))
+    out.extension().is_some_and(|e| e.eq_ignore_ascii_case("sog")) || igv_load::is_chunked(out)
 }
 
 fn write_splats(session: &Session, cli: &Cli, target: &str) -> Result<(), CommandError> {
     let path = std::path::Path::new(target);
-    let n = igv_load::write_sog(&session.scene, path).map_err(|e| CommandError::new("export_error", e))?;
+    let (n, bytes) = igv_load::write_sog(&session.scene, path).map_err(|e| CommandError::new("export_error", e))?;
     mark("splats written");
-    let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
     emit(cli, "export", &json!({"path": target, "splats": n, "bytes": bytes}));
     if !cli.json {
         eprintln!("igv: wrote {target} ({n} splats, {:.1} MB)", bytes as f64 / 1e6);

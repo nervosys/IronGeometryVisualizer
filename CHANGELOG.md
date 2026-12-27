@@ -17,6 +17,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
   view they were saved with, and every training image is a camera (`--camera-index`). Meshes and fields cover each
   other. In the window the field is drawn coarsely while the view changes and sharpens when it rests.
 
+### Gaussian splats
+
+- `--output=scene/lod-meta.json` writes a splat scene as chunked SOG: files by place and by level of detail, for web
+  viewers that stream large scenes. The levels are made on the way, by merging neighbouring splats.
+- `.ply` files with `opacity_linear` (splat-transform writes them after `--decimate`) load as splats; they came up as
+  points. Opacities above 1, also in SOG version 3, are no longer cut off: the splat is enlarged to cover the same.
+
 ### Camera walks
 
 - `--camera-walk=walk.json` (command `camera_walk`) moves the camera along waypoints, turning to look at things on the

@@ -578,7 +578,10 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
       Splat sequences (4D captures) play and export through file series: `igv-command/src/read_ahead.rs` reads ahead,
-      and the renderer keeps frames on the GPU. Still to do: SPZ-compressed glTF splats.
+      and the renderer keeps frames on the GPU. 
+      `--output=x/lod-meta.json` writes chunked SOG with five levels (`splat_lod.rs`). At three places of the SplatWalk
+      scene, two views each, a half of the splats is 34.9 dB from all of them and an eighth 28.0 dB; splat-transform's
+      `--decimate` gets 33.4 and 28.0. All 5.0M splats take 86 s, against 31 s for one `.sog` (busy CPU). Still to do: SPZ-compressed glTF splats.
 - [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP and ROS 1 bags, not ROS 2 `.db3`; sweeps form one thinned map rather than playing back one by one). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and

@@ -35,6 +35,7 @@ mod ros;
 mod slpk;
 mod sog_write;
 mod splat_formats;
+mod splat_lod;
 mod splats;
 mod stl;
 mod urdf;
@@ -49,7 +50,7 @@ mod webp_write;
 mod weld;
 mod xbf;
 
-pub use sog_write::write_sog;
+pub use sog_write::{is_chunked, write_sog};
 
 use glam::DMat4;
 use igc_core::Vec3;

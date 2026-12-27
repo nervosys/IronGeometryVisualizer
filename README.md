@@ -147,7 +147,8 @@ SDK when present; precompiled SPIR-V is committed as a fallback.
 
 Beyond F3D's formats, every build also reads SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP
 sparse models, NeRF `transforms.json` camera rigs, trained instant-ngp fields (`.ingp`, drawn by the wgpu backend), Velodyne sweeps, URDF robots (with CSV joint logs), and Gaussian
-splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`. `igv scan.ply --output=scan.sog` writes any of them as SOG.
+splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`. `igv scan.ply --output=scan.sog` writes any of them as SOG, and
+`--output=scene/lod-meta.json` as chunked SOG with five levels of detail, which PlayCanvas viewers stream.
 
 `scripts/package.ps1` (PowerShell 7, also on Linux) builds a release and packages it with the licences: a `.zip` on
 Windows, a `.tar.gz` elsewhere, each with a SHA-256 file.

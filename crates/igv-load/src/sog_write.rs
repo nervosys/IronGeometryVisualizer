@@ -10,18 +10,126 @@ use std::path::Path;
 
 use igv_scene::{Geometry, Scene, SplatData};
 use rayon::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use crate::splat_lod::{self, Node};
 use crate::webp_write;
 
+const GENERATOR: &str = concat!("igv ", env!("CARGO_PKG_VERSION"));
 const C0: f32 = 0.282_094_79;
 /// Nearest cells whose palette entries a splat is compared with.
 const PROBES: usize = 6;
 /// Splats per palette entry the palette is trained on.
 const TRAIN: usize = 16;
 
-/// Write every splat set of `scene` to the `.sog` archive `path`. Returns the number of splats.
-pub fn write_sog(scene: &Scene, path: &Path) -> Result<usize, String> {
+/// Splats of one level that share a file, in a chunked scene.
+const PER_FILE: usize = 512 << 10;
+/// Levels of detail of a chunked scene. Each has half the splats of the one before.
+const LEVELS: usize = 5;
+
+/// Whether `path` asks for a scene split into files (`lod-meta.json`) rather than one archive.
+pub fn is_chunked(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("lod-meta.json"))
+}
+
+/// Write every splat set of `scene` to `path`: a `.sog` archive, or, when it is named `lod-meta.json`, a scene in
+/// chunks and levels of detail that viewers stream, its files in folders beside it. Returns the splats and the bytes.
+pub fn write_sog(scene: &Scene, path: &Path) -> Result<(usize, u64), String> {
+    let write = |path: &Path, bytes: &[u8]| {
+        std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        Ok::<_, String>(bytes.len() as u64)
+    };
+    with_splats(scene, |sd, shift| {
+        if !is_chunked(path) {
+            let (n, files) = encode(sd, shift, None)?;
+            return Ok((n, write(path, &zip(&files)?)?));
+        }
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let mut bytes = 0;
+        let (n, index) = chunked(sd, shift, |name, files| {
+            let dir = dir.join(name);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            for (name, data) in files {
+                bytes += write(&dir.join(name), &data)?;
+            }
+            Ok(())
+        })?;
+        // Last, so that it never names files that are not there.
+        bytes += write(path, index.to_string().as_bytes())?;
+        Ok((n, bytes))
+    })
+}
+
+/// Encode a scene in chunks, handing each folder's files to `put`. Returns the splats of the finest level and the index.
+fn chunked(
+    sd: &SplatData,
+    shift: glam::DVec3,
+    mut put: impl FnMut(&str, Files) -> Result<(), String>,
+) -> Result<(usize, Value), String> {
+    check(sd)?;
+    let fine = |i: &u32| sd.positions[*i as usize].iter().chain(&sd.scales[*i as usize]).all(|v| v.is_finite());
+    let order: Vec<u32> = (0..sd.len() as u32).into_par_iter().filter(fine).collect();
+    if order.is_empty() {
+        return Err("there are no splats to write".into());
+    }
+    let (tree, chunks) = splat_lod::split(sd, order);
+    // Making a palette takes far longer than using it, so one serves all files. Each stores the entries it uses.
+    let palette = Palette::train(sd, &chunks.concat());
+    let mut lods = vec![serde_json::Map::new(); chunks.len()];
+    let mut names = Vec::new();
+    let mut counts = Vec::new();
+    let mut level: Vec<SplatData> = Vec::new();
+    for l in 0..LEVELS {
+        level = if l == 0 {
+            chunks.par_iter().map(|c| splat_lod::pick(sd, c)).collect()
+        } else {
+            level.into_par_iter().map(splat_lod::halve).collect()
+        };
+        counts.push(level.iter().map(SplatData::len).sum::<usize>());
+        let (mut from, mut file) = (0, 0);
+        while from < level.len() {
+            let mut all = SplatData::default();
+            let mut to = from;
+            while to < level.len() && (to == from || all.len() + level[to].len() <= PER_FILE) {
+                lods[to]
+                    .insert(l.to_string(), json!({"file": names.len(), "offset": all.len(), "count": level[to].len()}));
+                splat_lod::append(&mut all, &level[to]);
+                to += 1;
+            }
+            let name = format!("{l}_{file}");
+            put(&name, encode(&all, shift, Some(&palette))?.1)?;
+            names.push(format!("{name}/meta.json"));
+            (from, file) = (to, file + 1);
+        }
+    }
+    let index = json!({
+        "version": 1,
+        "asset": {"generator": GENERATOR},
+        "count": counts.iter().sum::<usize>(),
+        "counts": counts,
+        "lodLevels": LEVELS,
+        "filenames": names,
+        "tree": node(&tree, &mut lods, shift),
+    });
+    Ok((counts[0], index))
+}
+
+fn node(n: &Node, lods: &mut [serde_json::Map<String, Value>], shift: glam::DVec3) -> Value {
+    let bound = |b: &[glam::Vec3; 2]| {
+        let [min, max] = b.map(|v| (v.as_dvec3() + shift).as_vec3().to_array());
+        json!({"min": min, "max": max})
+    };
+    match n {
+        Node::Split(b, two) => {
+            let children: Vec<Value> = two.iter().map(|c| node(c, lods, shift)).collect();
+            json!({"bound": bound(b), "children": children})
+        }
+        Node::Leaf(b, i) => json!({"bound": bound(b), "lods": std::mem::take(&mut lods[*i])}),
+    }
+}
+
+/// Call `f` with the splats of the scene as one set, and how far to move them.
+fn with_splats<T>(scene: &Scene, f: impl FnOnce(&SplatData, glam::DVec3) -> Result<T, String>) -> Result<T, String> {
     let merged;
     let mut sets = Vec::new();
     for i in scene.instances.iter().filter(|i| i.visible) {
@@ -34,18 +142,26 @@ pub fn write_sog(scene: &Scene, path: &Path) -> Result<usize, String> {
         }
         sets.push((&**scene.splats.get(s).ok_or("missing splats")?, m.w_axis.truncate()));
     }
-    let one = match sets[..] {
-        [] => return Err("the scene has no Gaussian splats".into()),
-        [(s, t)] => (s, t + glam::DVec3::from(s.origin)),
+    match sets[..] {
+        [] => Err("the scene has no Gaussian splats".into()),
+        [(s, t)] => f(s, t + glam::DVec3::from(s.origin)),
         _ => {
             merged = merge(&sets)?;
-            (&merged, glam::DVec3::ZERO)
+            f(&merged, glam::DVec3::ZERO)
         }
-    };
-    let (n, files) = encode(one.0, one.1)?;
-    let bytes = zip(&files)?;
-    std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(n)
+    }
+}
+
+/// Every array has an entry for every splat.
+fn check(sd: &SplatData) -> Result<(), String> {
+    let all = sd.positions.len();
+    let per = 3 * ((sd.sh_degree + 1) * (sd.sh_degree + 1) - 1) as usize;
+    if [sd.scales.len(), sd.rotations.len(), sd.opacities.len(), sd.colors.len()].iter().any(|&l| l != all)
+        || sd.sh_rest.len() < all * per
+    {
+        return Err("the splat arrays have different lengths".into());
+    }
+    Ok(())
 }
 
 fn merge(sets: &[(&SplatData, glam::DVec3)]) -> Result<SplatData, String> {
@@ -69,16 +185,13 @@ type Files = Vec<(&'static str, Vec<u8>)>;
 /// Makes one image of the archive.
 type Job<'a> = Box<dyn Fn() -> Result<Vec<u8>, String> + Sync + 'a>;
 
-/// The files of the archive, `meta.json` last, and the splat count.
-fn encode(sd: &SplatData, shift: glam::DVec3) -> Result<(usize, Files), String> {
+/// The files of the archive, `meta.json` last, and the splat count. With a `palette`, made for the scene these splats are
+/// a part of, they keep their order.
+fn encode(sd: &SplatData, shift: glam::DVec3, palette: Option<&Palette>) -> Result<(usize, Files), String> {
     let degree = sd.sh_degree.min(3);
     let coeffs = ((degree + 1) * (degree + 1) - 1) as usize;
     let all = sd.positions.len();
-    if [sd.scales.len(), sd.rotations.len(), sd.opacities.len(), sd.colors.len()].iter().any(|&l| l != all)
-        || sd.sh_rest.len() < all * coeffs * 3
-    {
-        return Err("the splat arrays have different lengths".into());
-    }
+    check(sd)?;
     let logs: Vec<[f32; 3]> = sd
         .positions
         .par_iter()
@@ -103,20 +216,19 @@ fn encode(sd: &SplatData, shift: glam::DVec3) -> Result<(usize, Files), String> 
         std::array::from_fn(|k| ((l[k] - lo[k]) / (hi[k] - lo[k]).max(1e-20) * 65535.0).round() as u16)
     };
     // Neighbours in space become neighbours in the images, which compress better for it.
-    let mut keyed: Vec<(u64, u32)> = order.par_iter().map(|&i| (morton(mean(i)), i)).collect();
-    keyed.par_sort_unstable();
-    order.par_iter_mut().zip(&keyed).for_each(|(o, k)| *o = k.1);
-    drop(keyed);
+    if palette.is_none() {
+        let mut keyed: Vec<(u64, u32)> = order.par_iter().map(|&i| (morton(mean(i)), i)).collect();
+        keyed.par_sort_unstable();
+        order.par_iter_mut().zip(&keyed).for_each(|(o, k)| *o = k.1);
+    }
 
     let log_scale = |i: u32| sd.scales[i as usize].map(|s| if s > 1e-30 { s.min(1e12).ln() } else { -69.0 });
     let dc = |i: u32| sd.colors[i as usize].map(|c| if c.is_finite() { (c - 0.5) / C0 } else { 0.0 });
     let ((scale_book, color_book), palette) = rayon::join(
         || rayon::join(|| Codebook::new(&order, log_scale), || Codebook::new(&order, dc)),
-        || match degree {
-            0 => None,
-            1 => Some(palette::<16>(&sd.sh_rest, 9, &order)),
-            2 => Some(palette::<24>(&sd.sh_rest, 24, &order)),
-            _ => Some(palette::<48>(&sd.sh_rest, 45, &order)),
+        || match palette {
+            Some(p) => p.label(sd, &order),
+            None => Palette::train(sd, &order).label(sd, &order),
         },
     );
 
@@ -150,7 +262,7 @@ fn encode(sd: &SplatData, shift: glam::DVec3) -> Result<(usize, Files), String> 
     ];
     let mut meta = json!({
         "version": 2,
-        "asset": {"generator": concat!("igv ", env!("CARGO_PKG_VERSION"))},
+        "asset": {"generator": GENERATOR},
         "count": n,
         "means": {"mins": lo, "maxs": hi, "files": ["means_l.webp", "means_u.webp"]},
         "scales": {"codebook": scale_book.values, "files": ["scales.webp"]},
@@ -189,7 +301,7 @@ fn encode(sd: &SplatData, shift: glam::DVec3) -> Result<(usize, Files), String> 
 }
 
 /// Interleave the bits of three 16-bit coordinates.
-fn morton(p: [u16; 3]) -> u64 {
+pub(crate) fn morton(p: [u16; 3]) -> u64 {
     let spread = |v: u16| {
         let mut x = u64::from(v);
         x = (x | x << 16) & 0xFF00_00FF;
@@ -441,15 +553,48 @@ impl<const D: usize> Cells<D> {
     }
 }
 
-/// The palette, flattened, and the entry of each splat in `order`. A splat has `per` values, at most `D`.
-fn palette<const D: usize>(sh: &[f32], per: usize, order: &[u32]) -> (Vec<f32>, Vec<u32>) {
-    let point = |i: u32| -> [f32; D] {
-        let mut p = [0.0; D];
-        for (o, v) in p.iter_mut().zip(&sh[i as usize * per..][..per]) {
-            *o = if v.is_finite() { *v } else { 0.0 };
+/// Entries that stand in for the view-dependent colour of splats, by SH degree.
+enum Palette {
+    None,
+    One(Cells<16>),
+    Two(Cells<24>),
+    Three(Cells<48>),
+}
+
+impl Palette {
+    fn train(sd: &SplatData, order: &[u32]) -> Self {
+        let sh = &sd.sh_rest;
+        match sd.sh_degree {
+            0 => Self::None,
+            1 => Self::One(train(sh, 9, order)),
+            2 => Self::Two(train(sh, 24, order)),
+            _ => Self::Three(train(sh, 45, order)),
         }
-        p
-    };
+    }
+
+    /// The entries that the splats `order` names use, and the entry of each splat.
+    fn label(&self, sd: &SplatData, order: &[u32]) -> Option<(Vec<f32>, Vec<u32>)> {
+        let sh = &sd.sh_rest;
+        match self {
+            Self::None => None,
+            Self::One(p) => Some(label(p, sh, 9, order)),
+            Self::Two(p) => Some(label(p, sh, 24, order)),
+            Self::Three(p) => Some(label(p, sh, 45, order)),
+        }
+    }
+}
+
+fn point<const D: usize>(sh: &[f32], per: usize, i: u32) -> [f32; D] {
+    let mut p = [0.0; D];
+    for (o, v) in p.iter_mut().zip(&sh[i as usize * per..][..per]) {
+        *o = if v.is_finite() { *v } else { 0.0 };
+    }
+    p
+}
+
+/// The palette, flattened, and the entry of each splat in `order`. A splat has `per` values, at most `D`.
+fn train<const D: usize>(sh: &[f32], per: usize, order: &[u32]) -> Cells<D> {
+    let point = |i: u32| point::<D>(sh, per, i);
     let n = order.len();
     // As many entries as PlayCanvas uses: 1024 to 65536 by splat count.
     let size = if n < 2048 { n.min(1024) } else { 1024 << (n / 1024).ilog2().min(6) };
@@ -483,13 +628,19 @@ fn palette<const D: usize>(sh: &[f32], per: usize, order: &[u32]) -> (Vec<f32>, 
     for _ in 0..3 {
         found = found.refine(&sample);
     }
-    let mut labels = found.find_all(n, |k| point(order[k]));
+    found
+}
+
+/// Entries for the splats `order` names, and the entry of each.
+fn label<const D: usize>(found: &Cells<D>, sh: &[f32], per: usize, order: &[u32]) -> (Vec<f32>, Vec<u32>) {
+    let mut labels = found.find_all(order.len(), |k| point(sh, per, order[k]));
     // Number the entries by how often they are used, so that the high byte of the labels compresses.
     let mut uses = vec![0u32; found.entries.len()];
     labels.iter().for_each(|&l| uses[l as usize] += 1);
     let mut rank: Vec<u32> = (0..uses.len() as u32).collect();
     rank.sort_by_key(|&e| std::cmp::Reverse(uses[e as usize]));
-    let mut number = vec![0u32; rank.len()];
+    rank.truncate(uses.iter().filter(|&&u| u > 0).count());
+    let mut number = vec![0u32; uses.len()];
     rank.iter().enumerate().for_each(|(k, &e)| number[e as usize] = k as u32);
     labels.par_iter_mut().for_each(|l| *l = number[*l as usize]);
     (rank.iter().flat_map(|&e| &found.entries[e as usize][..per]).copied().collect(), labels)
@@ -561,7 +712,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("igv-{}.sog", std::process::id()));
         for (n, degree) in [(1usize, 0u32), (3000, 1), (3000, 2), (4000, 3)] {
             let a = scene(n, degree);
-            assert_eq!(write_sog(&a, &path).unwrap(), n);
+            assert_eq!(write_sog(&a, &path).unwrap(), (n, std::fs::metadata(&path).unwrap().len()));
             let b = crate::splat_formats::try_load(&path, None).unwrap().unwrap();
             let (a, b) = (&a.splats[0], &b.splats[0]);
             assert_eq!((b.len(), b.sh_degree), (n, degree));
@@ -601,6 +752,60 @@ mod tests {
             assert!(sh_err / sh_all < 0.01, "SH error {:.4}", sh_err / sh_all);
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_chunked_scene_reads_back() {
+        let dir = std::env::temp_dir().join(format!("igv-chunked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lod-meta.json");
+        let mut a = scene(20_000, 1);
+        // One splat that cannot be placed is left out.
+        std::sync::Arc::make_mut(&mut a.splats[0]).positions[7][1] = f32::NAN;
+        let n = 19_999;
+        let (written, bytes) = write_sog(&a, &path).unwrap();
+        assert_eq!(written, n);
+        let b = crate::splat_formats::try_load(&path, None).unwrap().unwrap();
+        assert_eq!((b.splats[0].len(), b.splats[0].sh_degree), (n, 1));
+        let sum = |s: &Scene| {
+            let s = &s.splats[0];
+            let o = glam::DVec3::from(s.origin);
+            let p = s.positions.iter().filter(|p| p[1].is_finite());
+            p.map(|p| o + glam::Vec3::from(*p).as_dvec3()).sum::<glam::DVec3>() / n as f64
+        };
+        assert!((sum(&a) - sum(&b)).length() < 1e-3);
+
+        let index: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((&index["version"], &index["lodLevels"]), (&json!(1), &json!(LEVELS)));
+        let counts: Vec<usize> =
+            index["counts"].as_array().unwrap().iter().map(|c| c.as_u64().unwrap() as usize).collect();
+        for w in counts.windows(2) {
+            assert!((w[1] as f64 / w[0] as f64 - 0.5).abs() < 0.01, "{counts:?}");
+        }
+        // Every leaf has every level, and the runs fill each file exactly.
+        let names = index["filenames"].as_array().unwrap();
+        let mut held = vec![0; names.len()];
+        let (mut todo, mut leaves) = (vec![&index["tree"]], 0);
+        while let Some(node) = todo.pop() {
+            todo.extend(node["children"].as_array().into_iter().flatten());
+            let Some(lods) = node["lods"].as_object() else { continue };
+            leaves += 1;
+            assert_eq!(lods.len(), LEVELS);
+            lods.values().for_each(|r| held[r["file"].as_u64().unwrap() as usize] += r["count"].as_u64().unwrap());
+        }
+        assert!(leaves > 1);
+        let mut size = std::fs::metadata(&path).unwrap().len();
+        for (name, held) in names.iter().zip(held) {
+            let file = dir.join(name.as_str().unwrap());
+            let meta: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(meta["count"], json!(held));
+            size += std::fs::read_dir(file.parent().unwrap())
+                .unwrap()
+                .map(|f| f.unwrap().metadata().unwrap().len())
+                .sum::<u64>();
+        }
+        assert_eq!(size, bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
