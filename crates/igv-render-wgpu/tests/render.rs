@@ -1110,6 +1110,36 @@ fn sweeps_play_one_by_one() {
     });
 }
 
+/// Big clouds draw the depth of some points first; points of sweeps that are not shown must not hide the others there.
+#[test]
+fn hidden_sweeps_hide_nothing() {
+    const SIDE: usize = 350;
+    let grid =
+        |z: f32| (0..SIDE * SIDE).map(move |i| [(i % SIDE) as f32 / 175.0 - 1.0, (i / SIDE) as f32 / 175.0 - 1.0, z]);
+    let n = SIDE * SIDE;
+    let mut s = Scene::new("sweeps");
+    s.add_points(PointData {
+        name: "p".into(),
+        // A red sheet in front of a green one.
+        positions: grid(0.5).chain(grid(0.0)).collect(),
+        colors: Some([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]].into_iter().flat_map(|c| vec![c; n]).collect()),
+        sweeps: vec![igv_scene::Sweep { time: 0.0, start: 0 }, igv_scene::Sweep { time: 1.0, start: n }],
+        ..Default::default()
+    });
+    s.nodes.push(Default::default());
+    with_renderer(|r| {
+        let cam = Camera { eye: [0.0, 0.0, 5.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], ..Default::default() };
+        let mut o = opts(200, 200);
+        o.point_size = 12.0;
+        for (time, history, channel) in [(0.0, 0.0, 0), (1.0, 0.0, 1), (1.0, 9.0, 0)] {
+            s.evaluate_animation(&[], time);
+            o.point_history = Some(history);
+            let p = pixel(&render(r, &s, &cam, &o).image, 100, 100);
+            assert!(p[channel] > 200 && p[1 - channel] < 60, "at {time}, last {history} s: {p:?}");
+        }
+    });
+}
+
 #[test]
 fn point_sprite_shapes() {
     with_renderer(|r| {

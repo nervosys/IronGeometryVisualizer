@@ -1,0 +1,4 @@
+# Built from crates/igv-mobile (see README.md)
+android/src/main/jniLibs/
+ios/*.xcframework/
+android/build/

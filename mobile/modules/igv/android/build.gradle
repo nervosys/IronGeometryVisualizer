@@ -1,0 +1,26 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.nervosys.igv'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.igv"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}
+
+// The Rust library is built, not checked in.
+tasks.register('checkIgvLibrary') {
+  def libs = fileTree('src/main/jniLibs') { include '**/libigv_mobile.so' }
+  doLast {
+    if (libs.empty) {
+      throw new GradleException("libigv_mobile.so is missing. Run `npm run rust:android` in mobile/ first.")
+    }
+  }
+}
+preBuild.dependsOn('checkIgvLibrary')

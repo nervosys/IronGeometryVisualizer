@@ -29,6 +29,11 @@ fn next_res_id() -> u64 {
 }
 
 const SHADOW_SIZE: u32 = 2048;
+/// Every how many points one has its depth drawn first (`CLOUD_SAMPLE` in points.wgsl).
+const CLOUD_SAMPLE: u32 = 8;
+/// The point size in pixels from which that is done, and the fewest points.
+const CLOUD_DEPTH_SIZE: f32 = 8.0;
+const CLOUD_DEPTH_COUNT: u32 = 100_000;
 /// F3D's default HDRI as ambient light is used at full strength.
 const DEFAULT_ENV_INTENSITY: f32 = 1.0;
 /// Key light of the default light kit as radiance divided by pi. `vtkLightKit`'s key intensity is 0.75, and VTK's
@@ -1045,6 +1050,7 @@ impl WgpuRenderer {
             PipeKey::Depth { cull_back: true },
             PipeKey::Points { compact: true, variant: PointVariant::Flat },
             PipeKey::Points { compact: false, variant: PointVariant::Flat },
+            PipeKey::PointCloud,
             PipeKey::Lines,
             PipeKey::Grid,
             PipeKey::Sky { depth: true },
@@ -1839,6 +1845,13 @@ impl WgpuRenderer {
             PointSprites::Gaussian => PointVariant::Gaussian,
             _ => PointVariant::Flat,
         };
+        let cloud_key = if sprites == PointSprites::None {
+            PipeKey::PointCloud
+        } else {
+            PipeKey::Points { compact: true, variant: point_variant }
+        };
+        // Hiding points pays off once discs are big enough to cover each other many times over.
+        let cloud_depth = cloud_key == PipeKey::PointCloud && options.point_size >= CLOUD_DEPTH_SIZE;
         let sprite_params = if sprites == PointSprites::None {
             [0.0f32; 4]
         } else {
@@ -2552,11 +2565,14 @@ impl WgpuRenderer {
                     d,
                     l,
                     match a.kind {
-                        AuxKind::PointChunk { .. } => PipeKey::Points { compact: true, variant: point_variant },
+                        AuxKind::PointChunk { .. } => cloud_key,
                         AuxKind::MeshPoints { .. } => PipeKey::Points { compact: false, variant: point_variant },
                         AuxKind::Segments { .. } => PipeKey::Lines,
                     },
                 );
+            }
+            if cloud_depth && aux.iter().any(|a| matches!(a.kind, AuxKind::PointChunk { .. })) {
+                p.ensure(d, l, PipeKey::PointCloudDepth);
             }
             if options.grid && !bounds.is_empty() {
                 p.ensure(d, l, PipeKey::Grid);
@@ -3275,7 +3291,7 @@ impl WgpuRenderer {
             let mut current: Option<PipeKey> = None;
             for a in aux.iter() {
                 let key = match a.kind {
-                    AuxKind::PointChunk { .. } => PipeKey::Points { compact: true, variant: point_variant },
+                    AuxKind::PointChunk { .. } => cloud_key,
                     AuxKind::MeshPoints { .. } => PipeKey::Points { compact: false, variant: point_variant },
                     AuxKind::Segments { .. } => PipeKey::Lines,
                 };
@@ -3291,8 +3307,19 @@ impl WgpuRenderer {
                         let c = &g.chunks[chunk];
                         let bg = if a.scalar { c.scalar.as_ref().map_or(&c.base_bg, |s| &s.1) } else { &c.base_bg };
                         pass.set_bind_group(1, bg, &[]);
-                        pass.set_vertex_buffer(0, c.buf.slice(..));
-                        pass.draw(0..4, first..end);
+                        if cloud_key == PipeKey::PointCloud {
+                            if cloud_depth && end - first >= CLOUD_DEPTH_COUNT {
+                                // Only points that are shown may hide others.
+                                let sample = first.div_ceil(CLOUD_SAMPLE) * 3..end.div_ceil(CLOUD_SAMPLE) * 3;
+                                pass.set_pipeline(pipes.get(PipeKey::PointCloudDepth));
+                                pass.draw(sample, 0..1);
+                                pass.set_pipeline(pipes.get(cloud_key));
+                            }
+                            pass.draw(first * 3..end * 3, 0..1);
+                        } else {
+                            pass.set_vertex_buffer(0, c.buf.slice(..));
+                            pass.draw(0..4, first..end);
+                        }
                     }
                     AuxKind::MeshPoints { mesh } => {
                         let Some(Some(g)) = sg.meshes.get(mesh) else { continue };

@@ -12,6 +12,7 @@ members = [
     "crates/igv-bench",
     "crates/igv-regress",
     "crates/igv-ffi",
+    "crates/igv-mobile",
 ]
 # igv-physicality needs the private Physicality suite, so it is its own workspace (build it from its directory);
 # keeping it out of this one lets a plain clone of igv build.
@@ -27,6 +28,7 @@ default-members = [
     "crates/igv-cli",
     "crates/igv-bench",
     "crates/igv-ffi",
+    "crates/igv-mobile",
 ]
 
 [workspace.package]

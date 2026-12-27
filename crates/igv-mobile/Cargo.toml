@@ -1,0 +1,27 @@
+[package]
+name = "igv-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Android and iOS host for IronGeometryVisualizer: a render thread that draws into a native surface"
+
+[lib]
+name = "igv_mobile"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+igv-command.workspace = true
+igv-load = { path = "../igv-load", default-features = false, features = ["threemf", "spz", "draco", "e57"] }
+igv-render-wgpu.workspace = true
+igv-scene.workspace = true
+log.workspace = true
+pollster.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false }
+jni = { version = "0.21", default-features = false }

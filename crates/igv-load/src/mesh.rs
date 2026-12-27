@@ -103,12 +103,12 @@ fn arr3(v: &[f32]) -> Vec<[f32; 3]> {
 fn arr4(v: &[f32]) -> Vec<[f32; 4]> {
     v.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2], c[3]]).collect()
 }
+pub(crate) fn srgb_to_linear(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+}
 fn srgb_to_linear_rgba(c: [f32; 4]) -> [f32; 4] {
-    let d = |x: f32| {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
-    };
-    [d(c[0]), d(c[1]), d(c[2]), c[3]]
+    [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]]
 }
 fn colors(comps: usize, v: &[f32]) -> Option<Vec<[f32; 4]>> {
     match comps {

@@ -24,6 +24,20 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - `.ply` files with `opacity_linear` (splat-transform writes them after `--decimate`) load as splats; they came up as
   points. Opacities above 1, also in SOG version 3, are no longer cut off: the splat is enlarged to cover the same.
 
+### Mobile app
+
+- `mobile/` is an Expo app for Android and iOS on the same Rust engine: `crates/igv-mobile` draws into the native view
+  on a thread of its own, and TypeScript only draws the interface. A model and its material, buffer and texture files
+  are opened by choosing them together.
+
+### Drawing
+
+- Point clouds drawn as plain discs go to the graphics card as one list of triangles instead of an instance per point:
+  5 million points take 2.8 ms instead of 4.0 ms at 5 px, and 1.8 ms instead of 4.0 ms at 2 px (RTX 3090 Ti,
+  1600x1000). At 10 px, where filling the discs dominates, nothing changes.
+- From 8 px, big point clouds draw the depth of every eighth point first, so the graphics card skips discs hidden behind
+  others: 5 million points take about 20% less time at 10 px and 30-45% less at 20 px, with the same picture.
+
 ### Camera walks
 
 - `--camera-walk=walk.json` (command `camera_walk`) moves the camera along waypoints, turning to look at things on the
@@ -34,6 +48,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Formats
 
+- Binary `.ply` meshes of triangles and point clouds are read in parallel straight from the file, with the result the
+  converter gives. Other PLY files go through the converter as before.
 - Draco (`.drc`) meshes and point clouds are read with the pure-Rust `draco-core` decoder, behind igv-load's
   `draco` feature (on in every igv build). Authored normals are also a `Normals` point array, as in F3D. Formats parity
   is now 53 of 53.
