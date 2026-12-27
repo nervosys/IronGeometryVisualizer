@@ -101,7 +101,15 @@ pub(crate) fn build_point_cloud_scene(
         scene.metadata.insert("up".into(), u.into());
     }
     scene.provenance.push(provenance_line);
-    scene.add_points(PointData { name: stem.into(), origin, positions, colors: colors_linear, normals: None, scalars });
+    scene.add_points(PointData {
+        name: stem.into(),
+        origin,
+        positions,
+        colors: colors_linear,
+        normals: None,
+        scalars,
+        sweeps: Vec::new(),
+    });
     scene.touch();
     Ok(scene)
 }

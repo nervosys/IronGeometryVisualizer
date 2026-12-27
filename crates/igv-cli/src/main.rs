@@ -177,6 +177,10 @@ struct Cli {
     /// Point size in pixels (F3D --point-size).
     #[arg(long = "point-size")]
     point_size: Option<f32>,
+    /// Play a recorded lidar sweep by sweep: draw only the points of the last SECONDS up to the time shown, and at least
+    /// the newest sweep (0 = just that one). Without it all sweeps are drawn as one map.
+    #[arg(long = "point-history", value_name = "SECONDS")]
+    point_history: Option<f32>,
     /// Point sprite type: none, sphere, gaussian, circle, stddev, bound or cross (F3D --point-sprites; bare flag =
     /// sphere). F3D's `-o` short form is taken by --output here.
     #[arg(long = "point-sprites", num_args = 0..=1, default_missing_value = "sphere", require_equals = true)]
@@ -684,6 +688,15 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     }
     if let Some(v) = cli.point_size {
         o.insert("point_size".into(), json!(v));
+    }
+    if let Some(v) = cli.point_history {
+        if !(v.is_finite() && v >= 0.0) {
+            return Err(CommandError::new(
+                "invalid_params",
+                format!("--point-history must be 0 or more seconds, got {v}"),
+            ));
+        }
+        o.insert("point_history".into(), json!(v));
     }
     if let Some(t) = &cli.point_sprites {
         let name = match parse_f3d_bool(t) {

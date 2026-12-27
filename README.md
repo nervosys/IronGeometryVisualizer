@@ -149,6 +149,8 @@ Beyond F3D's formats, every build also reads SLAM and VIO trajectories (TUM, KIT
 sparse models, NeRF `transforms.json` camera rigs, trained instant-ngp fields (`.ingp`, drawn by the wgpu backend), Velodyne sweeps, URDF robots (with CSV joint logs), and Gaussian
 splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`. `igv scan.ply --output=scan.sog` writes any of them as SOG, and
 `--output=scene/lod-meta.json` as chunked SOG with five levels of detail, which PlayCanvas viewers stream.
+ROS recordings (`.mcap`, `.bag`) show their lidar sweeps as one map; `igv drive.bag --point-history=2 --point-size=2` plays them, with the
+last two seconds of points in view.
 
 `scripts/package.ps1` (PowerShell 7, also on Linux) builds a release and packages it with the licences: a `.zip` on
 Windows, a `.tar.gz` elsewhere, each with a SHA-256 file.

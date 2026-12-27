@@ -627,6 +627,7 @@ fn g2o(path: &Path, text: &str) -> Result<Scene, String> {
         positions,
         normals: None,
         scalars: Vec::new(),
+        sweeps: Vec::new(),
     });
     if !landmarks.is_empty() {
         s.add_points(PointData {
@@ -636,6 +637,7 @@ fn g2o(path: &Path, text: &str) -> Result<Scene, String> {
             colors: None,
             normals: None,
             scalars: Vec::new(),
+            sweeps: Vec::new(),
         });
     }
     s.touch();
@@ -860,6 +862,7 @@ fn colmap(path: &Path) -> Result<Scene, String> {
             colors: Some(pts.rgb.iter().map(|&c| srgb8(c)).collect()),
             normals: None,
             scalars: vec![scalar("ReprojectionError", pts.error, Some("px")), scalar("TrackLength", pts.track, None)],
+            sweeps: Vec::new(),
         });
     }
     // The usual layout is `<project>/sparse/0/*.bin` beside `<project>/images/`.
@@ -982,7 +985,15 @@ fn velodyne(path: &Path, bytes: &[u8]) -> Result<Scene, LoadError> {
     // Sweeps have no colour of their own. Intensity and ring stay available as scalars.
     let colors = height_colors(&positions);
     let name = s.name.clone();
-    s.add_points(PointData { name, origin: [0.0; 3], positions, colors: Some(colors), normals: None, scalars });
+    s.add_points(PointData {
+        name,
+        origin: [0.0; 3],
+        positions,
+        colors: Some(colors),
+        normals: None,
+        scalars,
+        sweeps: Vec::new(),
+    });
     Ok(s)
 }
 

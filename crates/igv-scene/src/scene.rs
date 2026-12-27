@@ -184,9 +184,36 @@ pub struct PointData {
     pub colors: Option<Vec<[f32; 4]>>,
     pub normals: Option<Vec<[f32; 3]>>,
     pub scalars: Vec<ScalarArray>,
+    /// The sweeps of a recorded cloud, in time order; each holds the points up to the start of the next one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sweeps: Vec<Sweep>,
+}
+
+/// One turn of a scanner in a [`PointData`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Sweep {
+    /// Seconds on the timeline.
+    pub time: f64,
+    /// Index of its first point.
+    pub start: usize,
 }
 
 impl PointData {
+    /// The points measured in the last `history` seconds before `time`, and never less than the newest sweep. All
+    /// points when the cloud has no sweeps.
+    pub fn window(&self, time: f64, history: f64) -> std::ops::Range<usize> {
+        if self.sweeps.is_empty() {
+            return 0..self.positions.len();
+        }
+        // Clocks that count in frames land a rounding error beside the sweep they mean.
+        let end = self.sweeps.partition_point(|s| s.time <= time + 1e-6);
+        let Some(newest) = end.checked_sub(1).map(|i| self.sweeps[i].time) else { return 0..0 };
+        let from = newest.min(time - history.max(0.0));
+        let first = self.sweeps.partition_point(|s| s.time < from);
+        let start_of = |i: usize| self.sweeps.get(i).map_or(self.positions.len(), |s| s.start);
+        start_of(first)..start_of(end)
+    }
+
     pub fn bounds(&self) -> Aabb {
         let mut b = Aabb::EMPTY;
         for p in &self.positions {
@@ -650,10 +677,26 @@ pub struct Scene {
     /// Changes whenever the scene does; unique across all scenes in the process (a new scene gets a fresh value).
     /// Backends key GPU caches on it. Call [`Scene::touch`] after mutating fields directly.
     pub revision: u64,
+    /// The `revision` of the last change to anything but where instances are and what time it is, so that backends keep
+    /// their uploads while things only move.
+    #[serde(default)]
+    pub content_revision: u64,
+    /// Where the timeline is, in seconds; set by [`Scene::evaluate_animation`].
+    #[serde(skip)]
+    pub time: f64,
+}
+
+/// Bounds of every geometry in its own coordinates; they stay valid while [`Scene::content_revision`] does.
+#[derive(Debug, Clone, Default)]
+pub struct LocalBounds {
+    meshes: Vec<Aabb>,
+    points: Vec<Aabb>,
+    splats: Vec<Aabb>,
 }
 
 impl Default for Scene {
     fn default() -> Self {
+        let revision = next_revision();
         Self {
             name: String::new(),
             meshes: Vec::new(),
@@ -676,7 +719,9 @@ impl Default for Scene {
             provenance: Vec::new(),
             annotations: Vec::new(),
             banners: Vec::new(),
-            revision: next_revision(),
+            revision,
+            content_revision: revision,
+            time: 0.0,
         }
     }
 }
@@ -689,6 +734,21 @@ impl Scene {
     /// Mark the scene changed.
     pub fn touch(&mut self) {
         self.revision = next_revision();
+        self.content_revision = self.revision;
+    }
+
+    /// Mark that instances moved, or the time changed, and nothing else did.
+    pub(crate) fn touch_pose(&mut self) {
+        self.revision = next_revision();
+    }
+
+    /// The points of set `i` to draw: all of them, or with a `history` those of the last seconds (see
+    /// [`PointData::window`]). Before the first sweep of the scene, that sweep.
+    pub fn shown_points(&self, i: usize, history: Option<f32>) -> std::ops::Range<usize> {
+        let Some(p) = self.points.get(i) else { return 0..0 };
+        let Some(history) = history else { return 0..p.positions.len() };
+        let first = self.points.iter().filter_map(|p| p.sweeps.first()).map(|s| s.time).fold(f64::INFINITY, f64::min);
+        p.window(if first.is_finite() { self.time.max(first) } else { self.time }, f64::from(history))
     }
 
     /// Store a volume once so background analysis can share its cell and field buffers.
@@ -733,14 +793,37 @@ impl Scene {
 
     /// World-space bounds of all visible instances.
     pub fn bounds(&self) -> Aabb {
+        self.bounds_by(|g| match g {
+            Geometry::Mesh(i) => self.meshes.get(i).map(|mesh| mesh.bounds()),
+            Geometry::Points(i) => self.points.get(i).map(PointData::bounds),
+            Geometry::Splats(i) => self.splats.get(i).map(|s| s.bounds()),
+            Geometry::Field(i) => self.fields.get(i).map(|f| f.focus),
+        })
+    }
+
+    /// What [`Scene::bounds_within`] needs. Reads every vertex and point.
+    pub fn local_bounds(&self) -> LocalBounds {
+        LocalBounds {
+            meshes: self.meshes.iter().map(|m| m.bounds()).collect(),
+            points: self.points.iter().map(PointData::bounds).collect(),
+            splats: self.splats.iter().map(|s| s.bounds()).collect(),
+        }
+    }
+
+    /// [`Scene::bounds`], from bounds measured before.
+    pub fn bounds_within(&self, local: &LocalBounds) -> Aabb {
+        self.bounds_by(|g| match g {
+            Geometry::Mesh(i) => local.meshes.get(i).copied(),
+            Geometry::Points(i) => local.points.get(i).copied(),
+            Geometry::Splats(i) => local.splats.get(i).copied(),
+            Geometry::Field(i) => self.fields.get(i).map(|f| f.focus),
+        })
+    }
+
+    fn bounds_by(&self, local: impl Fn(Geometry) -> Option<Aabb>) -> Aabb {
         let mut out = Aabb::EMPTY;
         for inst in self.instances.iter().filter(|i| i.visible) {
-            let local = match inst.geometry {
-                Geometry::Mesh(i) => self.meshes.get(i).map(|mesh| mesh.bounds()),
-                Geometry::Points(i) => self.points.get(i).map(PointData::bounds),
-                Geometry::Splats(i) => self.splats.get(i).map(|s| s.bounds()),
-                Geometry::Field(i) => self.fields.get(i).map(|f| f.focus),
-            };
+            let local = local(inst.geometry);
             if let Some(b) = local {
                 out.union(&b.transformed(&inst.matrix()));
             }
@@ -994,6 +1077,11 @@ impl Scene {
     /// Streams the data through a word-at-a-time mixer (no copies), so hashing 60M vertices costs well under a
     /// second. Callers that hash every frame should cache it per `revision`.
     pub fn content_hash(&self) -> u64 {
+        self.content_hash_from(self.geometry_hash())
+    }
+
+    /// The part of [`Scene::content_hash`] that reads all geometry; it holds for a `content_revision`.
+    pub fn geometry_hash(&self) -> GeometryHash {
         let mut h = WordHasher::new();
         for m in &self.meshes {
             h.f32s(m.positions.as_flattened());
@@ -1017,6 +1105,12 @@ impl Scene {
             h.f32s(sp.colors.as_flattened());
             h.f32s(&sp.sh_rest);
         }
+        GeometryHash(h)
+    }
+
+    /// [`Scene::content_hash`], given the part that reads the geometry.
+    pub fn content_hash_from(&self, geometry: GeometryHash) -> u64 {
+        let mut h = geometry.0;
         for inst in &self.instances {
             for c in &inst.transform {
                 h.word(c.to_bits());
@@ -1029,7 +1123,12 @@ impl Scene {
 }
 
 /// Fast non-cryptographic streaming hash over 64-bit words (multiply-rotate, splitmix finalizer).
+#[derive(Debug, Clone, Copy)]
 struct WordHasher(u64, u64);
+
+/// See [`Scene::geometry_hash`].
+#[derive(Debug, Clone, Copy)]
+pub struct GeometryHash(WordHasher);
 
 impl WordHasher {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -1092,6 +1191,43 @@ fn truncate_note(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweeps_are_windowed_by_time() {
+        let sweep = |time, start| Sweep { time, start };
+        let mut p = PointData { positions: vec![[0.0; 3]; 10], ..Default::default() };
+        assert_eq!(p.window(5.0, 0.0), 0..10, "a cloud without sweeps is always whole");
+        p.sweeps = vec![sweep(1.0, 0), sweep(2.0, 3), sweep(2.0, 5), sweep(4.0, 8)];
+        for (time, history, want) in [
+            (0.5, 9.0, 0..0),
+            (1.0, 0.0, 0..3),
+            (1.9, 0.0, 0..3),
+            (2.0, 0.0, 3..8),
+            (3.0, 1.0, 3..8),
+            (9.0, 0.0, 8..10),
+            (9.0, 7.0, 3..10),
+        ] {
+            assert_eq!(p.window(time, history), want, "at {time}, last {history} s");
+        }
+    }
+
+    #[test]
+    fn moving_instances_is_no_change_of_content() {
+        let mut s = Scene::new("s");
+        let p = PointData { positions: vec![[1.0, 2.0, 3.0]], ..Default::default() };
+        let inst = s.add_points(p);
+        s.nodes.push(crate::animation::SceneNode { instances: vec![inst], ..Default::default() });
+        s.evaluate_animation(&[], 0.0);
+        let (pose, content, local) = (s.revision, s.content_revision, s.local_bounds());
+        s.nodes[0].translation = [10.0, 0.0, 0.0];
+        s.evaluate_animation(&[], 1.0);
+        assert_ne!(s.revision, pose);
+        assert_eq!(s.content_revision, content);
+        assert_eq!(s.bounds_within(&local), s.bounds());
+        assert_eq!(s.bounds().min, [11.0, 2.0, 3.0]);
+        s.touch();
+        assert_ne!(s.content_revision, content);
+    }
 
     #[test]
     fn uv_transform_matches_spec_order() {

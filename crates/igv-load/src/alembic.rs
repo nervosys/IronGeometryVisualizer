@@ -1379,6 +1379,7 @@ impl<'a> Builder<'a> {
             normals: None,
             colors: None,
             scalars: Vec::new(),
+            sweeps: Vec::new(),
         });
         let inst_idx = self.scene.instances.len();
         self.scene.instances.push(Instance {

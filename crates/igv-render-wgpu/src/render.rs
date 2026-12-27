@@ -286,6 +286,8 @@ enum AuxKind {
     PointChunk {
         set: usize,
         chunk: usize,
+        first: u32,
+        end: u32,
     },
     MeshPoints {
         mesh: usize,
@@ -320,6 +322,7 @@ pub struct WgpuRenderer {
     ibl: IblGpu,
     scene_gpu: Option<SceneGpu>,
     bounds_cache: Option<(u64, Aabb)>,
+    local_bounds: Option<(u64, igv_scene::scene::LocalBounds)>,
     default_env: Option<Arc<Env>>,
     env_cache: Vec<(EnvKey, Arc<Env>)>,
     cmaps: HashMap<String, (u64, wgpu::Texture, wgpu::TextureView)>,
@@ -568,6 +571,7 @@ impl WgpuRenderer {
             pipes,
             scene_gpu: None,
             bounds_cache: None,
+            local_bounds: None,
             default_env: None,
             env_cache: Vec::new(),
             cmaps: HashMap::new(),
@@ -659,7 +663,11 @@ impl WgpuRenderer {
         {
             return bounds;
         }
-        let bounds = scene.bounds();
+        // Where things are changes on every frame of an animation; what they are does not.
+        if self.local_bounds.as_ref().is_none_or(|(content, _)| *content != scene.content_revision) {
+            self.local_bounds = Some((scene.content_revision, scene.local_bounds()));
+        }
+        let bounds = self.local_bounds.as_ref().map_or(Aabb::EMPTY, |(_, local)| scene.bounds_within(local));
         self.bounds_cache = Some((scene.revision, bounds));
         bounds
     }
@@ -2192,10 +2200,18 @@ impl WgpuRenderer {
                         culled_instances += 1;
                         continue;
                     }
+                    let shown = scene.shown_points(pi, options.point_history);
+                    let mut start = 0;
                     for (ci, c) in g.chunks.iter().enumerate() {
+                        let within = |i: usize| i.saturating_sub(start).min(c.count as usize) as u32;
+                        let (first, end) = (within(shown.start), within(shown.end));
+                        start += c.count as usize;
+                        if first >= end {
+                            continue;
+                        }
                         let scalar_ok = scalar_on && c.scalar.is_some();
                         aux.push(Aux {
-                            kind: AuxKind::PointChunk { set: pi, chunk: ci },
+                            kind: AuxKind::PointChunk { set: pi, chunk: ci, first, end },
                             offset: (uniforms.len() as u64 * stride) as u32,
                             scalar: scalar_ok,
                         });
@@ -2367,7 +2383,7 @@ impl WgpuRenderer {
         let shadow_proj_f32 = mat4_to_f32(&shadow_proj);
         let shadow_key = if shadow_active {
             let sg_fp = self.scene_gpu.as_ref().expect("scene").fingerprint;
-            let mut h = sg_fp ^ 0xcbf2_9ce4_8422_2325;
+            let mut h = sg_fp ^ scene.revision.rotate_left(32) ^ 0xcbf2_9ce4_8422_2325;
             let mut mix = |v: u64| {
                 h ^= v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
                 h = h.rotate_left(27).wrapping_mul(0x0000_0100_0000_01b3);
@@ -3270,13 +3286,13 @@ impl WgpuRenderer {
                 }
                 pass.set_bind_group(0, frame_bg, &[a.offset]);
                 match a.kind {
-                    AuxKind::PointChunk { set, chunk } => {
+                    AuxKind::PointChunk { set, chunk, first, end } => {
                         let Some(Some(g)) = sg.points.get(set) else { continue };
                         let c = &g.chunks[chunk];
                         let bg = if a.scalar { c.scalar.as_ref().map_or(&c.base_bg, |s| &s.1) } else { &c.base_bg };
                         pass.set_bind_group(1, bg, &[]);
                         pass.set_vertex_buffer(0, c.buf.slice(..));
-                        pass.draw(0..4, 0..c.count);
+                        pass.draw(0..4, first..end);
                     }
                     AuxKind::MeshPoints { mesh } => {
                         let Some(Some(g)) = sg.meshes.get(mesh) else { continue };

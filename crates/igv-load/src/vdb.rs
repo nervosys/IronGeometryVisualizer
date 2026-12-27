@@ -1176,6 +1176,7 @@ fn load_point_data_grid(
         normals: None,
         colors: None,
         scalars: Vec::new(),
+        sweeps: Vec::new(),
     });
     scene.instances.push(Instance {
         name: grid_name.to_string(),

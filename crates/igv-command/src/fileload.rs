@@ -60,6 +60,7 @@ impl Session {
             Update::Replace { fit } => {
                 self.scene = scene.expect("replacement scene");
                 self.hash_cache = None;
+                self.geometry_hash = None;
                 self.last_frame = None;
                 if fit {
                     self.reset_camera();

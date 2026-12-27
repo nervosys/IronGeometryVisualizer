@@ -325,6 +325,10 @@ pub struct RenderOptions {
     pub edge_color: [f32; 3],
     /// F3D `--point-size`, in pixels.
     pub point_size: f32,
+    /// Draw only the sweeps of a recorded cloud from the last seconds up to the time shown, and at least the newest one
+    /// (0 = just that one). `None` draws all sweeps.
+    #[serde(default)]
+    pub point_history: Option<f32>,
     /// F3D `--line-width`, in pixels.
     pub line_width: f32,
     /// Render mesh vertices as legacy flat discs (implied on by any `point_sprites` other than `none`).
@@ -540,6 +544,7 @@ impl Default for RenderOptions {
             edge_color: [0.0, 0.0, 0.0],
             // F3D's generic importer draws points 10 px wide unless `--point-size` says otherwise.
             point_size: 10.0,
+            point_history: None,
             line_width: 1.0,
             points_mode: false,
             point_sprites: PointSprites::None,

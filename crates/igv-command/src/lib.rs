@@ -537,6 +537,8 @@ pub struct Session {
     aliases: BTreeMap<String, String>,
     /// (revision, content hash) of the last hashed scene.
     hash_cache: Option<(u64, u64)>,
+    /// (content revision, hash of its geometry), for scenes that only move.
+    geometry_hash: Option<(u64, igv_scene::scene::GeometryHash)>,
     /// (scene revision, with volumes, bounds), for cameras that move while the scene stays.
     bounds_cache: Option<(u64, bool, igv_scene::Aabb)>,
     /// CFD commands re-run on every load that replaces the scene.
@@ -572,6 +574,7 @@ impl Session {
             history: Vec::new(),
             aliases: BTreeMap::new(),
             hash_cache: None,
+            geometry_hash: None,
             bounds_cache: None,
             filters: Vec::new(),
             union_range: None,
@@ -1818,7 +1821,13 @@ impl Session {
         match self.hash_cache {
             Some((rev, h)) if rev == self.scene.revision => h,
             _ => {
-                let h = self.scene.content_hash();
+                let content = self.scene.content_revision;
+                let geometry = match self.geometry_hash {
+                    Some((rev, g)) if rev == content => g,
+                    _ => self.scene.geometry_hash(),
+                };
+                self.geometry_hash = Some((content, geometry));
+                let h = self.scene.content_hash_from(geometry);
                 self.hash_cache = Some((self.scene.revision, h));
                 h
             }

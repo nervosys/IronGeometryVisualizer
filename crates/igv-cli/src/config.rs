@@ -545,6 +545,7 @@ const NAMES: &[(&str, &str)] = &[
     ("point-sprites-size", "point_sprites_size"),
     ("point-sprites-absolute-size", "point_sprites_absolute_size"),
     ("point-size", "render.point_size"),
+    ("point-history", "point_history"),
     ("light-intensity", "render.light.intensity"),
     ("camera-zoom-factor", "camera_zoom_factor"),
     ("camera-index", "scene.camera.index"),

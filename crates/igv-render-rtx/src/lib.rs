@@ -55,7 +55,8 @@ struct GpuInstInfo {
     flags: u32,
     light_base: u32,
     point_base: u32,
-    pad: [u32; 2],
+    /// Points drawn, counted from `point_base`.
+    shown: [u32; 2],
 }
 
 #[repr(C)]
@@ -660,6 +661,11 @@ impl RtxRenderer {
                     tm[r * 4 + c] = cols[c * 4 + r] as f32;
                 }
             }
+            let shown = match inst.geometry {
+                Geometry::Points(pi) => scene.shown_points(pi, opts.point_history),
+                _ => 0..0,
+            };
+            let shown = [shown.start as u32, shown.end as u32];
             let gm = mat_of(inst.material);
             let sm = src_mat(gm);
             let mut iflags = flags;
@@ -723,7 +729,7 @@ impl RtxRenderer {
                 flags: iflags,
                 light_base,
                 point_base,
-                pad: [0; 2],
+                shown,
             });
             let opaque_mat = !is_splat && gmats[gm].misc[0] == 0;
             let iflag_bits = if opaque_mat { vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE.as_raw() as u8 } else { 0 };

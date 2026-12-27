@@ -715,3 +715,43 @@ fn skinned_animation_refits_blas_from_frame_one_and_notes_armature() {
     drop(r);
     assert_no_validation_errors();
 }
+
+/// `point_history` hides the other sweeps, and moving along the timeline keeps the geometry on the GPU.
+#[test]
+fn sweeps_play_one_by_one() {
+    let Some((_g, mut r)) = renderer() else { return };
+    let mut s = Scene::new("sweeps");
+    s.add_points(igv_scene::PointData {
+        name: "p".into(),
+        positions: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        colors: Some(vec![[1.0; 4]; 2]),
+        sweeps: vec![igv_scene::Sweep { time: 0.0, start: 0 }, igv_scene::Sweep { time: 1.0, start: 1 }],
+        ..Default::default()
+    });
+    s.nodes.push(Default::default());
+    let cam = Camera { eye: [0.0, 0.0, 5.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], ..Default::default() };
+    let mut o = opts(200, 100, 4);
+    let all = r.render(&s, &cam, &o).expect("all").image;
+    let mut shown = Vec::new();
+    for (time, history) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)] {
+        s.evaluate_animation(&[], time);
+        o.point_history = Some(history);
+        let img = r.render(&s, &cam, &o).expect("sweep").image;
+        assert!(!r.last_stats().rebuilt_geometry && !r.last_stats().refit_blas, "at {time} s");
+        // Which half still looks as it does with all points.
+        let same = |half: usize| {
+            let mut diff = 0u64;
+            for y in 0..100 {
+                for x in half * 100..(half + 1) * 100 {
+                    let i = (y * 200 + x) * 4;
+                    diff += u64::from(all.rgba8[i].abs_diff(img.rgba8[i]));
+                }
+            }
+            diff < 1_000
+        };
+        shown.push([same(0), same(1)]);
+    }
+    assert_eq!(shown, [[true, false], [false, true], [true, true]]);
+    drop(r);
+    assert_no_validation_errors();
+}

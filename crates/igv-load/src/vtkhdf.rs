@@ -1275,6 +1275,7 @@ fn load_polydata(
             normals: authored_normals,
             colors: None,
             scalars,
+            sweeps: Vec::new(),
         });
         let inst_idx = scene.instances.len();
         scene.instances.push(Instance {

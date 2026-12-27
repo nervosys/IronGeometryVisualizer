@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use glam::{DMat4, DQuat, DVec3};
+use igv_scene::animation::{AnimationChannel, AnimationClip, ChannelPath, Interpolation, SceneNode};
 use igv_scene::{LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_to_linear};
 use rayon::prelude::*;
 
@@ -420,6 +421,8 @@ struct Sweep {
     intensity: Vec<f32>,
     colors: Vec<[f32; 4]>,
     time: Vec<f32>,
+    /// Time and first point of every message.
+    starts: Vec<(f64, usize)>,
 }
 
 /// A numeric `PointField` value as `f64`.
@@ -456,6 +459,7 @@ fn sweep(out: &mut Sweep, topic: &Topic, log_time: f64, data: &[u8], place: &Pla
     let (t, frame) = m.header(log_time)?;
     let to_scene = DMat4::from_translation(-place.origin) * place.frames.to_root(&frame, t).0;
     let time = (t - place.start) as f32;
+    out.starts.push((t - place.start, out.positions.len()));
     let mut push = |p: DVec3, intensity: f32| {
         let p = to_scene.transform_point3(p);
         let ok = p.is_finite();
@@ -517,6 +521,62 @@ fn sweep(out: &mut Sweep, topic: &Topic, log_time: f64, data: &[u8], place: &Pla
         }
     }
     Some(())
+}
+
+/// The parts of a topic as one cloud with its sweeps in time order, which is not always the order of the file.
+fn in_time_order(parts: Vec<Sweep>) -> (Sweep, Vec<igv_scene::Sweep>) {
+    let mut spans: Vec<(f64, &Sweep, std::ops::Range<usize>)> = Vec::new();
+    for s in &parts {
+        for (i, &(time, start)) in s.starts.iter().enumerate() {
+            let end = s.starts.get(i + 1).map_or(s.positions.len(), |n| n.1);
+            if end > start {
+                spans.push((time, s, start..end));
+            }
+        }
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total = parts.iter().map(|s| s.positions.len()).sum();
+    let colored = parts.iter().all(|s| s.colors.len() == s.positions.len());
+    let mut all = Sweep::default();
+    all.positions.reserve_exact(total);
+    all.intensity.reserve_exact(total);
+    all.time.reserve_exact(total);
+    all.colors.reserve_exact(if colored { total } else { 0 });
+    let mut sweeps = Vec::with_capacity(spans.len());
+    for (time, s, r) in spans {
+        sweeps.push(igv_scene::Sweep { time, start: all.positions.len() });
+        all.positions.extend_from_slice(&s.positions[r.clone()]);
+        all.intensity.extend_from_slice(&s.intensity[r.clone()]);
+        all.time.extend_from_slice(&s.time[r.clone()]);
+        if colored {
+            all.colors.extend_from_slice(&s.colors[r]);
+        }
+    }
+    (all, sweeps)
+}
+
+/// Make the timeline cover the sweeps, also where no pose was recorded: an animated node that nothing hangs on.
+fn add_clock(scene: &mut Scene) {
+    let ends = |p: &PointData| Some([p.sweeps.first()?.time, p.sweeps.last()?.time]);
+    let ends: Vec<f64> = scene.points.iter().filter_map(ends).flatten().collect();
+    let first = ends.iter().copied().fold(f64::INFINITY, f64::min);
+    let last = ends.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if !(first.is_finite() && last > first) {
+        return;
+    }
+    if scene.animations.is_empty() {
+        scene.animations.push(AnimationClip { name: "sweeps".into(), channels: Vec::new(), duration: 0.0 });
+    }
+    let clip = &mut scene.animations[0];
+    clip.duration = clip.duration.max(last);
+    clip.channels.push(AnimationChannel {
+        node: scene.nodes.len(),
+        path: ChannelPath::Translation,
+        interpolation: Interpolation::Linear,
+        times: vec![first, last],
+        values: vec![0.0; 6],
+    });
+    scene.nodes.push(SceneNode { name: "clock".into(), ..Default::default() });
 }
 
 // ---- loading ----
@@ -755,15 +815,12 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
             }
         })?;
         bad += failed.into_inner();
-        let mut clouds: BTreeMap<u32, Sweep> = BTreeMap::new();
+        let mut clouds: BTreeMap<u32, Vec<Sweep>> = BTreeMap::new();
         for (id, s) in parts.into_iter().flatten() {
-            let c = clouds.entry(id).or_default();
-            c.positions.extend(s.positions);
-            c.intensity.extend(s.intensity);
-            c.colors.extend(s.colors);
-            c.time.extend(s.time);
+            clouds.entry(id).or_default().push(s);
         }
-        for (id, c) in clouds {
+        for (id, parts) in clouds {
+            let (c, sweeps) = in_time_order(parts);
             if c.positions.is_empty() {
                 continue;
             }
@@ -800,6 +857,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
                 colors: Some(colors),
                 normals: None,
                 scalars,
+                sweeps,
             });
         }
     }
@@ -811,6 +869,8 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
             add_mover(&mut scene, poses, Marker::Body, Lens::DEFAULT, size);
         }
     }
+
+    add_clock(&mut scene);
 
     let kept: usize = scene.points.iter().map(|p| p.positions.len()).sum();
     scene.provenance.push(format!(
@@ -1018,6 +1078,8 @@ mod tests {
         let scalar = |n: &str| p.scalars.iter().find(|s| s.name == n).unwrap().values.clone();
         assert_eq!(scalar("Intensity"), [9.0, 5.0, 9.0, 5.0], "{what}");
         assert_eq!(scalar("Time"), [0.0, 0.0, 1.0, 1.0], "{what}");
+        let sweeps: Vec<_> = p.sweeps.iter().map(|s| (s.time, s.start)).collect();
+        assert_eq!(sweeps, [(0.0, 0), (1.0, 2)], "{what}");
         assert_eq!(s.animations.len(), 1, "{what}");
         assert!((s.animations[0].duration - 1.0).abs() < 1e-6, "{what}");
     }
@@ -1072,6 +1134,22 @@ mod tests {
     }
 
     #[test]
+    fn sweeps_are_put_in_time_order() {
+        let part = |x: &[f32], starts: &[(f64, usize)]| Sweep {
+            positions: x.iter().map(|&x| [x, 0.0, 0.0]).collect(),
+            intensity: x.to_vec(),
+            time: x.to_vec(),
+            starts: starts.to_vec(),
+            ..Default::default()
+        };
+        // The second part starts before the first one ends, and has a sweep without points.
+        let (c, s) =
+            in_time_order(vec![part(&[1.0, 1.0, 3.0], &[(1.0, 0), (3.0, 2)]), part(&[2.0], &[(2.5, 0), (2.0, 0)])]);
+        assert_eq!(c.intensity, [1.0, 1.0, 2.0, 3.0]);
+        assert_eq!(s.iter().map(|s| (s.time, s.start)).collect::<Vec<_>>(), [(1.0, 0), (2.0, 2), (3.0, 3)]);
+    }
+
+    #[test]
     fn tf_interpolates_and_survives_cycles() {
         let pose = |t, x| Pose { time: t, pos: DVec3::new(x, 0.0, 0.0), rot: DQuat::IDENTITY };
         let mut f = Frames::default();
@@ -1096,7 +1174,8 @@ mod tests {
         let s = read(Path::new("t.mcap"), &m).unwrap();
         let time = s.points[0].scalars.iter().find(|s| s.name == "Time").unwrap();
         assert_eq!(time.values, [0.0, 0.0, 1.0, 1.0]);
-        assert!(s.animations.is_empty() && s.provenance.iter().any(|p| p.contains("no motion")), "{:?}", s.provenance);
+        assert_eq!(s.animation_range(&[0]), Some((0.0, 1.0)));
+        assert!(s.provenance.iter().any(|p| p.contains("no motion")), "{:?}", s.provenance);
     }
 
     /// Recordings that are cut short or damaged load what they can or fail with an error.

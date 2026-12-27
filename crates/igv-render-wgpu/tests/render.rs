@@ -1071,6 +1071,45 @@ fn extent(img: &igv_scene::Image) -> (u32, u32, u32, u32) {
     (x0, y0, x1, y1)
 }
 
+/// `point_history` draws the sweeps up to the time shown, without uploading the points again.
+#[test]
+fn sweeps_play_one_by_one() {
+    let mut s = Scene::new("sweeps");
+    s.add_points(PointData {
+        name: "p".into(),
+        positions: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        colors: Some(vec![[1.0; 4]; 2]),
+        sweeps: vec![igv_scene::Sweep { time: 0.0, start: 0 }, igv_scene::Sweep { time: 1.0, start: 1 }],
+        ..Default::default()
+    });
+    s.nodes.push(Default::default());
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 6.0);
+        let mut o = opts(200, 100);
+        o.point_size = 12.0;
+        o.anti_aliasing = AntiAliasing::None;
+        for (time, history, want) in [
+            (0.0, None, [true, true]),
+            (0.0, Some(0.0), [true, false]),
+            (0.9, Some(0.0), [true, false]),
+            (1.0, Some(0.0), [false, true]),
+            (1.0, Some(1.0), [true, true]),
+            (-5.0, Some(0.0), [true, false]),
+        ] {
+            s.evaluate_animation(&[], time);
+            o.point_history = history;
+            let img = render(r, &s, &cam, &o).image;
+            let mut lit = [false; 2];
+            for y in 0..100 {
+                for x in 0..200 {
+                    lit[(x / 100) as usize] |= pixel(&img, x, y)[0] > 200;
+                }
+            }
+            assert_eq!(lit, want, "at {time} s, history {history:?}");
+        }
+    });
+}
+
 #[test]
 fn point_sprite_shapes() {
     with_renderer(|r| {

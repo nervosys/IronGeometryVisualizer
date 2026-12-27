@@ -129,7 +129,7 @@ impl GeomKey {
             h = fnv_step(h, u64::from(t.srgb));
         }
         GeomKey {
-            revision: scene.revision,
+            revision: scene.content_revision,
             meshes: scene.meshes.len(),
             points: scene.points.len(),
             splats: scene.splats.len(),

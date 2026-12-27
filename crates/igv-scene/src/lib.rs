@@ -51,7 +51,7 @@ pub use probe::{
 pub use report::{FieldReport, PatchReport, mean_difference, patch_report};
 pub use scene::{
     Aabb, AlphaMode, Annotation, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
-    ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform, mul_affine2, parse_transform2d,
+    ScalarLocation, Scene, SplatData, Sweep, Texture, TextureTransforms, UvTransform, mul_affine2, parse_transform2d,
 };
 pub use streamlines::{
     Seeds, StopReason, StreamDirection, StreamInfo, StreamOptions, Streamlines, field_lines, patch_seeds, streamlines,
