@@ -581,7 +581,11 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       and the renderer keeps frames on the GPU. 
       `--output=x/lod-meta.json` writes chunked SOG with five levels (`splat_lod.rs`). At three places of the SplatWalk
       scene, two views each, a half of the splats is 34.9 dB from all of them and an eighth 28.0 dB; splat-transform's
-      `--decimate` gets 33.4 and 28.0. All 5.0M splats take 86 s, against 31 s for one `.sog` (busy CPU). Still to do: SPZ-compressed glTF splats.
+      `--decimate` gets 33.4 and 28.0. All 5.0M splats take 86 s, against 31 s for one `.sog` (busy CPU).
+      PlayCanvas 2.25 (WebGL 2, headless Chrome) streams the result without errors: at its default budget it draws
+      0.9M to 1.0M splats, 33.4 dB from the single `.sog` over the same six views, and 40.1 dB at the finest level. SPZ-compressed
+      glTF splats wait for the extension (`KHR_gaussian_splatting_compression_spz_2`, glTF PR 2531): it is an open
+      draft whose axes and SPZ versions are not settled, so igv refuses such files by name rather than guess.
 - [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP and ROS 1 bags, not ROS 2 `.db3`; sweeps form one thinned map rather than playing back one by one). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
