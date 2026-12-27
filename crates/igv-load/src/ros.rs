@@ -1135,7 +1135,9 @@ fn read_records<'a>(bytes: &'a [u8], tables: &mut Tables) -> Result<(Source<'a>,
     };
     let (mut chunks, mut loose) = (Vec::new(), Vec::new());
     let mut t = Take(&bytes[magic.len()..]);
+    let mut rest = t.0;
     while let Some(r) = next_record(&mut t, container) {
+        rest = t.0;
         match r {
             Record::Chunk { compression, size, data } => chunks.push(Chunk { compression, size, data }),
             Record::Message { channel, time, data } => loose.push((channel, time, data)),
@@ -1143,7 +1145,7 @@ fn read_records<'a>(bytes: &'a [u8], tables: &mut Tables) -> Result<(Source<'a>,
         }
     }
     // A complete MCAP ends in its magic, which is no record. Anything else left over is a recording cut short.
-    let cut_short = !(t.0.is_empty() || container == Container::Mcap && t.0 == MCAP_MAGIC);
+    let cut_short = !(rest.is_empty() || container == Container::Mcap && rest == MCAP_MAGIC);
     // Both formats repeat the channels at the end; a file without that index has them only inside the chunks.
     if !chunks.is_empty() && (cut_short || tables.channels.is_empty()) {
         for c in &chunks {
@@ -1535,6 +1537,15 @@ mod tests {
     }
 
     /// Recordings that are cut short or damaged load what they can or fail with an error.
+    #[test]
+    fn only_recordings_cut_short_say_so() {
+        for whole in [mcap(false, "", true), mcap(false, "zstd", true), bag("none", true), bag("lz4", true)] {
+            let early = |b: &[u8]| read(Path::new("t"), b).unwrap().provenance.iter().any(|p| p.contains("ends early"));
+            assert!(!early(&whole));
+            assert!(early(&whole[..whole.len() - 3]));
+        }
+    }
+
     #[test]
     fn damaged_recordings_do_not_panic() {
         for good in [
