@@ -79,6 +79,9 @@ struct BlurTargets {
     rhomboid_bg: wgpu::BindGroup,
 }
 
+/// Time for a radiance field to take in the window while the view changes, in ms.
+const FIELD_FRAME_MS: f64 = 30.0;
+
 struct Targets {
     id: u64,
     w: u32,
@@ -359,6 +362,11 @@ pub struct WgpuRenderer {
     offscreen: Option<(Tex, u32, u32)>,
     readback: Option<GrowBuf>,
     splats: SplatRenderer,
+    fields: crate::field::FieldRenderer,
+    /// The view the window showed last, and how long a field takes at full resolution, in ms.
+    field_view: Option<(Camera, u64, [u32; 2])>,
+    field_cost: Arc<std::sync::atomic::AtomicU32>,
+    field_refining: u32,
     splat_gpu_default: bool,
     /// Volume rendering (F3D `--volume`): resampled grid cache and the ray-marching pass.
     volumes: VolumeRenderer,
@@ -518,6 +526,7 @@ impl WgpuRenderer {
         let limits = device.limits();
         let layouts = Layouts::new(&device);
         let splats = SplatRenderer::new(&device, &queue);
+        let fields = crate::field::FieldRenderer::new(&device);
         let volumes = VolumeRenderer::new(&device);
         let defaults = Defaults::new(&device, &queue);
         let mk = |label: &str, size: u64, usage: wgpu::BufferUsages| {
@@ -596,6 +605,10 @@ impl WgpuRenderer {
             final_shader_failed: None,
             scratch: FrameScratch::default(),
             last_culled_instances: 0,
+            fields,
+            field_view: None,
+            field_cost: Arc::default(),
+            field_refining: 1,
             splats,
             splat_gpu_default,
             volumes,
@@ -710,7 +723,9 @@ impl WgpuRenderer {
         height: u32,
     ) -> Result<FrameMeta, RenderError> {
         let t0 = Instant::now();
-        let mut meta = self.render_checked(
+        let scale = self.field_scale(scene, camera, [width, height]);
+        self.fields.scale = scale;
+        let drawn = self.render_checked(
             scene,
             camera,
             options,
@@ -721,7 +736,20 @@ impl WgpuRenderer {
             true,
             None,
             validate_interactive(),
-        )?;
+        );
+        self.fields.scale = 1;
+        let mut meta = drawn?;
+        if self.fields.any() {
+            let (cost, sent) = (Arc::clone(&self.field_cost), Instant::now());
+            self.queue.on_submitted_work_done(move || {
+                let ms = sent.elapsed().as_secs_f64() * 1e3 * f64::from(scale * scale);
+                cost.store(ms as u32 + 1, std::sync::atomic::Ordering::Relaxed);
+            });
+            if scale > 1 {
+                meta.approximations
+                    .push(format!("radiance field drawn at 1/{scale} resolution while the view changes"));
+            }
+        }
         if options.grid && options.grid_reflection > 0.0 {
             // Same mirrored re-render as the offscreen path, blended over the finished frame. Costs nothing at 0.
             let mut o = options.clone();
@@ -733,6 +761,35 @@ impl WgpuRenderer {
         }
         meta.frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
         Ok(meta)
+    }
+
+    /// Pixels per sample for a radiance field in the window: few enough samples to keep up while the view changes, then
+    /// twice as many along each side with every frame until there is one per pixel.
+    fn field_scale(&mut self, scene: &Scene, camera: &Camera, size: [u32; 2]) -> u32 {
+        if scene.fields.is_empty() {
+            self.field_view = None;
+            self.field_refining = 1;
+            return 1;
+        }
+        let view = Some((*camera, scene.revision, size));
+        if self.field_view == view {
+            self.field_refining = (self.field_refining / 2).max(1);
+        } else {
+            self.field_view = view;
+            let full = match self.field_cost.load(std::sync::atomic::Ordering::Relaxed) {
+                // Not measured yet: a guess from the size.
+                0 => size[0] * size[1] / 4000,
+                ms => ms,
+            };
+            let keeps_up = (f64::from(full) / FIELD_FRAME_MS).sqrt().ceil() as u32;
+            self.field_refining = keeps_up.next_power_of_two().clamp(1, 8);
+        }
+        self.field_refining
+    }
+
+    /// Whether the window's last frame showed a radiance field coarsely, so that another frame would sharpen it.
+    pub fn field_refining(&self) -> bool {
+        self.field_refining > 1
     }
 
     /// Where the scalar bar of a `width` x `height` frame of `scene` goes and what its title and value labels say, or
@@ -1947,6 +2004,8 @@ impl WgpuRenderer {
         let mut any_transmission = false;
         let splat_pending = &mut scratch.splat_pending;
         self.splats.sync_scene(scene);
+        self.fields.sync_scene();
+        let mut field_draws = Vec::new();
         let splat_limit = self.max_storage_binding.min(self.max_buffer);
         let scalar_on = scalar_range.is_some();
         let scalar_direct =
@@ -2085,6 +2144,13 @@ impl WgpuRenderer {
                         });
                     }
                 }
+                Geometry::Field(fi) => {
+                    let Some(f) = scene.fields.get(fi) else { continue };
+                    match self.fields.prepare(&self.device, &self.layouts, f, &(view_m * m_world), splat_limit) {
+                        Ok(draw) => field_draws.push(draw),
+                        Err(e) => approx.push(e),
+                    }
+                }
                 Geometry::Splats(si) => {
                     let Some(sd) = scene.splats.get(si) else { continue };
                     let Some((_, degree, sh_stride)) =
@@ -2166,7 +2232,7 @@ impl WgpuRenderer {
         // target the tone-mapping pass is switched to a plain clamp (exposure 1); otherwise they are tone mapped like
         // the rest of the frame.
         let mut splat_sort_note: Option<usize> = None;
-        let splats_display = !splat_pending.is_empty()
+        let splats_display = (!splat_pending.is_empty() || !field_draws.is_empty())
             && entries.is_empty()
             && aux.is_empty()
             && armature_offset.is_none()
@@ -3245,12 +3311,19 @@ impl WgpuRenderer {
                 pass.set_bind_group(1, axes_grid_bg, &[]);
                 pass.draw(0..6, 0..axes_grid_count);
             }
-            if !splat_draws.is_empty() && !display_depth {
+            if !(splat_draws.is_empty() && field_draws.is_empty()) && !display_depth {
+                // Radiance fields, then the splats.
                 // Gaussian splats: depth-tested against the opaque depth, sorted front to back, not depth-writing. They
                 // blend in their own layer, so what follows them needs a new pass.
                 drop(pass);
                 let t = targets;
-                self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.tex);
+                if !field_draws.is_empty() {
+                    let hdr = (&t.hdr.tex, &t.hdr.view);
+                    self.fields.encode(device, enc, frame_bg, &mut field_draws, hdr, &t.depth.view);
+                }
+                if !splat_draws.is_empty() {
+                    self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.tex);
+                }
                 pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("after splats"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {

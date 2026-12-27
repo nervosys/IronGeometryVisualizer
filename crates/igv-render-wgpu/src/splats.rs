@@ -405,7 +405,7 @@ impl SplatRenderer {
         self.between = Some(Between::new(device, &self.tiles_layout));
     }
 
-    fn composite_pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::RenderPipeline {
+    pub(crate) fn composite_pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::RenderPipeline {
         let source =
             [include_str!("shaders/common.wgsl"), OPAQUE, include_str!("shaders/splat_composite.wgsl")].join("\n");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

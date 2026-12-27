@@ -301,7 +301,7 @@ impl Builder<'_> {
                         i.geometry = match i.geometry {
                             Geometry::Mesh(k) => Geometry::Mesh(k + m0),
                             Geometry::Points(k) => Geometry::Points(k + p0),
-                            Geometry::Splats(_) => return None,
+                            Geometry::Splats(_) | Geometry::Field(_) => return None,
                         };
                         i.material = i.material.map(|m| m + mat0);
                         Some(i)

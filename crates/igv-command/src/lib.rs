@@ -1232,6 +1232,7 @@ impl Session {
                         igv_scene::Geometry::Mesh(m) => self.scene.meshes[m].bounds(),
                         igv_scene::Geometry::Points(m) => self.scene.points[m].bounds(),
                         igv_scene::Geometry::Splats(m) => self.scene.splats[m].bounds(),
+                        igv_scene::Geometry::Field(m) => self.scene.fields[m].focus,
                     };
                     let b = local.transformed(&inst.matrix());
                     let size = DVec3::from(b.max) - DVec3::from(b.min);
@@ -1830,7 +1831,9 @@ impl Session {
     }
 
     pub fn reset_camera(&mut self) {
-        if let Some(idx) = self.options.camera_index
+        // A radiance field looks right from where it was photographed, and starts at the view it was saved with.
+        let first = (!self.scene.fields.is_empty()).then_some(0);
+        if let Some(idx) = self.options.camera_index.or(first)
             && let Some(sc) = self.scene.cameras.get(idx as usize)
         {
             let bounds = self.view_bounds();

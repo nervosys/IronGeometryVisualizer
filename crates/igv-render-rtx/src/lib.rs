@@ -622,6 +622,10 @@ impl RtxRenderer {
                         let Some(b) = &g.blas else { continue };
                         (b.addr, 0, 0, 0, g.base, sp.origin, 2u32, 0, false, 0x02u8, true)
                     }
+                    Geometry::Field(_) => {
+                        approx.push("radiance fields are not ray traced: use the wgpu backend".into());
+                        continue;
+                    }
                     Geometry::Points(pi) => {
                         let (Some(g), Some(p)) = (geom.points.get(pi), scene.points.get(pi)) else { continue };
                         let Some(b) = &g.blas else { continue };
@@ -882,6 +886,7 @@ impl RtxRenderer {
                 Geometry::Mesh(i) => geom.meshes.get(i).map(|g| g.bounds),
                 Geometry::Points(i) => geom.points.get(i).map(|g| g.bounds),
                 Geometry::Splats(i) => geom.splats.get(i).map(|g| g.bounds),
+                Geometry::Field(_) => None,
             };
             if let Some(b) = local {
                 scene_bounds.union(&b.transformed(&inst.matrix()));

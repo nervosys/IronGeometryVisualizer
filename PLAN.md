@@ -585,9 +585,12 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.
 - [ ] **Kinematics.** Done for URDF with CSV joint logs (`urdf.rs`). URDF robots (links, joints, limits, visual meshes through the existing loaders, materials) with
       joint states over time (CSV, or `sensor_msgs/JointState` from MCAP) driving the joints; MJCF later.
-- [ ] **NeRF.** Camera rigs done, `.ingp` still to do. Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, then
-      instant-ngp `.ingp` snapshots rendered by evaluating the hash grid and MLP in a wgpu compute pass. PyTorch
-      checkpoints (nerfstudio) are out of scope; their splat, point-cloud and mesh exports already load.
+- [x] **NeRF.** Done. Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, and
+      instant-ngp `.ingp` snapshots (`igv-load/src/ingp.rs`), rendered by a fragment shader that evaluates the hash grid
+      and networks along each ray (`igv-render-wgpu/src/field.rs`). A 13-million-parameter scene at 1080p takes about
+      0.65 s a frame on an RTX 3090 Ti, so the window draws at a lower resolution while the view moves. Not covered: the
+      path tracer, SDF snapshots, and PyTorch checkpoints (nerfstudio), whose splat, point-cloud and mesh exports
+      already load.
 
 ## 6. 1.0 acceptance criteria
 

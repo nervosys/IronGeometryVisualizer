@@ -20,6 +20,7 @@ mod gltf_draco;
 mod gltf_extra;
 mod ifc;
 pub mod img;
+mod ingp;
 mod lidar_bin;
 mod material;
 mod mdl;
@@ -107,7 +108,7 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if is_drc_hint(hint) {
         return Some("drc");
     }
-    for ext in ["urdf", "ksplat", "sog", "e57", "mcap", "bag"] {
+    for ext in ["urdf", "ksplat", "sog", "ingp", "e57", "mcap", "bag"] {
         if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
             return Some(ext);
         }
@@ -399,6 +400,9 @@ impl ConverterLoader {
         {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
+        }
+        if ingp::wants(path, forced) {
+            return ingp::load(path);
         }
         if let Some(result) = splat_formats::try_load(path, forced) {
             return result;
@@ -839,6 +843,12 @@ impl Loader for ConverterLoader {
                 name: "GaussianSplats3D".into(),
                 extensions: vec!["ksplat".into()],
                 carries: "Gaussian splats with SH up to degree 2, compression levels 0 to 2".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
+                name: "instant-ngp snapshot".into(),
+                extensions: vec!["ingp".into()],
+                carries: "Neural radiance field (hash grid and networks) with its training cameras".into(),
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
@@ -1585,6 +1595,7 @@ fn convert_document_with_images_and_params(
                     Geometry::Mesh(i) => scene.meshes[i].name.clone(),
                     Geometry::Points(i) => scene.points[i].name.clone(),
                     Geometry::Splats(i) => scene.splats[i].name.clone(),
+                    Geometry::Field(i) => scene.fields[i].name.clone(),
                 };
                 scene.instances.push(Instance {
                     name,

@@ -1059,6 +1059,7 @@ impl<'a> App<'a> {
                         igv_scene::Geometry::Points(pi) => {
                             s.points.get(pi).map_or_else(|| "points".into(), |p| format!("{} pts", p.positions.len()))
                         }
+                        igv_scene::Geometry::Field(_) => "radiance field".into(),
                         igv_scene::Geometry::Splats(si) => {
                             s.splats.get(si).map_or_else(|| "splats".into(), |sp| format!("{} splats", sp.len()))
                         }
@@ -1213,7 +1214,7 @@ impl<'a> App<'a> {
             std::borrow::Cow::Borrowed(&self.session.options)
         };
         let has_grid_refl = frame_options.grid && frame_options.grid_reflection > 0.0;
-        let changed = self.dirty || animating || taa_more;
+        let changed = self.dirty || animating || taa_more || (!rtx_handled && g.renderer.field_refining());
         let interactive_motion = self.drag_ok || self.scrolled_this_frame || animating || taa_more;
         let cache_missing = g.scene_tex.as_ref().is_none_or(|t| t.width != w || t.height != h);
 
@@ -1412,7 +1413,7 @@ impl<'a> App<'a> {
         }
         let animating = self.final_animating
             || self.flow_since.is_some()
-            || (!self.session.options.raytracing && g.renderer.taa_converging());
+            || (!self.session.options.raytracing && (g.renderer.taa_converging() || g.renderer.field_refining()));
         if repaint.is_zero() || animating || (rendered && (self.ui.info || self.session.options.fps)) {
             g.window.request_redraw();
         } else if repaint < Duration::from_secs(3600) {

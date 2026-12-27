@@ -11,6 +11,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
   2 GB, so a loop that fits reads each file once.
 - Gaussian splat sequences: frames stay on the GPU, up to 2 GB, and are not uploaded again when they come round.
 
+### Radiance fields
+
+- `.ingp` snapshots of instant-ngp (NeRF) load and render on any GPU wgpu runs on; no CUDA is needed. They open at the
+  view they were saved with, and every training image is a camera (`--camera-index`). Meshes and fields cover each
+  other. In the window the field is drawn coarsely while the view changes and sharpens when it rests.
+
 ### Camera walks
 
 - `--camera-walk=walk.json` (command `camera_walk`) moves the camera along waypoints, turning to look at things on the

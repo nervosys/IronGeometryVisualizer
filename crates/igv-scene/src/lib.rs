@@ -12,6 +12,7 @@ pub mod boundary;
 pub mod calc;
 pub mod camera;
 pub mod coloring;
+pub mod field;
 pub mod glyphs;
 pub mod lic;
 pub mod options;
@@ -34,6 +35,9 @@ pub use boundary::{BoundaryPlot, BoundarySample, boundary_plot};
 pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
 pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
+pub use field::{
+    FEATURES as FIELD_FEATURES, FieldLevel, Layer, OCCUPANCY_RES, OCCUPANCY_WORDS, RadianceField, half_to_f32,
+};
 pub use glyphs::{GlyphOptions, GlyphSample, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use lic::{Lic, LicOptions, lic_mesh};
 pub use options::{

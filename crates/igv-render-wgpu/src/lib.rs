@@ -12,6 +12,7 @@
 pub mod axes_grid;
 mod colormap;
 mod env;
+mod field;
 mod final_shader;
 mod gpu_sort;
 mod gpu_types;

@@ -1,5 +1,6 @@
 //! Scene data: geometry, materials, textures, instances and lights.
 
+use crate::RadianceField;
 use glam::{DMat4, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -526,6 +527,7 @@ pub enum Geometry {
     Mesh(usize),
     Points(usize),
     Splats(usize),
+    Field(usize),
 }
 
 /// A placed copy of a geometry.
@@ -605,6 +607,9 @@ pub struct Scene {
     pub points: Vec<PointData>,
     #[serde(default)]
     pub splats: Vec<Arc<SplatData>>,
+    /// Neural radiance fields (NeRF).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Arc<RadianceField>>,
     /// Volume cells (CFD and FE results). Not rendered; slices, clips and iso-surfaces turn them into meshes.
     #[serde(default)]
     pub volumes: Vec<Arc<crate::volume::VolumeMesh>>,
@@ -654,6 +659,7 @@ impl Default for Scene {
             meshes: Vec::new(),
             points: Vec::new(),
             splats: Vec::new(),
+            fields: Vec::new(),
             volumes: Vec::new(),
             image_volumes: Vec::new(),
             materials: Vec::new(),
@@ -721,7 +727,8 @@ impl Scene {
             .map(|v| v.positions.len() * 12 + v.tets.len() * 16 + v.source_cell.len() * 4 + arrays(&v.scalars));
         let images = self.image_volumes.iter().map(|v| arrays(&v.scalars));
         let textures = self.textures.iter().map(|t| t.rgba8.len());
-        meshes.chain(points).chain(splats).chain(volumes).chain(images).chain(textures).sum()
+        let fields = self.fields.iter().map(|f| f.bytes());
+        meshes.chain(points).chain(splats).chain(fields).chain(volumes).chain(images).chain(textures).sum()
     }
 
     /// World-space bounds of all visible instances.
@@ -732,6 +739,7 @@ impl Scene {
                 Geometry::Mesh(i) => self.meshes.get(i).map(|mesh| mesh.bounds()),
                 Geometry::Points(i) => self.points.get(i).map(PointData::bounds),
                 Geometry::Splats(i) => self.splats.get(i).map(|s| s.bounds()),
+                Geometry::Field(i) => self.fields.get(i).map(|f| f.focus),
             };
             if let Some(b) = local {
                 out.union(&b.transformed(&inst.matrix()));
@@ -811,6 +819,23 @@ impl Scene {
         self.instances.len() - 1
     }
 
+    /// Add a radiance field with one identity instance; returns the instance index.
+    pub fn add_field(&mut self, field: impl Into<Arc<RadianceField>>) -> usize {
+        let field = field.into();
+        let name = field.name.clone();
+        self.fields.push(field);
+        self.instances.push(Instance {
+            name,
+            geometry: Geometry::Field(self.fields.len() - 1),
+            material: None,
+            transform: DMat4::IDENTITY.to_cols_array(),
+            visible: true,
+            source_id: 0,
+        });
+        self.touch();
+        self.instances.len() - 1
+    }
+
     /// Append another scene, re-indexing its geometry, materials and textures.
     pub fn merge(&mut self, other: Scene) {
         let (m0, p0, mat0, t0) = (self.meshes.len(), self.points.len(), self.materials.len(), self.textures.len());
@@ -818,6 +843,8 @@ impl Scene {
         self.meshes.extend(other.meshes);
         self.points.extend(other.points);
         self.splats.extend(other.splats);
+        let f0 = self.fields.len();
+        self.fields.extend(other.fields);
         self.volumes.extend(other.volumes);
         for iv in other.image_volumes {
             let mut iv = (*iv).clone();
@@ -845,6 +872,7 @@ impl Scene {
                 Geometry::Mesh(i) => Geometry::Mesh(i + m0),
                 Geometry::Points(i) => Geometry::Points(i + p0),
                 Geometry::Splats(i) => Geometry::Splats(i + s0),
+                Geometry::Field(i) => Geometry::Field(i + f0),
             };
             inst.material = inst.material.map(|i| i + mat0);
             self.instances.push(inst);
@@ -928,6 +956,9 @@ impl Scene {
             "metadata": self.metadata.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(truncate_note(v)))).collect::<serde_json::Map<_, _>>(),
             "provenance": self.provenance.iter().map(|v| truncate_note(v)).collect::<Vec<_>>(),
         });
+        if !self.fields.is_empty() {
+            out["radiance_fields"] = serde_json::json!(self.fields.len());
+        }
         if !self.volumes.is_empty() {
             out["volumes"] = serde_json::json!(self.volumes.len());
             out["volume_cells"] = serde_json::json!(self.volumes.iter().map(|v| v.tets.len()).sum::<usize>());

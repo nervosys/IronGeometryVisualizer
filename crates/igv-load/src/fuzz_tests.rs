@@ -315,7 +315,7 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
         "nrrd", "nhdr", "dcm", "mdl", "pts", "ptx", "las", "laz", "drc", "bpf", "bin", "csd", "qi", "sbet", "gml",
         "wrl", "x", "nc", "cdf", "e", "ex2", "exo", "g", "ifc", "abc", "slpk", "vtkhdf", "vdb", "dxf", "step", "usda",
         "splat", "spz", "3mf", "png", "jpg", "bmp", "tga", "hdr", "webp", "exr", "tif", "tum", "kitti", "g2o", "txt",
-        "csv", "json", "urdf", "ksplat", "sog", "e57", "mcap", "bag",
+        "csv", "json", "urdf", "ksplat", "sog", "ingp", "e57", "mcap", "bag",
     ];
     let payloads: Vec<Vec<u8>> = vec![
         vec![],
@@ -357,9 +357,21 @@ fn fuzz_converter_loader_dispatch_survives_corrupt_files_across_formats() {
     // Forced reader with hostile payload and unknown reader name.
     let dat = dir.join("raw.dat");
     std::fs::write(&dat, rng.random_bytes(64)).unwrap();
-    for hint in
-        ["obj", "stl", "glb", "png", "exr", "vtm", "ksplat", "sog", "colmap", "velodyne", "tum", "unknown_reader"]
-    {
+    for hint in [
+        "obj",
+        "stl",
+        "glb",
+        "png",
+        "exr",
+        "vtm",
+        "ksplat",
+        "sog",
+        "ingp",
+        "colmap",
+        "velodyne",
+        "tum",
+        "unknown_reader",
+    ] {
         let _ = loader.load_with_format(&dat, Some(hint));
     }
 
