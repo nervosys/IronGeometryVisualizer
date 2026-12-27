@@ -1,12 +1,12 @@
-//! ROS recordings: MCAP (`.mcap`, ROS 2 CDR or ROS 1 messages) and ROS 1 bags (`.bag`).
+//! ROS recordings: MCAP (`.mcap`, ROS 2 CDR or ROS 1 messages), ROS 2 SQLite files (`.db3`) and ROS 1 bags (`.bag`).
 //!
 //! Poses (`Odometry`, `PoseStamped`, `PoseWithCovarianceStamped`, `TransformStamped`, `Path`) become trajectories with
 //! a marker that moves on the timeline. `PointCloud2`, `LaserScan` and `MultiEchoLaserScan` sweeps are placed by the recorded TF tree and
 //! gathered into one cloud per topic in the fixed frame, thinned to a point budget. Without a pose topic, the moving
 //! TF frames themselves are the trajectories.
 //!
-//! Both containers are lists of records, some of them inside compressed chunks, so the file is mapped and chunks are
-//! decoded in parallel, one in memory per thread.
+//! MCAP files and bags are lists of records, some of them inside compressed chunks, so the file is mapped and chunks are
+//! decoded in parallel, one in memory per thread. The rows of a `.db3` file are shared out by page.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
@@ -19,7 +19,7 @@ use igv_scene::{LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_t
 use rayon::prelude::*;
 
 use crate::capture::{Lens, Marker, Pose, add_mover, add_path, height_colors, marker_size, ramp};
-use crate::map_io;
+use crate::{map_io, sqlite};
 
 const MCAP_MAGIC: &[u8] = b"\x89MCAP0\r\n";
 const BAG_MAGIC: &[u8] = b"#ROSBAG V2.0\n";
@@ -31,7 +31,12 @@ const MAX_POSES: usize = 5_000_000;
 const MAX_TRACKS: usize = 16;
 
 pub(crate) fn looks_like_ros(bytes: &[u8]) -> bool {
-    bytes.starts_with(MCAP_MAGIC) || bytes.starts_with(BAG_MAGIC)
+    // Many programs keep SQLite files; the schema at the start tells whose this is.
+    let is_db3 = || {
+        let column = b"serialization_format";
+        bytes.starts_with(sqlite::MAGIC) && bytes[..bytes.len().min(65536)].windows(column.len()).any(|w| w == column)
+    };
+    bytes.starts_with(MCAP_MAGIC) || bytes.starts_with(BAG_MAGIC) || is_db3()
 }
 
 // ---- containers ----
@@ -581,9 +586,97 @@ fn add_clock(scene: &mut Scene) {
 
 // ---- loading ----
 
-/// Run `f` over every message, chunk by chunk in parallel, and return one accumulator per chunk in file order.
+/// Where the messages of a recording are.
+enum Source<'a> {
+    /// Chunks and the messages outside them.
+    Records(Container, Vec<Chunk<'a>>, Vec<(u32, f64, &'a [u8])>),
+    Db3(Db3<'a>),
+}
+
+impl Source<'_> {
+    /// Run `f` over every message, part by part in parallel, and return one accumulator per part in file order.
+    fn for_messages<A: Default + Send>(&self, f: impl Fn(&mut A, u32, f64, &[u8]) + Sync) -> Result<Vec<A>, String> {
+        match self {
+            Self::Records(container, chunks, loose) => for_records(*container, chunks, loose, f),
+            Self::Db3(d) => Ok(d.for_messages(f)),
+        }
+    }
+}
+
+/// A ROS 2 recording in SQLite.
+struct Db3<'a> {
+    db: sqlite::Db<'a>,
+    leaves: Vec<u32>,
+    /// Columns of the topic, the time and the message.
+    columns: [usize; 3],
+    /// Messages that could not be read.
+    bad: AtomicUsize,
+}
+
+impl<'a> Db3<'a> {
+    fn open(bytes: &'a [u8], tables: &mut Tables) -> Result<Self, String> {
+        let db = sqlite::Db::open(bytes)?;
+        let find = |name: &str, columns: &[&str]| {
+            let table = db.table(name)?;
+            let at = columns.iter().map(|c| table.column(c)).collect::<Option<Vec<_>>>()?;
+            Some((db.table_leaves(&table), at))
+        };
+        let none = "an SQLite file, but not a ROS 2 recording";
+        let (leaves, at) = find("topics", &["name", "type", "serialization_format"]).ok_or(none)?;
+        for leaf in leaves {
+            db.rows(leaf, |id, record| {
+                let text = |v: &[sqlite::Value], c: usize| v.get(at[c])?.text().map(String::from);
+                if let Some(v) = sqlite::values(record)
+                    && let (Some(name), Some(ty), Some(encoding)) = (text(&v, 0), text(&v, 1), text(&v, 2))
+                    && let Ok(id) = u32::try_from(id)
+                {
+                    tables.channels.insert(id, (name, Ok(ty), encoding));
+                }
+            });
+        }
+        let (leaves, at) = find("messages", &["topic_id", "timestamp", "data"]).ok_or(none)?;
+        Ok(Self { db, leaves, columns: [at[0], at[1], at[2]], bad: AtomicUsize::new(0) })
+    }
+
+    fn for_messages<A: Default + Send>(&self, f: impl Fn(&mut A, u32, f64, &[u8]) + Sync) -> Vec<A> {
+        let bad = AtomicUsize::new(0);
+        let part = |leaves: &[u32]| {
+            let mut acc = A::default();
+            for &leaf in leaves {
+                let mut unread = 0;
+                unread += self.db.rows(leaf, |_, record| {
+                    if self.message(record, |topic, time, data| f(&mut acc, topic, time, data)).is_none() {
+                        bad.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+                bad.fetch_add(unread, Ordering::Relaxed);
+            }
+            acc
+        };
+        let all = self.leaves.par_chunks(self.leaves.len().div_ceil(256).max(1)).map(part).collect();
+        self.bad.store(bad.into_inner(), Ordering::Relaxed);
+        all
+    }
+
+    fn message(&self, record: &[u8], f: impl FnOnce(u32, f64, &[u8])) -> Option<()> {
+        let v = sqlite::values(record)?;
+        let [topic, time, data] = self.columns.map(|c| v.get(c).copied());
+        let topic = u32::try_from(topic?.int()?).ok()?;
+        let (time, data) = (time?.int()? as f64 * 1e-9, data?.bytes()?);
+        // Recorders can compress every message by itself. No message begins like a zstd frame.
+        if data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            let mut out = Vec::new();
+            ruzstd::decoding::StreamingDecoder::new(data).ok()?.take(MAX_CHUNK).read_to_end(&mut out).ok()?;
+            f(topic, time, &out);
+        } else {
+            f(topic, time, data);
+        }
+        Some(())
+    }
+}
+
 /// Messages outside chunks come last.
-fn for_messages<A: Default + Send>(
+fn for_records<A: Default + Send>(
     container: Container,
     chunks: &[Chunk],
     loose: &[(u32, f64, &[u8])],
@@ -653,37 +746,17 @@ pub(crate) fn load(path: &Path) -> Result<Scene, LoadError> {
 }
 
 fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
-    let (container, format, magic) = if bytes.starts_with(MCAP_MAGIC) {
-        (Container::Mcap, "MCAP", MCAP_MAGIC)
-    } else if bytes.starts_with(BAG_MAGIC) {
-        (Container::Bag, "ROS bag", BAG_MAGIC)
+    let mut tables = Tables::default();
+    let (source, format, cut_short) = if bytes.starts_with(sqlite::MAGIC) {
+        let d = Db3::open(bytes, &mut tables)?;
+        let cut_short = d.db.cut_short();
+        (Source::Db3(d), "ROS 2 bag", cut_short)
     } else {
-        return Err("neither an MCAP file nor a ROS 1 bag (version 2.0)".into());
+        read_records(bytes, &mut tables)?
     };
-    let (mut chunks, mut loose, mut tables) = (Vec::new(), Vec::new(), Tables::default());
-    let mut t = Take(&bytes[magic.len()..]);
-    while let Some(r) = next_record(&mut t, container) {
-        match r {
-            Record::Chunk { compression, size, data } => chunks.push(Chunk { compression, size, data }),
-            Record::Message { channel, time, data } => loose.push((channel, time, data)),
-            r => tables.add(&r),
-        }
-    }
-    // A complete MCAP ends in its magic, which is no record. Anything else left over is a recording cut short.
-    let cut_short = !(t.0.is_empty() || container == Container::Mcap && t.0 == MCAP_MAGIC);
-    // Both formats repeat the channels at the end; a file without that index has them only inside the chunks.
-    if !chunks.is_empty() && (cut_short || tables.channels.is_empty()) {
-        for c in &chunks {
-            let records = chunk_records(c)?;
-            let mut t = Take(&records);
-            while let Some(r) = next_record(&mut t, container) {
-                tables.add(&r);
-            }
-        }
-    }
     let topics = tables.topics();
 
-    let found = for_messages(container, &chunks, &loose, |f: &mut Found, channel, time, data| {
+    let found = source.for_messages(|f: &mut Found, channel, time, data| {
         f.messages += 1;
         if let Some(topic) = topics.get(&channel).filter(|t| t.ty.is_some())
             && first_pass(f, channel, topic, time, data).is_none()
@@ -804,7 +877,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     // Sweeps, now that the whole TF tree is known.
     if total > 0 {
         let failed = AtomicUsize::new(0);
-        let parts = for_messages(container, &chunks, &loose, |acc: &mut BTreeMap<u32, Sweep>, channel, time, data| {
+        let parts = source.for_messages(|acc: &mut BTreeMap<u32, Sweep>, channel, time, data| {
             let Some(topic) =
                 topics.get(&channel).filter(|t| matches!(t.ty, Some(Ty::Cloud | Ty::Scan | Ty::EchoScan)))
             else {
@@ -898,14 +971,55 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     if left_out > 0 {
         scene.provenance.push(format!("{left_out} shorter trajectories are not drawn"));
     }
+    if let Source::Db3(d) = &source {
+        bad += d.bad.load(Ordering::Relaxed);
+    }
     if bad > 0 {
         scene.provenance.push(format!("{bad} message(s) could not be decoded and were skipped"));
+    }
+    // Recorders write to a log beside the file first, and move it in when they close it.
+    let wal = std::path::PathBuf::from([path.as_os_str(), "-wal".as_ref()].join("".as_ref()));
+    if matches!(source, Source::Db3(_)) && std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
+        scene.provenance.push(format!("the recording was not closed: what is still in {} is not shown", wal.display()));
     }
     if cut_short {
         scene.provenance.push("the recording ends early; everything before that point is shown".into());
     }
     scene.touch();
     Ok(scene)
+}
+
+/// The records of an MCAP file or a bag, and whether the recording was cut short.
+fn read_records<'a>(bytes: &'a [u8], tables: &mut Tables) -> Result<(Source<'a>, &'static str, bool), String> {
+    let (container, format, magic) = if bytes.starts_with(MCAP_MAGIC) {
+        (Container::Mcap, "MCAP", MCAP_MAGIC)
+    } else if bytes.starts_with(BAG_MAGIC) {
+        (Container::Bag, "ROS bag", BAG_MAGIC)
+    } else {
+        return Err("not an MCAP file, a ROS 1 bag (version 2.0) or a ROS 2 .db3 file".into());
+    };
+    let (mut chunks, mut loose) = (Vec::new(), Vec::new());
+    let mut t = Take(&bytes[magic.len()..]);
+    while let Some(r) = next_record(&mut t, container) {
+        match r {
+            Record::Chunk { compression, size, data } => chunks.push(Chunk { compression, size, data }),
+            Record::Message { channel, time, data } => loose.push((channel, time, data)),
+            r => tables.add(&r),
+        }
+    }
+    // A complete MCAP ends in its magic, which is no record. Anything else left over is a recording cut short.
+    let cut_short = !(t.0.is_empty() || container == Container::Mcap && t.0 == MCAP_MAGIC);
+    // Both formats repeat the channels at the end; a file without that index has them only inside the chunks.
+    if !chunks.is_empty() && (cut_short || tables.channels.is_empty()) {
+        for c in &chunks {
+            let records = chunk_records(c)?;
+            let mut t = Take(&records);
+            while let Some(r) = next_record(&mut t, container) {
+                tables.add(&r);
+            }
+        }
+    }
+    Ok((Source::Records(container, chunks, loose), format, cut_short))
 }
 
 #[cfg(test)]
@@ -1065,6 +1179,30 @@ mod tests {
         f
     }
 
+    fn db3(zstd: bool) -> Vec<u8> {
+        use sqlite::Value::{Bytes, Int, Null};
+        let msgs: Vec<_> = messages(false)
+            .into_iter()
+            .map(|(topic, m)| (topic, if zstd { compress("zstd", &m) } else { m }))
+            .collect();
+        let ty: Vec<_> = TOPICS.iter().map(|t| t.1.replace('/', "/msg/")).collect();
+        let topics = TOPICS.iter().zip(&ty);
+        let topics = topics.map(|(t, ty)| vec![Null, Bytes(t.0.as_bytes()), Bytes(ty.as_bytes()), Bytes(b"cdr")]);
+        let rows = msgs.iter().map(|(topic, m)| vec![Null, Int(i64::from(*topic) + 1), Int(1), Bytes(m)]);
+        sqlite::tests::database(&[
+            (
+                "topics",
+                "CREATE TABLE topics(id INTEGER PRIMARY KEY,name TEXT NOT NULL,type TEXT,serialization_format TEXT)",
+                topics.collect(),
+            ),
+            (
+                "messages",
+                "CREATE TABLE messages(id INTEGER PRIMARY KEY,topic_id INTEGER,timestamp INTEGER,data BLOB NOT NULL)",
+                rows.collect(),
+            ),
+        ])
+    }
+
     fn check(what: &str, s: &Scene) {
         let p = &s.points[0];
         assert_eq!((s.points.len(), p.name.as_str(), p.positions.len()), (1, "/points", 4), "{what}");
@@ -1086,6 +1224,11 @@ mod tests {
 
     #[test]
     fn mcap_and_bags_agree() {
+        for zstd in [false, true] {
+            let file = db3(zstd);
+            assert!(looks_like_ros(&file));
+            check("db3", &read(Path::new("t.db3"), &file).unwrap());
+        }
         for index in [true, false] {
             for how in ["", "lz4", "zstd"] {
                 for ros1 in [false, true] {
@@ -1181,7 +1324,14 @@ mod tests {
     /// Recordings that are cut short or damaged load what they can or fail with an error.
     #[test]
     fn damaged_recordings_do_not_panic() {
-        for good in [mcap(false, "", true), mcap(false, "zstd", true), bag("none", true), bag("lz4", true)] {
+        for good in [
+            db3(false),
+            db3(true),
+            mcap(false, "", true),
+            mcap(false, "zstd", true),
+            bag("none", true),
+            bag("lz4", true),
+        ] {
             for n in (0..good.len()).step_by(41) {
                 let _ = read(Path::new("t"), &good[..n]);
                 let mut b = good.clone();

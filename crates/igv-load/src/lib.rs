@@ -37,6 +37,8 @@ mod sog_write;
 mod splat_formats;
 mod splat_lod;
 mod splats;
+#[cfg(feature = "ros")]
+mod sqlite;
 mod stl;
 mod urdf;
 mod vdb;
@@ -109,7 +111,7 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if is_drc_hint(hint) {
         return Some("drc");
     }
-    for ext in ["urdf", "ksplat", "sog", "ingp", "e57", "mcap", "bag"] {
+    for ext in ["urdf", "ksplat", "sog", "ingp", "e57", "mcap", "db3", "bag"] {
         if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
             return Some(ext);
         }
@@ -898,8 +900,8 @@ impl Loader for ConverterLoader {
             },
             FormatInfo {
                 name: "ROS recordings".into(),
-                extensions: vec!["mcap".into(), "bag".into()],
-                carries: "Poses, TF, point clouds and laser scans of MCAP files and ROS 1 bags".into(),
+                extensions: vec!["mcap".into(), "db3".into(), "bag".into()],
+                carries: "Poses, TF, point clouds and laser scans of MCAP files, ROS 2 .db3 files and ROS 1 bags".into(),
                 animation_support: AnimationSupport::Single,
             },
             FormatInfo {
@@ -1215,7 +1217,7 @@ fn is_ros_path(path: &Path) -> bool {
 
 fn is_ros_hint(hint: &str) -> bool {
     let h = hint.trim().trim_start_matches('.');
-    h.eq_ignore_ascii_case("mcap") || h.eq_ignore_ascii_case("bag")
+    ["mcap", "db3", "bag"].iter().any(|e| h.eq_ignore_ascii_case(e))
 }
 
 fn is_drc_path(path: &Path) -> bool {

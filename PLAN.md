@@ -586,7 +586,7 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       0.9M to 1.0M splats, 33.4 dB from the single `.sog` over the same six views, and 40.1 dB at the finest level. SPZ-compressed
       glTF splats wait for the extension (`KHR_gaussian_splatting_compression_spz_2`, glTF PR 2531): it is an open
       draft whose axes and SPZ versions are not settled, so igv refuses such files by name rather than guess.
-- [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP and ROS 1 bags, not ROS 2 `.db3`; sweeps form one thinned map, or play one by one with `--point-history`: `PointData::sweeps` gives each a range of points, so a frame only changes what is drawn). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
+- [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP, ROS 2 `.db3` (`sqlite.rs`, a small reader of our own; the parts of a split recording open one by one) and ROS 1 bags; sweeps form one thinned map, or play one by one with `--point-history`: `PointData::sweeps` gives each a range of points, so a frame only changes what is drawn). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
       loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.

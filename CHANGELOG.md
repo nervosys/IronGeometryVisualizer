@@ -43,7 +43,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
   chunks in parallel.
 - LAS and LAZ GPS time is a `GpsTime` scalar for colouring, in seconds since the first return.
 - E57 laser scans (`.e57`) load, each scan as its own cloud in its registered place, with colour and intensity.
-- ROS recordings load: MCAP (`.mcap`) and ROS 1 bags (`.bag`), with lz4, zstd or bz2 chunks. Poses and odometry become
+- ROS recordings load: MCAP (`.mcap`), ROS 2 SQLite files (`.db3`) and ROS 1 bags (`.bag`), with lz4, zstd or bz2 chunks. Poses and odometry become
   trajectories on the timeline; point clouds and laser scans are placed by the recorded TF tree into one map, or play
   sweep by sweep with `--point-history=SECONDS` (0 = only the newest sweep).
 - Playing an animation that only moves things no longer uploads the scene to the GPU again for every frame.
