@@ -106,6 +106,7 @@ fn write_animation_frames(session: &mut Session, cli: &Cli, raw: &str) -> Result
         Some(t) => tl.frame_at(t),
         None => 0,
     };
+    session.stepping = true;
     for (exported, pos) in (start..tl.len()).enumerate() {
         let group_idx = tl.group(pos);
         if session.groups.current() != Some(group_idx) {

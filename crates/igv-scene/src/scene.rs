@@ -604,7 +604,7 @@ pub struct Scene {
     pub meshes: Vec<Arc<MeshData>>,
     pub points: Vec<PointData>,
     #[serde(default)]
-    pub splats: Vec<SplatData>,
+    pub splats: Vec<Arc<SplatData>>,
     /// Volume cells (CFD and FE results). Not rendered; slices, clips and iso-surfaces turn them into meshes.
     #[serde(default)]
     pub volumes: Vec<Arc<crate::volume::VolumeMesh>>,
@@ -702,6 +702,28 @@ impl Scene {
         !self.volumes.is_empty() || !self.image_volumes.is_empty()
     }
 
+    /// Roughly the memory the geometry and textures take.
+    pub fn bytes(&self) -> usize {
+        let arrays = |v: &[ScalarArray]| v.iter().map(|a| size_of_val(&a.values[..])).sum::<usize>();
+        let meshes = self.meshes.iter().map(|m| {
+            let normals = m.normals.as_ref().map_or(0, Vec::len);
+            (m.positions.len() + normals) * 12 + (m.indices.len() + m.lines.len()) * 4 + arrays(&m.scalars)
+        });
+        let points = self.points.iter().map(|p| {
+            let colors = p.colors.as_ref().map_or(0, |c| size_of_val(&c[..]));
+            p.positions.len() * 12 + colors + arrays(&p.scalars)
+        });
+        // Position, scale, rotation, opacity and colour are 14 numbers.
+        let splats = self.splats.iter().map(|s| s.len() * 56 + size_of_val(&s.sh_rest[..]));
+        let volumes = self
+            .volumes
+            .iter()
+            .map(|v| v.positions.len() * 12 + v.tets.len() * 16 + v.source_cell.len() * 4 + arrays(&v.scalars));
+        let images = self.image_volumes.iter().map(|v| arrays(&v.scalars));
+        let textures = self.textures.iter().map(|t| t.rgba8.len());
+        meshes.chain(points).chain(splats).chain(volumes).chain(images).chain(textures).sum()
+    }
+
     /// World-space bounds of all visible instances.
     pub fn bounds(&self) -> Aabb {
         let mut out = Aabb::EMPTY;
@@ -709,7 +731,7 @@ impl Scene {
             let local = match inst.geometry {
                 Geometry::Mesh(i) => self.meshes.get(i).map(|mesh| mesh.bounds()),
                 Geometry::Points(i) => self.points.get(i).map(PointData::bounds),
-                Geometry::Splats(i) => self.splats.get(i).map(SplatData::bounds),
+                Geometry::Splats(i) => self.splats.get(i).map(|s| s.bounds()),
             };
             if let Some(b) = local {
                 out.union(&b.transformed(&inst.matrix()));
@@ -773,7 +795,8 @@ impl Scene {
     }
 
     /// Add a splat set with one identity instance; returns the instance index.
-    pub fn add_splats(&mut self, splats: SplatData) -> usize {
+    pub fn add_splats(&mut self, splats: impl Into<Arc<SplatData>>) -> usize {
+        let splats = splats.into();
         let name = splats.name.clone();
         self.splats.push(splats);
         self.instances.push(Instance {
@@ -890,7 +913,7 @@ impl Scene {
             "meshes": self.meshes.len(),
             "point_sets": self.points.len(),
             "splat_sets": self.splats.len(),
-            "splats": self.splats.iter().map(SplatData::len).sum::<usize>(),
+            "splats": self.splats.iter().map(|s| s.len()).sum::<usize>(),
             "instances": self.instances.len(),
             "materials": self.materials.len(),
             "textures": self.textures.len(),

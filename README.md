@@ -96,6 +96,11 @@ joins a filter pipeline that runs again on every snapshot you load (`list_filter
 and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
 `--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
 
+A folder or pattern of files is a sequence too, one file per frame at `--frame-rate`: `igv capture/` or
+`igv capture/frame_*.ply` plays a Gaussian splat capture that moves (4D). The next files are read in the background
+while the current one shows, and frames already read stay in memory (up to 2 GB, and as much on the GPU), so a loop
+that fits reads and uploads each frame once.
+
 `--camera-walk=walk.json` walks the camera through any scene, on the same timeline:
 
 ```json

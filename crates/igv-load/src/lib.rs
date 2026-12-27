@@ -1456,7 +1456,7 @@ fn convert_document_with_images_and_params(
         let key = GeometryRef::PointCloud(c.id);
         if splats::is_gaussian_splat_cloud(&c) {
             if let Some(sd) = splats::convert_splats(&c, &mut notes) {
-                scene.splats.push(sd);
+                scene.splats.push(sd.into());
                 geom.entry(key).or_default().push((Geometry::Splats(scene.splats.len() - 1), None));
             }
             continue;

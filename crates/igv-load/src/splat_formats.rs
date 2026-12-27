@@ -868,7 +868,7 @@ pub(crate) fn add_to(scene: &mut Scene, splats: Vec<(SplatData, Vec<DMat4>)>) {
     for (s, worlds) in splats {
         scene.provenance.push(format!("{} Gaussian splats from {KHR} (SH degree {})", s.positions.len(), s.sh_degree));
         let name = s.name.clone();
-        scene.splats.push(s);
+        scene.splats.push(s.into());
         let geometry = Geometry::Splats(scene.splats.len() - 1);
         for w in worlds {
             scene.instances.push(Instance {

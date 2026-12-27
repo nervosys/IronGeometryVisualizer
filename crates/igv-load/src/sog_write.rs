@@ -32,7 +32,7 @@ pub fn write_sog(scene: &Scene, path: &Path) -> Result<usize, String> {
         if !glam::DMat3::from_mat4(m).abs_diff_eq(glam::DMat3::IDENTITY, 1e-9) {
             return Err(format!("splats \"{}\" are rotated or scaled in the scene, which SOG cannot hold", i.name));
         }
-        sets.push((scene.splats.get(s).ok_or("missing splats")?, m.w_axis.truncate()));
+        sets.push((&**scene.splats.get(s).ok_or("missing splats")?, m.w_axis.truncate()));
     }
     let one = match sets[..] {
         [] => return Err("the scene has no Gaussian splats".into()),

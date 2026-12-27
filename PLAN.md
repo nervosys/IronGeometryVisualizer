@@ -577,7 +577,8 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       1080p, RTX 3090 Ti, load included: 58 frames in 4.7 s, or 12 frames of 16 pictures each in 6.5 s.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
-      Still to do: splat sequences (4D captures) through file series, and SPZ-compressed glTF splats.
+      Splat sequences (4D captures) play and export through file series: `igv-command/src/read_ahead.rs` reads ahead,
+      and the renderer keeps frames on the GPU. Still to do: SPZ-compressed glTF splats.
 - [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP and ROS 1 bags, not ROS 2 `.db3`; sweeps form one thinned map rather than playing back one by one). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and

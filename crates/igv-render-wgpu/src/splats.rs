@@ -17,12 +17,17 @@ use glam::DMat4;
 use igv_scene::{Scene, SplatData};
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 /// Splats below this opacity never contribute a visible pixel (8-bit output).
 pub(crate) const MIN_ALPHA: f32 = 1.0 / 255.0;
 
 struct SetGpu {
+    /// The data this was made from. Shared data does not change, and its address stays taken while this is held.
+    source: Weak<SplatData>,
+    /// The last frame that drew it.
+    used: u64,
     bg: wgpu::BindGroup,
     /// Splat data; also bound by the GPU sort (position + opacity are the first vec4 of each splat).
     buf: wgpu::Buffer,
@@ -33,7 +38,9 @@ struct SetGpu {
 
 /// A splat instance collected while walking the scene, before sorting.
 pub(crate) struct Pending {
+    /// [`set_key`] of its data, and the index in the scene.
     pub set: usize,
+    pub index: usize,
     /// Row 2 of the view-model matrix (view-space z of a splat-local position is `dot(row, (p, 1))`).
     pub zrow: [f32; 4],
     pub ortho: bool,
@@ -71,7 +78,7 @@ struct OrderKey {
     cull: Cull,
 }
 
-type OrderState = (u64, Vec<OrderKey>, Vec<(u32, u32)>, bool);
+type OrderState = (Vec<OrderKey>, Vec<(u32, u32)>, bool);
 
 pub(crate) struct SplatRenderer {
     layout: wgpu::BindGroupLayout,
@@ -89,9 +96,11 @@ pub(crate) struct SplatRenderer {
     layer: Option<Layer>,
     pub timer: Option<Timer>,
     sets: HashMap<usize, SetGpu>,
-    fingerprint: u64,
+    frame: u64,
+    /// Sets uploaded so far.
+    pub uploads: u64,
     order: Option<(wgpu::Buffer, u64)>,
-    /// Fingerprint, instance keys, `(first, count)` spans and whether the order came from the GPU.
+    /// Instance keys, `(first, count)` spans and whether the order came from the GPU.
     order_state: Option<OrderState>,
     gpu_enabled: bool,
     sorter: Option<GpuSorter>,
@@ -235,31 +244,12 @@ fn ordered_bits(d: f32) -> u32 {
     if b & 0x8000_0000 != 0 { !b } else { b | 0x8000_0000 }
 }
 
-/// Cheap identity of the splat sets: scene revision, sizes, buffer addresses and sparse content samples.
-fn fingerprint(scene: &Scene) -> u64 {
-    let mut h = igv_scene::fnv1a(&scene.revision.to_le_bytes());
-    let mut mix = |v: u64| {
-        h ^= v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        h = h.rotate_left(27).wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    mix(scene.splats.len() as u64);
-    for s in &scene.splats {
-        mix(s.len() as u64);
-        mix(s.positions.as_ptr() as usize as u64);
-        mix(u64::from(s.sh_degree));
-        mix(s.sh_rest.len() as u64);
-        for o in s.origin {
-            mix(o.to_bits());
-        }
-        let step = (s.len() / 32).max(1);
-        for i in (0..s.len()).step_by(step) {
-            for c in s.positions[i].iter().chain(&s.colors[i]).chain(&s.scales[i]) {
-                mix(u64::from(c.to_bits()));
-            }
-            mix(u64::from(s.opacities[i].to_bits()));
-        }
-    }
-    h
+/// Most GPU memory for sets that are not on screen: earlier frames of a sequence, for when it comes round again.
+const KEPT_BYTES: u64 = 2 << 30;
+
+/// Identity of a splat set.
+pub(crate) fn set_key(sd: &Arc<SplatData>) -> usize {
+    Arc::as_ptr(sd) as usize
 }
 
 impl SplatRenderer {
@@ -345,7 +335,8 @@ impl SplatRenderer {
             layer: None,
             timer: Timer::new(device, queue),
             sets: HashMap::new(),
-            fingerprint: 0,
+            frame: 0,
+            uploads: 0,
             order: None,
             order_state: None,
             gpu_enabled: !std::env::var("IGV_SPLAT_SORT").is_ok_and(|v| v.eq_ignore_ascii_case("cpu")),
@@ -463,27 +454,45 @@ impl SplatRenderer {
         })
     }
 
-    /// Drop resident sets when the scene's splat content changed.
+    /// Start a frame: let go of sets whose data is gone, and of others beyond [`KEPT_BYTES`]. Of those the one used
+    /// last goes first, since in a loop it is the one that is needed again last.
     pub fn sync_scene(&mut self, scene: &Scene) {
-        let fp = fingerprint(scene);
-        if fp != self.fingerprint {
-            self.sets.clear();
+        self.frame += 1;
+        for sd in &scene.splats {
+            if let Some(set) = self.sets.get_mut(&set_key(sd)) {
+                set.used = self.frame;
+            }
+        }
+        let before = self.sets.len();
+        self.sets.retain(|_, s| s.source.strong_count() > 0);
+        self.forget_extra();
+        if self.sets.len() < before {
+            // New data may come to lie where the old was, and its key would match an order that is not its own.
             self.order_state = None;
-            self.fingerprint = fp;
         }
     }
 
-    /// Make set `idx` resident. Returns `(count, sh_degree, stride)`; `None` when the set is empty. Notes about
+    fn forget_extra(&mut self) {
+        loop {
+            let kept = || self.sets.iter().filter(|(_, s)| s.used < self.frame);
+            if kept().map(|(_, s)| s.buf.size()).sum::<u64>() <= KEPT_BYTES {
+                return;
+            }
+            let Some(last) = kept().max_by_key(|(_, s)| s.used).map(|(k, _)| *k) else { return };
+            self.sets.remove(&last);
+        }
+    }
+
+    /// Make a set resident. Returns `(count, sh_degree, stride)`; `None` when the set is empty. Notes about
     /// anything dropped to fit the device go to `approx`.
     pub fn ensure_set(
         &mut self,
         device: &wgpu::Device,
-        idx: usize,
-        sd: &SplatData,
+        sd: &Arc<SplatData>,
         limit_bytes: u64,
         approx: &mut Vec<String>,
     ) -> Option<(u32, u32, u32)> {
-        if let Some(s) = self.sets.get(&idx) {
+        if let Some(s) = self.sets.get(&set_key(sd)) {
             return Some((s.count, s.degree, s.stride));
         }
         let n_all = sd.len().min(sd.scales.len()).min(sd.rotations.len()).min(sd.opacities.len()).min(sd.colors.len());
@@ -548,7 +557,9 @@ impl SplatRenderer {
             layout: &self.layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         });
-        self.sets.insert(idx, SetGpu { bg, buf, count: n as u32, degree, stride: stride as u32 });
+        self.uploads += 1;
+        let (source, used) = (Arc::downgrade(sd), self.frame);
+        self.sets.insert(set_key(sd), SetGpu { source, used, bg, buf, count: n as u32, degree, stride: stride as u32 });
         Some((n as u32, degree, stride as u32))
     }
 
@@ -622,9 +633,7 @@ impl SplatRenderer {
         }
         let gpu = self.gpu_enabled
             && self.sorter.as_ref().is_some_and(|s| pend.iter().all(|p| s.can_sort(self.sets[&p.set].count, total)));
-        let reuse =
-            self.order_state.as_ref().is_some_and(|(fp, k, _, g)| *fp == self.fingerprint && *k == keys && *g == gpu)
-                && self.order.is_some();
+        let reuse = self.order_state.as_ref().is_some_and(|(k, _, g)| *k == keys && *g == gpu) && self.order.is_some();
         if !reuse {
             let t0 = Instant::now();
             let mut all: Vec<u32> = Vec::new();
@@ -641,7 +650,7 @@ impl SplatRenderer {
             } else {
                 for p in &pend {
                     let count = self.sets[&p.set].count as usize;
-                    let order = Self::sort_order(&scene.splats[p.set], count, p.zrow, p.ortho);
+                    let order = Self::sort_order(&scene.splats[p.index], count, p.zrow, p.ortho);
                     spans.push((all.len() as u32, order.len() as u32));
                     all.extend_from_slice(&order);
                     all.resize(all.len().next_multiple_of(64), u32::MAX);
@@ -669,9 +678,9 @@ impl SplatRenderer {
             if std::env::var_os("IGV_TIMING").is_some() && !gpu {
                 eprintln!("igv timing: splat sort+upload {:.2} ms ({} splats)", self.last_sort_ms, all.len());
             }
-            self.order_state = Some((self.fingerprint, keys, spans, gpu));
+            self.order_state = Some((keys, spans, gpu));
         }
-        let (_, _, spans, gpu) = self.order_state.as_ref().expect("order state");
+        let (_, spans, gpu) = self.order_state.as_ref().expect("order state");
         let gpu = *gpu;
         pend.iter()
             .zip(spans)

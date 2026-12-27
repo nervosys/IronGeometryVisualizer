@@ -613,6 +613,12 @@ impl WgpuRenderer {
         self.splats.set_gpu_sort(on);
     }
 
+    /// Test hook: how many splat sets were uploaded so far. Not API.
+    #[doc(hidden)]
+    pub fn __splat_uploads(&self) -> u64 {
+        self.splats.uploads
+    }
+
     /// Test hook: the GPU splat order of `sd` and the average sort time in ms. Not API.
     #[doc(hidden)]
     pub fn __gpu_splat_order(
@@ -2082,7 +2088,7 @@ impl WgpuRenderer {
                 Geometry::Splats(si) => {
                     let Some(sd) = scene.splats.get(si) else { continue };
                     let Some((_, degree, sh_stride)) =
-                        self.splats.ensure_set(&self.device, si, sd, splat_limit, &mut approx)
+                        self.splats.ensure_set(&self.device, sd, splat_limit, &mut approx)
                     else {
                         continue;
                     };
@@ -2094,7 +2100,8 @@ impl WgpuRenderer {
                     let fwd_local =
                         inv_model.transform_vector3(inv_view.transform_vector3(DVec3::NEG_Z)).normalize_or_zero();
                     splat_pending.push(splats::Pending {
-                        set: si,
+                        set: splats::set_key(sd),
+                        index: si,
                         zrow: splats::z_row(&mv),
                         cull: if ortho {
                             Default::default()

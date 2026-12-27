@@ -451,3 +451,40 @@ fn slices_hide_only_what_is_covered() {
         save_png("splat_slices", &gpu);
     });
 }
+
+/// Frames of a sequence, equal in everything a cheap comparison would look at but not in content, are each drawn as
+/// themselves, and a frame that comes round again is not uploaded again.
+#[test]
+fn a_sequence_that_loops_uploads_each_frame_once() {
+    with_renderer(|r| {
+        let camera = Camera { eye: [0.0, 0.0, 6.0], ..Default::default() };
+        let options = opts(96, 96);
+        // The order front to back differs from frame to frame, so an order kept from another frame would show.
+        let frame = |k: usize| {
+            let list: Vec<S> = (0..300)
+                .map(|i| {
+                    let z = ((i * 7 + k * 101) % 300) as f32 / 150.0 - 1.0;
+                    let color = [(i % 3 == 0) as u8 as f32, (i % 3 == 1) as u8 as f32, (i % 3 == 2) as u8 as f32];
+                    S::new([(i % 17) as f32 / 10.0 - 0.8, (i % 13) as f32 / 8.0 - 0.8, z], 0.12, color)
+                })
+                .collect();
+            scene_of(&list, 0)
+        };
+        let frames: Vec<Scene> = (0..4).map(frame).collect();
+        let first: Vec<Image> = frames.iter().map(|s| render(r, s, &camera, &options).image).collect();
+        assert!(diff_pixels(&first[0], &first[1]) > 100, "the frames differ");
+        let uploads = r.__splat_uploads();
+        for _ in 0..2 {
+            for (s, want) in frames.iter().zip(&first) {
+                // As a load from memory does: another scene around the same data.
+                assert_eq!(diff_pixels(&render(r, &s.clone(), &camera, &options).image, want), 0);
+            }
+        }
+        assert_eq!(r.__splat_uploads(), uploads);
+        // Data that is gone may be replaced by other data at the same address.
+        drop(frames);
+        for k in [2, 0, 3, 1] {
+            assert_eq!(diff_pixels(&render(r, &frame(k), &camera, &options).image, &first[k]), 0, "frame {k}");
+        }
+    });
+}

@@ -15,6 +15,7 @@ mod pathlines;
 mod pick;
 mod pipeline;
 pub mod playback;
+mod read_ahead;
 pub mod reference;
 mod script;
 mod series;
@@ -523,6 +524,9 @@ pub struct Session {
     pub group_opts: GroupOptions,
     pub last_frame: Option<RenderOutput>,
     loader: Arc<dyn Loader>,
+    ahead: Arc<read_ahead::ReadAhead>,
+    /// The file groups are being gone through in order, without playing: read ahead all the same.
+    pub stepping: bool,
     backends: BTreeMap<String, Box<dyn RenderBackend>>,
     /// Backends created on first use (GPU and RTX start-up is paid only when a frame is needed).
     factories: BTreeMap<String, BackendFactory>,
@@ -560,6 +564,8 @@ impl Session {
             group_opts: GroupOptions::default(),
             last_frame: None,
             loader,
+            ahead: Arc::default(),
+            stepping: false,
             backends: BTreeMap::new(),
             factories: BTreeMap::new(),
             unavailable: BTreeMap::new(),
@@ -1596,6 +1602,8 @@ impl Session {
             return Err(CommandError::params("frame requires a .series manifest"));
         }
         let t = Instant::now();
+        // Another file: let go of what was read ahead for a sequence.
+        self.ahead.follow(&self.loader, &[], None, &self.options.reader_options);
         if append && !self.filters.is_empty() {
             // The pipeline applies on top of the loaded files: read them all again with the new one, then filter.
             let previous = (self.files.clone(), self.groups.clone());
@@ -1701,14 +1709,33 @@ impl Session {
         self.groups.add_path_filtered(path, &self.group_opts, include).map_err(|e| group_error(path, e))
     }
 
+    /// While playing or stepping through a sequence, have the files after group `cur` read in the background.
+    fn read_ahead(&self, cur: usize) {
+        let mut upcoming = Vec::new();
+        let tl = self.timeline();
+        if (self.playback.playing || self.stepping)
+            && tl.len() >= 2
+            && let Some(first) = tl.position(cur)
+        {
+            let (backward, looping) = (self.playback.rate() < 0.0, self.playback.looping && !self.stepping);
+            let mut at = Some(first);
+            while let Some(k) = at {
+                upcoming.extend_from_slice(self.groups.paths(tl.group(k)).unwrap_or_default());
+                at = tl.step(k, backward, looping).filter(|&next| next != first);
+            }
+        }
+        let options = &self.options;
+        self.ahead.follow(&self.loader, &upcoming, options.force_reader.as_deref(), &options.reader_options);
+    }
+
     /// Load the files of one group and merge them into one scene (`None` for no files). The first failure is the
     /// error, naming the file.
     pub(crate) fn load_paths(&self, paths: &[PathBuf]) -> Result<Option<Scene>, CommandError> {
         let mut scene: Option<Scene> = None;
         for f in paths {
             let s = self
-                .loader
-                .load_with_options(f, self.options.force_reader.as_deref(), &self.options.reader_options)
+                .ahead
+                .load(&*self.loader, f, self.options.force_reader.as_deref(), &self.options.reader_options)
                 .map_err(|e| CommandError::new(e.code(), format!("{}: {e}", f.display())))?;
             match scene.as_mut() {
                 Some(acc) => acc.merge(s),
@@ -1734,6 +1761,7 @@ impl Session {
             };
             let paths = self.groups.paths(cur).map(<[PathBuf]>::to_vec).unwrap_or_default();
             let t = Instant::now();
+            self.read_ahead(cur);
             let (failure, scene) = match self.load_paths(&paths) {
                 Ok(scene) => (None, scene),
                 Err(e) => (Some(e), None),

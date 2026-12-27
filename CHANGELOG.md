@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Sequences
+
+- Playing or exporting a file sequence reads the next four files in the background and keeps those it has read, up to
+  2 GB, so a loop that fits reads each file once.
+- Gaussian splat sequences: frames stay on the GPU, up to 2 GB, and are not uploaded again when they come round.
+
 ### Camera walks
 
 - `--camera-walk=walk.json` (command `camera_walk`) moves the camera along waypoints, turning to look at things on the
