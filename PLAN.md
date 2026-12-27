@@ -591,7 +591,7 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
       loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.
 - [ ] **Kinematics.** Done for URDF with CSV joint logs (`urdf.rs`). URDF robots (links, joints, limits, visual meshes through the existing loaders, materials) with
-      joint states over time (CSV, or `sensor_msgs/JointState` from MCAP) driving the joints; MJCF later.
+      joint states over time (CSV, or a ROS recording's `JointState` and TF, with the robot from its `robot_description` or a URDF beside it) driving the joints; MJCF later.
 - [x] **NeRF.** Done. Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, and
       instant-ngp `.ingp` snapshots (`igv-load/src/ingp.rs`), rendered by a fragment shader that evaluates the hash grid
       and networks along each ray (`igv-render-wgpu/src/field.rs`). A 13-million-parameter scene at 1080p takes about

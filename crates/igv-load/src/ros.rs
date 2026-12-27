@@ -5,6 +5,9 @@
 //! gathered into one cloud per topic in the fixed frame, thinned to a point budget. Without a pose topic, the moving
 //! TF frames themselves are the trajectories.
 //!
+//! A robot described in the recording (a `robot_description` topic) or by a URDF beside it (`<recording>.urdf` or
+//! `robot.urdf`) is drawn too: TF places it, and `JointState` messages, or else TF, move its joints.
+//!
 //! MCAP files and bags are lists of records, some of them inside compressed chunks, so the file is mapped and chunks are
 //! decoded in parallel, one in memory per thread. The rows of a `.db3` file are shared out by page.
 
@@ -19,6 +22,7 @@ use igv_scene::{LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_t
 use rayon::prelude::*;
 
 use crate::capture::{Lens, Marker, Pose, add_mover, add_path, height_colors, marker_size, ramp};
+use crate::urdf::{self, Robot, Tracks};
 use crate::{map_io, sqlite};
 
 const MCAP_MAGIC: &[u8] = b"\x89MCAP0\r\n";
@@ -207,6 +211,9 @@ enum Ty {
     Scan,
     /// A scan with several echoes per beam, of which the first is used.
     EchoScan,
+    Joints,
+    /// The URDF of the robot.
+    Description,
 }
 
 impl Ty {
@@ -222,6 +229,8 @@ impl Ty {
             "sensor_msgs/PointCloud2" => Self::Cloud,
             "sensor_msgs/LaserScan" => Self::Scan,
             "sensor_msgs/MultiEchoLaserScan" => Self::EchoScan,
+            "sensor_msgs/JointState" => Self::Joints,
+            "std_msgs/String" => Self::Description,
             _ => return None,
         })
     }
@@ -332,6 +341,8 @@ struct Found {
     first_sweep: Option<f64>,
     /// Latest `Path` message per topic: its time and poses.
     paths: HashMap<u32, (f64, String, Vec<Pose>)>,
+    joints: Tracks,
+    robot: Option<String>,
     messages: usize,
     bad: usize,
 }
@@ -383,6 +394,21 @@ fn first_pass(f: &mut Found, channel: u32, topic: &Topic, log_time: f64, data: &
             }
             *f.points.entry(channel).or_default() += (m.u32()? as usize).min(data.len());
         }
+        Ty::Joints => {
+            let (t, _) = m.header(log_time)?;
+            let names = (0..m.u32()?).map(|_| m.str()).collect::<Option<Vec<_>>>()?;
+            // Drivers without encoders leave the positions out.
+            for (_, name) in (0..m.u32()?).zip(names) {
+                let q = m.f64()?;
+                if q.is_finite() {
+                    match f.joints.get_mut(name) {
+                        Some(track) => track.push((t, q)),
+                        None => drop(f.joints.insert(name.into(), vec![(t, q)])),
+                    }
+                }
+            }
+        }
+        Ty::Description => f.robot = Some(m.str()?.into()),
     }
     Some(())
 }
@@ -415,6 +441,94 @@ impl Frames {
         }
         (m, at)
     }
+
+    /// Poses of `frame` in the root of its tree, at every time something between them moved.
+    fn path_to_root(&self, frame: &str) -> Vec<Pose> {
+        let (mut times, mut at) = (Vec::new(), frame);
+        for _ in 0..64 {
+            let Some((parent, poses)) = self.0.get(at) else { break };
+            if poses.len() > 1 {
+                times.extend(poses.iter().map(|p| p.time));
+            }
+            at = parent;
+        }
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        if times.is_empty() {
+            times.push(0.0);
+        }
+        let pose = |time| {
+            let (_, rot, pos) = self.to_root(frame, time).0.to_scale_rotation_translation();
+            Pose { time, pos, rot }
+        };
+        times.into_iter().map(pose).collect()
+    }
+}
+
+// ---- robot ----
+
+type Nested<'a> = &'a dyn Fn(&Path) -> Result<Scene, LoadError>;
+
+/// The robot of a recording: from a file beside it, else from the recording itself.
+fn find_robot(path: &Path, described: Option<String>, nested: Nested, notes: &mut Vec<String>) -> Option<Robot> {
+    let base = path.parent().unwrap_or(Path::new("."));
+    let beside = [path.with_extension("urdf"), base.join("robot.urdf")].into_iter().find(|p| p.is_file());
+    let (what, bytes) = match beside {
+        Some(p) => {
+            (p.display().to_string(), std::fs::read(&p).map_err(|e| notes.push(format!("{}: {e}", p.display()))).ok()?)
+        }
+        None => ("robot_description".into(), described?.into_bytes()),
+    };
+    match urdf::build(&what, base, &bytes, nested) {
+        Ok(mut r) => {
+            notes.push(format!("robot '{}' from {what}", r.scene.name));
+            notes.append(&mut r.scene.provenance);
+            Some(r)
+        }
+        Err(e) => {
+            notes.push(format!("the robot is not drawn: {e}"));
+            None
+        }
+    }
+}
+
+/// Add the robot to the scene, where the recording has it and moving as it did from `start` on.
+fn add_robot(scene: &mut Scene, mut robot: Robot, joints: &Tracks, frames: &Frames, start: f64) {
+    let relative = |p: &Pose| Pose { time: p.time - start, pos: p.pos, rot: p.rot };
+    let tracks = joints.iter().map(|(n, t)| (n.clone(), t.iter().map(|&(t, q)| (t - start, q)).collect())).collect();
+    let (mut channels, [by_state, by_tf]) = robot.drive(&tracks, &|child, parent| {
+        let (p, poses) = frames.0.get(child)?;
+        (p == parent).then(|| poses.iter().map(relative).collect())
+    });
+    // The link that hangs on something other than the robot places it. TF often starts below the URDF's root.
+    let hangs = |l: &&str| frames.0.get(*l).is_some_and(|(parent, _)| !robot.is_link(parent));
+    let base = robot.links().find(hangs).map(String::from);
+    if let Some(link) = &base {
+        let poses: Vec<Pose> = frames.path_to_root(link).iter().map(relative).collect();
+        channels.extend(robot.place(link, &poses));
+    }
+    scene.provenance.push(format!(
+        "the robot is {}; {by_state} joints move by joint states, {by_tf} by TF",
+        base.map_or("at the origin, as no frame places it".into(), |l| format!("placed by its link {l}"))
+    ));
+    let nodes = scene.nodes.len();
+    let end = channels.iter().filter_map(|c| c.times.last()).copied().fold(0.0, f64::max);
+    let metadata = std::mem::take(&mut scene.metadata);
+    scene.merge(robot.scene);
+    scene.metadata = metadata;
+    channels.retain(|c| c.times.len() > 1);
+    if channels.is_empty() {
+        return;
+    }
+    for c in &mut channels {
+        c.node += nodes;
+    }
+    if scene.animations.is_empty() {
+        scene.animations.push(AnimationClip { name: "robot".into(), channels: Vec::new(), duration: 0.0 });
+    }
+    let clip = &mut scene.animations[0];
+    clip.duration = clip.duration.max(end);
+    clip.channels.extend(channels);
 }
 
 // ---- sweeps ----
@@ -730,22 +844,24 @@ impl Tables {
         let Self { schemas, channels } = self;
         let topic = |(name, ty, encoding): (String, Result<String, u16>, String)| {
             let ty_name = ty.unwrap_or_else(|id| schemas.get(&id).cloned().unwrap_or_default());
-            let ty = Ty::of(&ty_name).filter(|_| matches!(encoding.as_str(), "ros1" | "cdr"));
+            let ty = Ty::of(&ty_name)
+                .filter(|_| matches!(encoding.as_str(), "ros1" | "cdr"))
+                .filter(|t| *t != Ty::Description || name.ends_with("robot_description"));
             Topic { name, ty, ty_name, ros1: encoding == "ros1" }
         };
         channels.into_iter().map(|(id, c)| (id, topic(c))).collect()
     }
 }
 
-pub(crate) fn load(path: &Path) -> Result<Scene, LoadError> {
+pub(crate) fn load(path: &Path, nested: Nested) -> Result<Scene, LoadError> {
     let file = std::fs::File::open(path).map_err(|e| map_io(&e, path))?;
     // SAFETY: the map is read-only and dropped before this returns. As with every memory-mapped reader, a program
     // that truncates the file meanwhile could fault it.
     let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| map_io(&e, path))?;
-    read(path, &map).map_err(|m| LoadError::Parse(format!("{}: {m}", path.display())))
+    read_with(path, &map, nested).map_err(|m| LoadError::Parse(format!("{}: {m}", path.display())))
 }
 
-fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
+fn read_with(path: &Path, bytes: &[u8], nested: Nested) -> Result<Scene, String> {
     let mut tables = Tables::default();
     let (source, format, cut_short) = if bytes.starts_with(sqlite::MAGIC) {
         let d = Db3::open(bytes, &mut tables)?;
@@ -766,8 +882,13 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     })?;
     let (mut links, mut paths, mut points) = (Vec::new(), BTreeMap::new(), BTreeMap::<u32, usize>::new());
     let (mut messages, mut bad, mut first_sweep) = (0, 0, f64::INFINITY);
+    let (mut joints, mut described) = (Tracks::new(), None);
     for f in found {
         links.extend(f.links);
+        for (name, track) in f.joints {
+            joints.entry(name).or_default().extend(track);
+        }
+        described = f.robot.or(described);
         messages += f.messages;
         bad += f.bad;
         first_sweep = first_sweep.min(f.first_sweep.unwrap_or(f64::INFINITY));
@@ -817,6 +938,12 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     for (_, poses) in frames.0.values_mut() {
         poses.sort_by(|a, b| a.time.total_cmp(&b.time));
     }
+    for track in joints.values_mut() {
+        track.sort_by(|a, b| a.0.total_cmp(&b.0));
+        track.dedup_by_key(|s| s.0);
+    }
+    let mut notes = Vec::new();
+    let robot = find_robot(path, described, nested, &mut notes);
 
     // Trajectories, in the fixed frame.
     let mut named: Vec<(String, Vec<Pose>)> = Vec::new();
@@ -832,9 +959,10 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     }
     let length = |p: &[Pose]| p.windows(2).map(|w| w[0].pos.distance(w[1].pos)).sum::<f64>();
     if !named.iter().any(|(_, p)| p.len() > 1) {
-        // No pose topic: follow the frames that move against their parent.
-        for (child, (_, poses)) in &frames.0 {
-            if length(poses) > 1e-3 {
+        // No pose topic: follow the frames that move against their parent, but not the joints inside the robot.
+        for (child, (parent, poses)) in &frames.0 {
+            let joint = robot.as_ref().is_some_and(|r| r.is_link(child) && r.is_link(parent));
+            if !joint && length(poses) > 1e-3 {
                 let at = |p: &Pose| {
                     let (_, rot, pos) = frames.to_root(child, p.time).0.to_scale_rotation_translation();
                     Pose { time: p.time, pos, rot }
@@ -852,7 +980,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     named.truncate(MAX_TRACKS);
 
     let total: usize = points.values().sum();
-    if named.iter().all(|(_, p)| p.is_empty()) && total == 0 {
+    if named.iter().all(|(_, p)| p.is_empty()) && total == 0 && robot.is_none() {
         let mut kinds: Vec<&str> = topics.values().map(|t| t.ty_name.as_str()).filter(|n| !n.is_empty()).collect();
         kinds.sort_unstable();
         kinds.dedup();
@@ -865,6 +993,8 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     let mut scene = Scene::new(path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording"));
     scene.metadata.insert("format".into(), format.into());
     scene.metadata.insert("up".into(), "+z".into());
+    let first_joint = joints.values().filter_map(|t| t.first()).map(|s| s.0).fold(f64::INFINITY, f64::min);
+    let first_sweep = if first_sweep.is_finite() { first_sweep } else { first_joint };
     let first = named.iter().find_map(|(_, p)| p.first());
     let place = Placement {
         frames: &frames,
@@ -943,6 +1073,10 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
         }
     }
 
+    if let Some(robot) = robot {
+        let start = if place.start.is_finite() { place.start } else { 0.0 };
+        add_robot(&mut scene, robot, &joints, &frames, start);
+    }
     add_clock(&mut scene);
 
     let kept: usize = scene.points.iter().map(|p| p.positions.len()).sum();
@@ -954,6 +1088,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     for (name, poses) in &named {
         scene.provenance.push(format!("{name}: {} poses, path length {:.3}", poses.len(), length(poses)));
     }
+    scene.provenance.extend(notes);
     for p in &scene.points {
         scene.provenance.push(format!("{}: {} points", p.name, p.positions.len()));
     }
@@ -1070,6 +1205,10 @@ mod tests {
             let head: &[u8] = if self.ros1 { &[] } else { &[0, 1, 0, 0] };
             [head, &self.b].concat()
         }
+    }
+
+    fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
+        read_with(path, bytes, &|_| Err(LoadError::Parse("no meshes here".into())))
     }
 
     const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -1273,6 +1412,80 @@ mod tests {
             sweep(&mut s, &topic, 0.0, &o.done(), &place).unwrap();
             assert_eq!(s.intensity, [7.0, 9.0], "the beam out of range is dropped");
             assert!((s.positions[0][0] - 2.0).abs() < 1e-6 && (s.positions[1][0] + 3.0).abs() < 1e-6);
+        }
+    }
+
+    /// The description hangs a lidar mast (`lift`) and an arm on `base`, whose URDF root is a link TF does not know.
+    /// `lift` is only in TF; `arm` only in the joint states, and `claw` mimics it.
+    #[test]
+    fn robots_move_as_recorded() {
+        const ROBOT: &str = r#"<robot name="r"><link name="footprint"/><link name="base"/><link name="lift"/>
+          <link name="arm"><visual><geometry><box size="1 1 1"/></geometry></visual></link><link name="claw"/>
+          <joint name="up" type="fixed"><parent link="footprint"/><child link="base"/><origin xyz="0 0 0.5"/></joint>
+          <joint name="mast" type="prismatic"><parent link="base"/><child link="lift"/><origin xyz="0 0 1"/>
+            <axis xyz="0 0 1"/></joint>
+          <joint name="elbow" type="revolute"><parent link="base"/><child link="arm"/><origin xyz="1 0 0"/>
+            <axis xyz="0 0 1"/><limit lower="-3" upper="3"/></joint>
+          <joint name="claw" type="prismatic"><parent link="arm"/><child link="claw"/><axis xyz="1 0 0"/>
+            <mimic joint="elbow" multiplier="2"/></joint></robot>"#;
+        for ros1 in [false, true] {
+            let mut msgs = vec![(0, {
+                let mut o = Out::new(ros1);
+                o.str(ROBOT);
+                o.done()
+            })];
+            for (t, x, lift, q) in [(1_700_000_000, 0.0, 1.0, 0.0), (1_700_000_002, 4.0, 3.0, 2.0 * H * H)] {
+                let mut o = Out::new(ros1);
+                o.u32(2).header(t, "map").str("base").pose([x, 0.0, 0.5], [0.0, 0.0, 0.0, 1.0]);
+                o.header(t, "base").str("lift").pose([0.0, 0.0, lift], [0.0, 0.0, 0.0, 1.0]);
+                msgs.push((1, o.done()));
+                let mut o = Out::new(ros1);
+                o.header(t, "").u32(2).str("wheel").str("elbow").u32(2).put(9.0f64.to_le_bytes()).put(q.to_le_bytes());
+                o.u32(0).u32(0);
+                msgs.push((2, o.done()));
+            }
+            let topics =
+                [(0, "/robot_description", Ty::Description), (1, "/tf", Ty::Tf), (2, "/joint_states", Ty::Joints)];
+            let topics: BTreeMap<u32, Topic> = topics
+                .into_iter()
+                .map(|(i, name, ty)| (i, Topic { name: name.into(), ty: Some(ty), ty_name: String::new(), ros1 }))
+                .collect();
+            let mut f = Found::default();
+            for (topic, data) in &msgs {
+                first_pass(&mut f, *topic, &topics[topic], 0.0, data).expect("message");
+            }
+            let mut frames = Frames::default();
+            for l in f.links {
+                let e = frames.0.entry(l.child).or_default();
+                e.0 = l.frame;
+                e.1.push(l.pose);
+            }
+            let mut notes = Vec::new();
+            let none: Nested = &|_| Err(LoadError::Parse("no".into()));
+            let robot = find_robot(Path::new("nowhere/t.bag"), f.robot, none, &mut notes).expect("robot");
+            let mut s = Scene::new("s");
+            s.nodes.push(SceneNode::default());
+            add_robot(&mut s, robot, &f.joints, &frames, 1_700_000_000.5);
+            assert!(
+                s.provenance.iter().any(|p| p.contains("link base; 2 joints move by joint states, 1 by TF")),
+                "{:?}",
+                s.provenance
+            );
+            let mut at = |t: f64, link: &str| {
+                assert!(s.evaluate_animation(&[0], t));
+                let i = s.nodes.iter().position(|n| n.name == link).unwrap();
+                DMat4::from_cols_array(&s.nodes[i].world_transform.unwrap()).w_axis.truncate()
+            };
+            let q = 1.0f64;
+            for (t, link, want) in [
+                (0.0, "footprint", DVec3::ZERO),
+                (2.0, "footprint", DVec3::new(4.0, 0.0, 0.0)),
+                (1.0, "lift", DVec3::new(2.0, 0.0, 2.5)),
+                (2.0, "arm", DVec3::new(5.0, 0.0, 0.5)),
+                (2.0, "claw", DVec3::new(5.0 + 2.0 * q.cos(), 2.0 * q.sin(), 0.5)),
+            ] {
+                assert!(at(t, link).distance(want) < 1e-6, "{link} at {t}: {}", at(t, link));
+            }
         }
     }
 

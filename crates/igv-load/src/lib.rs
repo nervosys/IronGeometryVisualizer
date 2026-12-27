@@ -464,7 +464,7 @@ impl ConverterLoader {
         }
         if forced.map_or_else(|| is_ros_path(path), is_ros_hint) {
             #[cfg(feature = "ros")]
-            return ros::load(path);
+            return ros::load(path, &|p| self.load_inner(p, None, &BTreeMap::new()));
             #[cfg(not(feature = "ros"))]
             return Err(LoadError::UnsupportedFormat(format!(
                 "{}: ROS recordings need igv built with the `ros` feature",

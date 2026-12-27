@@ -7,6 +7,8 @@
 //! * `<mimic>` joints follow their master. Meshes are found through `package://`, `model://`, `file://` and relative
 //!   paths; a missing mesh is reported in the provenance and leaves the rest of the robot intact.
 //!
+//! ROS recordings bring robots to life as well: see [`Robot::drive`], used by `ros.rs`.
+//!
 //! xacro must be expanded first (`xacro robot.urdf.xacro > robot.urdf`); igv says so instead of drawing half a robot.
 
 use std::collections::HashMap;
@@ -21,6 +23,8 @@ use igv_scene::{
 use roxmltree::Node;
 
 use crate::LoadError;
+#[cfg(feature = "ros")]
+use crate::capture::Pose;
 
 const MAX_LINKS: usize = 20_000;
 /// Largest rotation between two keyframes; slerp takes the short way round, so a full turn needs steps.
@@ -91,6 +95,14 @@ impl Joint {
 /// Find a mesh named in a URDF. `package://name/rest` is looked up from the URDF's own ancestors: as a folder
 /// `name` in one of them, or in the ancestor that is itself the package.
 fn resolve(file: &str, base: &Path) -> Option<PathBuf> {
+    // Robots also arrive inside recordings, so a name must not make this machine contact another one (`//host/share`).
+    let plain = file.split_once("://").map_or(file, |(_, rest)| rest);
+    if [plain, plain.split_once('/').map_or("", |(_, rest)| rest)]
+        .iter()
+        .any(|p| p.starts_with(['/', '\\']) && p[1..].starts_with(['/', '\\']))
+    {
+        return None;
+    }
     let direct = |p: PathBuf| p.is_file().then_some(p);
     if let Some(rest) = file.strip_prefix("package://").or_else(|| file.strip_prefix("model://")) {
         let (pkg, rel) = rest.split_once('/')?;
@@ -325,12 +337,22 @@ impl Builder<'_> {
     }
 }
 
-pub(crate) fn load(
-    path: &Path,
+/// A robot at rest.
+pub(crate) struct Robot {
+    pub scene: Scene,
+    joints: Vec<Joint>,
+    /// Links are the first nodes of the scene.
+    links: usize,
+}
+
+/// Parse a robot whose mesh paths are relative to `base`. `what` names it in errors.
+pub(crate) fn build(
+    what: &str,
+    base: &Path,
     bytes: &[u8],
     nested: &dyn Fn(&Path) -> Result<Scene, LoadError>,
-) -> Result<Scene, LoadError> {
-    let err = |m: String| LoadError::Parse(format!("{}: {m}", path.display()));
+) -> Result<Robot, LoadError> {
+    let err = |m: String| LoadError::Parse(format!("{what}: {m}"));
     let text = std::str::from_utf8(bytes).map_err(|_| err("not UTF-8 text".into()))?;
     let doc = roxmltree::Document::parse(text).map_err(|e| err(e.to_string()))?;
     let robot = doc.root_element();
@@ -340,7 +362,6 @@ pub(crate) fn load(
     if robot.descendants().any(|n| n.tag_name().namespace().is_some_and(|ns| ns.contains("xacro"))) {
         return Err(err("this is a xacro template; expand it first: xacro robot.urdf.xacro > robot.urdf".into()));
     }
-    let base = path.parent().unwrap_or(Path::new("."));
     let mut b = Builder {
         scene: Scene::new(robot.attribute("name").unwrap_or("robot")),
         base,
@@ -429,6 +450,105 @@ pub(crate) fn load(
             _ => s.nodes[j.node].rotation = [v[0], v[1], v[2], v[3]],
         }
     }
+    Ok(Robot { scene: s, joints, links: elements.len() })
+}
+
+/// Joint positions over time, `(seconds, radians or metres)` in time order, by joint name.
+#[cfg(feature = "ros")]
+pub(crate) type Tracks = HashMap<String, Vec<(f64, f64)>>;
+
+#[cfg(feature = "ros")]
+impl Robot {
+    pub fn is_link(&self, name: &str) -> bool {
+        self.scene.nodes[..self.links].iter().any(|n| n.name == name)
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = &str> {
+        self.scene.nodes[..self.links].iter().map(|n| n.name.as_str())
+    }
+
+    /// Move the joints as recorded: by their `tracks` where there are any, else by the poses `tf` has of the joint's
+    /// child link in its parent link, `tf(child, parent)`. Returns the motion and how many joints each way moved.
+    pub fn drive(
+        &self,
+        tracks: &Tracks,
+        tf: &dyn Fn(&str, &str) -> Option<Vec<Pose>>,
+    ) -> (Vec<AnimationChannel>, [usize; 2]) {
+        let (mut channels, mut count) = (Vec::new(), [0; 2]);
+        let nodes = &self.scene.nodes;
+        for (i, j) in self.joints.iter().enumerate().filter(|(_, j)| j.motion != Motion::Fixed) {
+            // A joint that is not recorded itself follows the one it mimics.
+            let own = tracks.get(&j.name).map(|t| (t, false));
+            if let Some((track, mimics)) =
+                own.or_else(|| Some((tracks.get(&self.joints[master(&self.joints, i)].name)?, true)))
+            {
+                let times: Vec<f64> = track.iter().map(|s| s.0).collect();
+                let q: Vec<f64> =
+                    track.iter().map(|s| if mimics { follow(&self.joints, i, &|_| s.1) } else { s.1 }).collect();
+                channels.push(channel(j, &times, &q));
+                count[0] += 1;
+                continue;
+            }
+            let Some(frame) = nodes[j.node].parent.map(|f| &nodes[f]) else { continue };
+            let Some(parent) = frame.parent.map(|p| &nodes[p]) else { continue };
+            let Some(poses) = tf(&nodes[j.node].name, &parent.name) else { continue };
+            let still =
+                DMat4::from_rotation_translation(DQuat::from_array(frame.rotation), DVec3::from(frame.translation));
+            channels.extend(pose_channels(j.node, &poses, still.inverse(), DMat4::IDENTITY));
+            count[1] += 1;
+        }
+        (channels, count)
+    }
+
+    /// Put the robot where `link` was recorded. Moves the link's root, with the joints between them at rest.
+    pub fn place(&mut self, link: &str, poses: &[Pose]) -> Vec<AnimationChannel> {
+        self.scene.evaluate_animation(&[], 0.0);
+        let nodes = &mut self.scene.nodes;
+        let Some(at) = nodes[..self.links].iter().position(|n| n.name == link) else { return Vec::new() };
+        let mut root = at;
+        for _ in 0..nodes.len() {
+            let Some(p) = nodes[root].parent else { break };
+            root = p;
+        }
+        let world = |i: usize| nodes[i].world_transform.map_or(DMat4::IDENTITY, |m| DMat4::from_cols_array(&m));
+        let back = world(at).inverse() * world(root);
+        let channels = pose_channels(root, poses, DMat4::IDENTITY, back);
+        for c in &channels {
+            // Also where it rests while no animation plays.
+            match c.path {
+                ChannelPath::Translation => nodes[root].translation.copy_from_slice(&c.values[..3]),
+                _ => nodes[root].rotation.copy_from_slice(&c.values[..4]),
+            }
+        }
+        channels
+    }
+}
+
+/// Keyframes that give `node` the transforms `before * pose * after`.
+#[cfg(feature = "ros")]
+fn pose_channels(node: usize, poses: &[Pose], before: DMat4, after: DMat4) -> Vec<AnimationChannel> {
+    if poses.is_empty() {
+        return Vec::new();
+    }
+    let (mut t, mut r) = (Vec::with_capacity(poses.len() * 3), Vec::with_capacity(poses.len() * 4));
+    for p in poses {
+        let (_, rot, pos) = (before * p.matrix() * after).to_scale_rotation_translation();
+        t.extend(pos.to_array());
+        r.extend(rot.to_array());
+    }
+    let times: Vec<f64> = poses.iter().map(|p| p.time).collect();
+    let channel =
+        |path, values, times| AnimationChannel { node, path, interpolation: Interpolation::Linear, times, values };
+    vec![channel(ChannelPath::Translation, t, times.clone()), channel(ChannelPath::Rotation, r, times)]
+}
+
+pub(crate) fn load(
+    path: &Path,
+    bytes: &[u8],
+    nested: &dyn Fn(&Path) -> Result<Scene, LoadError>,
+) -> Result<Scene, LoadError> {
+    let base = path.parent().unwrap_or(Path::new("."));
+    let Robot { scene: mut s, joints, links } = build(&path.display().to_string(), base, bytes, nested)?;
     let moving = joints.iter().filter(|j| j.motion != Motion::Fixed).count();
     let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("robot");
     let log = [format!("{stem}.csv"), format!("{stem}_joints.csv"), "joint_states.csv".into()]
@@ -452,14 +572,9 @@ pub(crate) fn load(
     }
     s.provenance.insert(
         0,
-        format!(
-            "loaded {} as URDF ({} links, {} joints, {moving} movable)",
-            path.display(),
-            elements.len(),
-            joints.len()
-        ),
+        format!("loaded {} as URDF ({} links, {} joints, {moving} movable)", path.display(), links, joints.len()),
     );
-    s.metadata.insert("links".into(), elements.len().to_string());
+    s.metadata.insert("links".into(), links.to_string());
     s.metadata.insert("joints".into(), joints.len().to_string());
     s.evaluate_animation(&[], 0.0);
     s.touch();
@@ -478,6 +593,17 @@ fn follow(joints: &[Joint], j: usize, q: &dyn Fn(usize) -> f64) -> f64 {
         k = next;
     }
     scale * q(k) + offset
+}
+
+/// The joint that `j` mimics in the end; itself when it mimics none.
+fn master(joints: &[Joint], j: usize) -> usize {
+    let mut root = j;
+    for _ in 0..joints.len() {
+        let Some((of, ..)) = &joints[root].mimic else { break };
+        let Some(n) = joints.iter().position(|x| x.name == *of) else { break };
+        root = n;
+    }
+    root
 }
 
 /// Turn one track of joint values into keyframes, adding steps where a rotation would otherwise take the short way.
@@ -511,12 +637,7 @@ fn sweep(joints: &[Joint]) -> Option<AnimationClip> {
     let slot = |i: usize| free.iter().position(|&f| f == i);
     let mut channels = Vec::new();
     for (i, j) in joints.iter().enumerate().filter(|(_, j)| j.motion != Motion::Fixed) {
-        let mut root = i;
-        for _ in 0..joints.len() {
-            let Some((of, ..)) = &joints[root].mimic else { break };
-            let Some(n) = joints.iter().position(|x| x.name == *of) else { break };
-            root = n;
-        }
+        let root = master(joints, i);
         let Some(k) = slot(root) else { continue };
         let m = &joints[root];
         let t0 = 2.0 * k as f64;

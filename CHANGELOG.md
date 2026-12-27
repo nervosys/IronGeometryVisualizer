@@ -46,6 +46,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - ROS recordings load: MCAP (`.mcap`), ROS 2 SQLite files (`.db3`) and ROS 1 bags (`.bag`), with lz4, zstd or bz2 chunks. Poses and odometry become
   trajectories on the timeline; point clouds and laser scans are placed by the recorded TF tree into one map, or play
   sweep by sweep with `--point-history=SECONDS` (0 = only the newest sweep).
+- ROS recordings show their robot, moving as it did: from a `robot_description` topic, or from `<recording>.urdf` or
+  `robot.urdf` beside the file. TF places it; joint states, or else TF, move its joints.
 - Playing an animation that only moves things no longer uploads the scene to the GPU again for every frame.
 - SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP sparse models and NeRF `transforms.json`
   camera rigs load as geometry, with poses on the timeline; so do KITTI and nuScenes Velodyne sweeps (`.bin`).
