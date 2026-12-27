@@ -81,6 +81,15 @@ enum Kernel {
     ScanBlock,
     ScanAdd,
     Slices,
+    PassArgs,
+}
+
+/// How many workgroups a step dispatches.
+#[derive(Clone, Copy)]
+enum Groups {
+    Fixed(u32),
+    /// As many as the visible splats need, from this offset in the job's pass arguments.
+    Visible(u64),
 }
 
 /// One instance to sort: `n` splats of `data` (stride vec4s each, position + opacity first), results go to
@@ -106,6 +115,9 @@ pub(crate) struct GpuSorter {
     scan_block: wgpu::ComputePipeline,
     scan_add: wgpu::ComputePipeline,
     slices: wgpu::ComputePipeline,
+    pass_args: wgpu::ComputePipeline,
+    /// Where `pass_args` writes; a buffer of its own, as it cannot be bound for writing while it is dispatched from.
+    args_layout: wgpu::BindGroupLayout,
     params: Option<(wgpu::Buffer, u64)>,
     kv: Option<(wgpu::Buffer, wgpu::Buffer, u64)>,
     scan: Option<(wgpu::Buffer, u64)>,
@@ -195,17 +207,29 @@ impl GpuSorter {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let pipe = |entry: &str| {
+        let args_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("splat sort pass args"),
+            entries: &[storage_entry(0, false)],
+        });
+        let args_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("splat sort pass args"),
+            bind_group_layouts: &[&layout, &args_layout],
+            push_constant_ranges: &[],
+        });
+        let pipe_in = |entry: &str, layout: &wgpu::PipelineLayout| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&pl),
+                layout: Some(layout),
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
             })
         };
+        let pipe = |entry: &str| pipe_in(entry, &pl);
         Some(Self {
+            pass_args: pipe_in("pass_args", &args_pl),
+            args_layout,
             keys: pipe("keys"),
             count: pipe("rs_count"),
             scatter: pipe("rs_scatter"),
@@ -299,7 +323,7 @@ impl GpuSorter {
 
         // Parameter blocks and dispatch lists of all jobs.
         let mut params: Vec<Params> = Vec::new();
-        let mut steps: Vec<Vec<(Kernel, u32, u32)>> = Vec::new();
+        let mut steps: Vec<Vec<(Kernel, u32, Groups)>> = Vec::new();
         for j in jobs {
             let tiles = j.n.div_ceil(TILE).max(1);
             let levels = scan_levels(tiles * 256);
@@ -323,21 +347,29 @@ impl GpuSorter {
                 zrow: j.zrow,
                 cull: j.cull,
             };
-            let mut s: Vec<(Kernel, u32, u32)> = Vec::new();
-            let mut push = |k: Kernel, p: Params, groups: u32, params: &mut Vec<Params>| {
+            let mut s: Vec<(Kernel, u32, Groups)> = Vec::new();
+            let mut push = |k: Kernel, p: Params, groups: Groups, params: &mut Vec<Params>| {
                 params.push(p);
                 s.push((k, (params.len() - 1) as u32, groups));
             };
-            push(Kernel::Keys, base, j.n.div_ceil(TILE).max(1), &mut params);
+            push(Kernel::Keys, base, Groups::Fixed(tiles), &mut params);
+            // Any shift but the first counts visible splats only.
+            push(Kernel::PassArgs, Params { shift: 8, ..base }, Groups::Fixed(1), &mut params);
             for (pass, dir) in [0u32, 1, 0, 2].into_iter().enumerate() {
                 let pb = Params { shift: pass as u32 * 8, dir, ..base };
-                push(Kernel::Count, pb, tiles, &mut params);
+                let (all, blocks) = match pass {
+                    0 => (Groups::Fixed(tiles), Groups::Fixed(levels[0].1.div_ceil(SCAN_BLOCK))),
+                    _ => (Groups::Visible(0), Groups::Visible(12)),
+                };
+                // The higher levels are short, and what they hold past the visible part is never read.
+                let blocks = |l: usize| if l == 0 { blocks } else { Groups::Fixed(levels[l].1.div_ceil(SCAN_BLOCK)) };
+                push(Kernel::Count, pb, all, &mut params);
                 for (l, &(off, len)) in levels.iter().enumerate() {
                     let sums_off = levels.get(l + 1).map_or(dummy, |n| n.0);
                     push(
                         Kernel::ScanBlock,
                         Params { scan_off: off, scan_len: len, sums_off, ..pb },
-                        len.div_ceil(SCAN_BLOCK),
+                        blocks(l),
                         &mut params,
                     );
                 }
@@ -346,13 +378,13 @@ impl GpuSorter {
                     push(
                         Kernel::ScanAdd,
                         Params { scan_off: off, scan_len: len, sums_off: levels[l + 1].0, ..pb },
-                        len.div_ceil(SCAN_BLOCK),
+                        blocks(l),
                         &mut params,
                     );
                 }
-                push(Kernel::Scatter, pb, tiles, &mut params);
+                push(Kernel::Scatter, pb, all, &mut params);
             }
-            push(Kernel::Slices, Params { scan_len: j.slices, ..base }, 1, &mut params);
+            push(Kernel::Slices, Params { scan_len: j.slices, ..base }, Groups::Fixed(1), &mut params);
             steps.push(s);
         }
         let need = params.len() as u64 * PARAM_STRIDE;
@@ -396,11 +428,28 @@ impl GpuSorter {
                 })
             })
             .collect();
+        let pass_args: Vec<(wgpu::BindGroup, wgpu::Buffer)> = jobs
+            .iter()
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("splat sort pass args"),
+                    size: 24,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+                    mapped_at_creation: false,
+                });
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("splat sort pass args"),
+                    layout: &self.args_layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                });
+                (bg, buffer)
+            })
+            .collect();
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("splat sort"),
             timestamp_writes: timer.map(|t| t.compute(0)),
         });
-        for (bg, list) in bgs.iter().zip(&steps) {
+        for ((bg, (args_bg, args)), list) in bgs.iter().zip(&pass_args).zip(&steps) {
             for &(kernel, pi, groups) in list {
                 pass.set_pipeline(match kernel {
                     Kernel::Keys => &self.keys,
@@ -409,9 +458,16 @@ impl GpuSorter {
                     Kernel::ScanBlock => &self.scan_block,
                     Kernel::ScanAdd => &self.scan_add,
                     Kernel::Slices => &self.slices,
+                    Kernel::PassArgs => &self.pass_args,
                 });
                 pass.set_bind_group(0, bg, &[pi * PARAM_STRIDE as u32]);
-                pass.dispatch_workgroups(groups, 1, 1);
+                if matches!(kernel, Kernel::PassArgs) {
+                    pass.set_bind_group(1, args_bg, &[]);
+                }
+                match groups {
+                    Groups::Fixed(n) => pass.dispatch_workgroups(n, 1, 1),
+                    Groups::Visible(offset) => pass.dispatch_workgroups_indirect(args, offset),
+                }
             }
         }
     }

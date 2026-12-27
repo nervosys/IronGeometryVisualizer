@@ -561,8 +561,11 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       slices from near to far; between slices, pixels and tiles that are 99% covered are closed. A looser limit gains
       nothing: at 2160p the time goes to blending splats that do show. Blending everything front to back needs half
       floats (eight bits come out two levels dark), which blend at half speed and lost the gain; each slice blends in
-      eight bits and is laid under a half-float total instead. Left to try: sorting only the visible splats, and
-      levels of detail, which cut the splats that show. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
+      eight bits and is laid under a half-float total instead. After the first pass
+      only visible splats are sorted: no change down the passage, half the time (0.8 to 0.9 ms) facing a wall or the
+      other way. Octagons instead of squares for near splats gain 1 to 2% and change pixels: dropped. Levels of detail
+      would not help at 2160p: in this view splats under 2 px are 71% of the splats and 3% of the area drawn; the 6%
+      over 8 px are 89%. They could still save vertex work and sorting at 1080p. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
       (`sog_write.rs`, `webp_write.rs`). The scene as a 1.2 GB `.ply` to SOG, 24 threads shared with other work: igv
       15.5 s on the CPU, 69.4 MB, 38.5 dB against the `.ply` rendered; `splat-transform` 3.13 77 s with the RTX 3090 Ti,
       68.4 MB, 37.0 dB. Most of the time left is the palette search, bound by memory. Still to do: chunked output
