@@ -83,6 +83,10 @@ type OrderState = (Vec<OrderKey>, Vec<(u32, u32)>, bool);
 pub(crate) struct SplatRenderer {
     layout: wgpu::BindGroupLayout,
     pipeline: Option<wgpu::RenderPipeline>,
+    /// The same with splat_burn.wgsl, made when something first burns.
+    burning: Option<wgpu::RenderPipeline>,
+    /// Draw with `burning`.
+    burn: bool,
     composite: Option<wgpu::RenderPipeline>,
     between: Option<Between>,
     /// The layer, read to find what is opaque.
@@ -330,6 +334,8 @@ impl SplatRenderer {
             indices,
             whole,
             pipeline: None,
+            burning: None,
+            burn: false,
             composite: None,
             between: None,
             layer: None,
@@ -354,7 +360,24 @@ impl SplatRenderer {
         if self.pipeline.is_some() {
             return;
         }
-        let source = [include_str!("shaders/common.wgsl"), include_str!("shaders/splat.wgsl")].join("\n");
+        self.pipeline = Some(self.splat_pipeline(device, layouts, false));
+        self.composite = Some(Self::composite_pipeline(device, layouts));
+        self.between = Some(Between::new(device, &self.tiles_layout));
+    }
+
+    /// Draw the coming frames with splats burning, or as they are.
+    pub fn set_burning(&mut self, device: &wgpu::Device, layouts: &Layouts, on: bool) {
+        self.burn = on;
+        if on && self.burning.is_none() {
+            self.burning = Some(self.splat_pipeline(device, layouts, true));
+        }
+    }
+
+    fn splat_pipeline(&self, device: &wgpu::Device, layouts: &Layouts, burning: bool) -> wgpu::RenderPipeline {
+        let mut source = [include_str!("shaders/common.wgsl"), include_str!("shaders/splat.wgsl")].join("\n");
+        if burning {
+            source = source.replace("//#burn", "") + include_str!("shaders/splat_burn.wgsl");
+        }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("splat"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -369,7 +392,7 @@ impl SplatRenderer {
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
-        self.pipeline = Some(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("splats"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -400,9 +423,7 @@ impl SplatRenderer {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
             cache: None,
-        }));
-        self.composite = Some(Self::composite_pipeline(device, layouts));
-        self.between = Some(Between::new(device, &self.tiles_layout));
+        })
     }
 
     pub(crate) fn composite_pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::RenderPipeline {
@@ -946,7 +967,8 @@ impl SplatRenderer {
         k: u32,
         order: &wgpu::BindGroup,
     ) {
-        let (Some(pipeline), Some(set)) = (&self.pipeline, self.sets.get(&d.set)) else { return };
+        let pipeline = if self.burn { &self.burning } else { &self.pipeline };
+        let (Some(pipeline), Some(set)) = (pipeline, self.sets.get(&d.set)) else { return };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, frame_bg, &[d.uniform_offset]);
         pass.set_bind_group(1, &set.bg, &[]);

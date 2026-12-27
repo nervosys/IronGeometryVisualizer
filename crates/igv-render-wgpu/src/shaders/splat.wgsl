@@ -37,6 +37,8 @@ struct SOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+//#burn    /// How much only the edge is drawn, and how much the splat adds light instead of covering.
+//#burn    @location(2) @interpolate(flat) burnt: vec2<f32>,
 };
 
 const SH_C1: f32 = 0.4886025119029199;
@@ -124,10 +126,14 @@ fn vs_splat(@builtin(vertex_index) vertex: u32, @builtin(instance_index) batch: 
     let b = index * stride;
     let p0 = sp_f(b);
     let pos = p0.xyz;
-    let opacity = p0.w * frame.override_color.w;
+    var opacity = p0.w * frame.override_color.w;
     if (opacity < MIN_ALPHA) { return degenerate(); }
 
-    let t = (draw.mv * vec4<f32>(pos, 1.0)).xyz;
+    var t = (draw.mv * vec4<f32>(pos, 1.0)).xyz;
+//#burn    let burnt = burn_splat(index, t);
+//#burn    t += burnt.offset;
+//#burn    opacity = mix(opacity, 0.9 * burnt.keep, burnt.ember);
+//#burn    if (opacity < MIN_ALPHA) { return degenerate(); }
     let ortho = has_flag(FLAG_ORTHO);
     let d = -t.z;
     if (!ortho && d < 1e-4) { return degenerate(); }
@@ -157,7 +163,10 @@ fn vs_splat(@builtin(vertex_index) vertex: u32, @builtin(instance_index) batch: 
     let m = mat3x3<f32>(rot[0] * scale.x, rot[1] * scale.y, rot[2] * scale.z);
     let sigma = m * transpose(m);
     let w3 = mat3x3<f32>(draw.mv[0].xyz, draw.mv[1].xyz, draw.mv[2].xyz);
-    let sigma_v = w3 * sigma * transpose(w3);
+    var sigma_v = w3 * sigma * transpose(w3);
+//#burn    let left = 1.0 - burnt.ember;
+//#burn    let dot2 = burnt.ember * burnt.dot_radius * burnt.dot_radius;
+//#burn    sigma_v = sigma_v * (left * left) + mat3x3<f32>(vec3<f32>(dot2, 0.0, 0.0), vec3<f32>(0.0, dot2, 0.0), vec3<f32>(0.0, 0.0, dot2));
 
     // Jacobian of the projection to pixels (rows j0, j1; y up like NDC).
     let fx = frame.proj[0][0] * 0.5 * frame.viewport.x;
@@ -215,20 +224,29 @@ fn vs_splat(@builtin(vertex_index) vertex: u32, @builtin(instance_index) batch: 
     let degree = u32(draw.color.w + 0.5);
     // Left in sRGB: splats are trained with their display values blended directly, so the layer they draw into holds
     // those (splat_composite.wgsl takes it to the linear frame).
-    let rgb = clamp(eval_sh(b + 4u, degree, dc, dir), vec3<f32>(0.0), vec3<f32>(1.0));
+    var rgb = clamp(eval_sh(b + 4u, degree, dc, dir), vec3<f32>(0.0), vec3<f32>(1.0));
+//#burn    // Small splats flare; only larger ones have an edge to show.
+//#burn    let edge = burnt.outline * smoothstep(0.7, 2.0, sqrt(l2));
+//#burn    rgb = mix(rgb * (1.0 - 0.75 * burnt.ember), burnt.glow.rgb, burnt.glow.a);
 
     var o: SOut;
     o.clip = vec4<f32>(clip0.xy + off_px * px_to_ndc * clip0.w, clip0.z, clip0.w);
     o.uv = corner * 3.0;
     o.color = vec4<f32>(rgb, opacity);
+//#burn    o.color.a *= mix(1.0, 0.12, burnt.outline * (1.0 - burnt.ember) * (1.0 - edge));
+//#burn    o.burnt = vec2<f32>(edge, 0.35 * burnt.glow.a);
     return o;
 }
 
 @fragment
 fn fs_splat(in: SOut) -> @location(0) vec4<f32> {
     let d2 = dot(in.uv, in.uv);
+//#burn    let r = sqrt(d2);
+//#burn    let ring = 1.0 - smoothstep(0.5, 1.5, abs(r - 1.7) / max(fwidth(r), 1e-6));
     if (d2 > 9.0) { discard; }
-    let alpha = min(in.color.a * exp(-0.5 * d2), 0.99);
+    var alpha = min(in.color.a * exp(-0.5 * d2), 0.99);
+//#burn    alpha = mix(alpha, 0.55 * ring * in.color.a, in.burnt.x);
     if (alpha < MIN_ALPHA) { discard; }
+//#burn    if (true) { return vec4<f32>(in.color.rgb * alpha, alpha * (1.0 - in.burnt.y)); }
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }

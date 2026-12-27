@@ -374,6 +374,10 @@ struct Cli {
     /// Grid nodes along the longest side of the resampled volume (igv; 8 to 512, default 192).
     #[arg(long = "volume-resolution")]
     volume_resolution: Option<u32>,
+    /// Click gaussian splats in the window to burn them down to embers; they come back by themselves (igv). On with
+    /// --camera-walk.
+    #[arg(long = "burn-on-click", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    burn_on_click: Option<bool>,
     /// Animated flow along line meshes (igv extension): dashes move along streamlines, field lines and pathlines
     /// towards increasing `integration time` (or `particle time`, `arc length`; see --flow-array). The window redraws
     /// continuously while it is on; --output renders the dashes at --flow-time.
@@ -577,6 +581,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.loading_progress, "loader_progress"),
         (cli.animation_progress, "animation_progress"),
         (cli.dpi_aware, "dpi_aware"),
+        (cli.burn_on_click, "burn_on_click"),
         (cli.flow_animation, "flow_animation"),
         (cli.volume, "volume"),
         (cli.volume_inverse, "volume_inverse"),

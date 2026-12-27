@@ -44,6 +44,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
   way, with optional steps. It plays on the timeline and exports with `{frame}`.
 - `--shutter`, `--rolling-shutter` and `--shutter-samples` expose exported frames as a camera would, averaging real
   renders in linear light.
+- Click the picture during a walk (or with `--burn-on-click`) and the splats burn down from there: outlines, then
+  embers, and after five seconds they come back. The walk goes on meanwhile. Command `burn`; Home restarts the walk.
 - The window plays camera walks and other animations at the display's rate instead of 30 frames a second, unless
   `--frame-rate` says otherwise.
 - Animations that move only the camera no longer re-hash the scene or upload it again for each frame.

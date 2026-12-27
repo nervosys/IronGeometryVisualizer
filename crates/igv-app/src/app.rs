@@ -218,6 +218,8 @@ struct App<'a> {
     final_animating: bool,
     /// Animated flow dashes are on: (when they were turned on, `flow_time` then). Frames are redrawn continuously.
     flow_since: Option<(Instant, f32)>,
+    /// Splats are burning: when their ages were last advanced.
+    burn_since: Option<Instant>,
     // pointer
     was_down: bool,
     drag_ok: bool,
@@ -306,6 +308,7 @@ impl<'a> App<'a> {
             final_since: None,
             final_animating: false,
             flow_since: None,
+            burn_since: None,
             fps: 0.0,
             was_down: false,
             drag_ok: false,
@@ -918,6 +921,11 @@ impl<'a> App<'a> {
             } else {
                 None
             },
+            click: if i.pointer.button_clicked(egui::PointerButton::Primary) {
+                i.pointer.interact_pos().map(|p| (p.x, p.y))
+            } else {
+                None
+            },
             middle_click: if i.pointer.button_clicked(egui::PointerButton::Middle) {
                 i.pointer.interact_pos().map(|p| (p.x, p.y))
             } else {
@@ -940,6 +948,7 @@ impl<'a> App<'a> {
         }
         if over_ui {
             pf.scroll_y = 0.0;
+            pf.click = None;
             pf.double_click = None;
             pf.middle_click = None;
         }
@@ -1145,6 +1154,21 @@ impl<'a> App<'a> {
         true
     }
 
+    /// Let burning splats burn on, paused or not, and end those that are over. True when that changes the picture.
+    fn update_burns(&mut self) -> bool {
+        let burns = &mut self.session.options.burns;
+        if burns.is_empty() {
+            self.burn_since = None;
+            return false;
+        }
+        let now = Instant::now();
+        let dt = self.burn_since.map_or(0.0, |t| (now - t).as_secs_f32());
+        burns.iter_mut().for_each(|b| b.age += dt);
+        burns.retain(|b| b.age < igv_scene::Burn::DURATION);
+        self.burn_since = (!burns.is_empty()).then_some(now);
+        true
+    }
+
     /// Prepare and present the 3D scene + egui overlay in one command encoder and one `queue.submit`.
     /// During active camera motion or animation, raster frames render straight onto the swapchain texture
     /// (skipping `scene_tex` and the fullscreen blit pass); idle UI redraws reuse `scene_tex`.
@@ -1159,7 +1183,8 @@ impl<'a> App<'a> {
         self.session.options.width = g.config.width;
         self.session.options.height = g.config.height;
         let flowing = self.update_flow_time();
-        let animating = self.update_final_shader_time() || flowing;
+        let burning = self.update_burns();
+        let animating = self.update_final_shader_time() || flowing || burning;
         let taa_more = !self.session.options.raytracing && g.renderer.taa_converging();
 
         if !self.session.options.raytracing {
@@ -1440,6 +1465,7 @@ impl<'a> App<'a> {
         }
         let animating = self.final_animating
             || self.flow_since.is_some()
+            || self.burn_since.is_some()
             || (!self.session.options.raytracing && (g.renderer.taa_converging() || g.renderer.field_refining()));
         if repaint.is_zero() || animating || (rendered && (self.ui.info || self.session.options.fps)) {
             g.window.request_redraw();

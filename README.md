@@ -112,6 +112,12 @@ that fits reads and uploads each frame once.
 Only `waypoints` is required. `speed` is in scene units per second; `steps` adds the movement of someone walking (0
 glides). `--shutter=0.0125 --rolling-shutter=0.016` give exported frames motion blur and the slant of a phone's sensor,
 from `--shutter-samples` (16) real renders per frame.
+
+In the window, Space pauses the walk and Home restarts it. Click the picture and the Gaussian splats burn down from that
+point: they turn into the outlines of their own ellipses and then into rising embers, and after five seconds they come
+back. The walk goes on meanwhile. `--burn-on-click` does the same in any splat scene, and the command `burn` with an
+`age` renders one moment of it.
+
 `--coloring-range-mode=union` keeps one colour range over the snapshots (`coloring_range` with `scan` computes it
 at once).
 

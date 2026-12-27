@@ -2585,6 +2585,7 @@ impl WgpuRenderer {
             }
             if !splat_pending.is_empty() {
                 self.splats.ensure_pipeline(d, l);
+                self.splats.set_burning(d, l, !options.burns.is_empty());
             }
             if sky_env.is_some() {
                 p.ensure(d, l, PipeKey::Sky { depth: !blur_sky });
@@ -2728,6 +2729,16 @@ impl WgpuRenderer {
                 0.0,
                 0.0,
             ],
+            burns: {
+                let mut out = [[0.0, 0.0, 0.0, -1.0]; 4];
+                for (b, to) in options.burns.iter().rev().zip(out.as_chunks_mut::<2>().0) {
+                    let at = view_m.transform_point3(DVec3::from(b.at)).as_vec3();
+                    let up = view_m.transform_vector3(DVec3::from(b.up)).normalize_or_zero().as_vec3();
+                    to[0] = at.extend(b.age.max(0.0)).to_array();
+                    to[1] = up.extend(b.reach).to_array();
+                }
+                out
+            },
             axis_colors: {
                 let enc = |c: f32| {
                     let x = c.clamp(0.0, 1.0);

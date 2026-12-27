@@ -452,6 +452,38 @@ fn slices_hide_only_what_is_covered() {
     });
 }
 
+/// A burning wall turns into sparse embers and is itself again at the end; what is out of reach never changes.
+#[test]
+fn splats_burn_down_and_come_back() {
+    with_renderer(|r| {
+        let wall = (0..60).flat_map(|i| (0..60).map(move |j| [(i as f32 - 30.0) * 0.1, (j as f32 - 30.0) * 0.1, 0.0]));
+        let scene = scene_of(&wall.map(|p| S::new(p, 0.08, [0.8, 0.8, 0.8])).collect::<Vec<_>>(), 0);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = opts(200, 200);
+        o.anti_aliasing = igv_scene::AntiAliasing::None;
+        o.background = [0.0, 0.0, 0.0, 1.0];
+        let mut at = |age: Option<f32>| {
+            let burn = |age| igv_scene::Burn { at: [0.0; 3], up: [0.0, 1.0, 0.0], reach: 1.0, age };
+            o.burns = age.map(burn).into_iter().collect();
+            render(r, &scene, &cam, &o).image
+        };
+        let mean = |img: &igv_scene::Image| {
+            let sum: u32 = (90..110)
+                .flat_map(|y| (90..110).map(move |x| (x, y)))
+                .map(|(x, y)| u32::from(pixel(img, x, y)[1]))
+                .sum();
+            sum / 400
+        };
+        let whole = at(None);
+        let embers = at(Some(3.5));
+        assert!(mean(&whole) > 180 && mean(&embers) < 60, "{} then {}", mean(&whole), mean(&embers));
+        assert_eq!(pixel(&embers, 20, 100), pixel(&whole, 20, 100), "out of reach");
+        let after = at(Some(igv_scene::Burn::DURATION));
+        let off = whole.rgba8.iter().zip(&after.rgba8).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(off <= Some(1), "not itself again: {off:?}");
+    });
+}
+
 /// Frames of a sequence, equal in everything a cheap comparison would look at but not in content, are each drawn as
 /// themselves, and a frame that comes round again is not uploaded again.
 #[test]

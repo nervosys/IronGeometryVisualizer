@@ -33,6 +33,7 @@ struct Frame {
     axis_colors: array<vec4<f32>, 3>, // X, Y, Z axes triad colours (sRGB-encoded RGB)
     tex_xf0: vec4<f32>,        // global --textures-transform row 0: a, b, tx, 0
     tex_xf1: vec4<f32>,        // global --textures-transform row 1: c, d, ty, 0
+    burns: array<vec4<f32>, 4>, // two of: origin in view space, age in seconds (< 0: none); up in view space, reach
 };
 
 struct Draw {

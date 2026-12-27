@@ -606,6 +606,7 @@ impl Session {
         }
         self.options.animation_indices = clips.iter().map(|&c| c as i32).collect();
         self.options.camera_index = Some(camera as u32);
+        self.options.burn_on_click = true;
         self.apply_scene_animation(0.0);
         let duration = self.scene.animations[clip].duration;
         Ok(json!({"camera_index": camera, "animation_index": clip, "duration": duration}))

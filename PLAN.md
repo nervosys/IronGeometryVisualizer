@@ -575,6 +575,9 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       `{frame}` export are the ordinary ones; `igv-command/src/shutter.rs` averages renders over exposure and readout.
       SplatWalk reprojects one render with a hand-made depth proxy; igv renders every picture. The SplatWalk scene at
       1080p, RTX 3090 Ti, load included: 58 frames in 4.7 s, or 12 frames of 16 pictures each in 6.5 s.
+- [ ] **SplatWalk's interactive effects.** Done: its burn (`splat_burn.wgsl`, own code and timing; the lines of
+      `splat.wgsl` marked `//#burn` count only in the pipeline used while something burns, so other frames pay nothing).
+      Not done: motion blur, rolling shutter and lens effects live in the window (exports have the first two), and sound.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
       Splat sequences (4D captures) play and export through file series: `igv-command/src/read_ahead.rs` reads ahead,

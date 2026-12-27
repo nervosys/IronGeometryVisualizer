@@ -246,6 +246,29 @@ impl BackfaceType {
     }
 }
 
+/// Gaussian splats burning: a front spreads from `at`, the splats behind it turn into outlines and then embers, and
+/// [`Burn::RETURN`] seconds later a second front puts them back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Burn {
+    /// World position it starts at.
+    pub at: [f64; 3],
+    /// Which way embers rise.
+    pub up: [f64; 3],
+    /// How far it spreads, in world units.
+    pub reach: f32,
+    /// Seconds since it started.
+    pub age: f32,
+}
+
+impl Burn {
+    /// How many are drawn at a time.
+    pub const MAX: usize = 2;
+    /// When the way back starts, in seconds.
+    pub const RETURN: f32 = 5.0;
+    /// When everything is as it was, in seconds.
+    pub const DURATION: f32 = 10.1;
+}
+
 /// Everything that affects how a frame looks, apart from the scene and camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -468,6 +491,11 @@ pub struct RenderOptions {
     /// Animation clock of the flow dashes, in seconds. The window advances it; headless renders use the value as set
     /// (0 by default, `--flow-time`), so a given time renders the same image.
     pub flow_time: f32,
+    /// Gaussian splats burning down to embers and coming back, oldest first; the last two are drawn. The window
+    /// advances their age and drops them when they are over (igv extension; not in the RTX backend).
+    pub burns: Vec<Burn>,
+    /// Clicking splats in the window starts a [`Burn`] there. Loading a camera walk turns it on.
+    pub burn_on_click: bool,
     /// F3D `--coloring-scalar-bar`: draw a scalar bar.
     pub scalar_bar: bool,
     /// F3D `-v`, `--volume` (`model.volume.enable`): direct volume rendering of the scene's volumes (tetrahedra),
@@ -603,6 +631,8 @@ impl Default for RenderOptions {
             flow_spacing: None,
             flow_dash: 0.35,
             flow_time: 0.0,
+            burns: Vec::new(),
+            burn_on_click: false,
             scalar_bar: false,
             volume: false,
             volume_inverse: false,

@@ -4,6 +4,7 @@
 //! CLI, the agent server (MCP / JSON-RPC), key bindings and the window all go through [`Session::execute`], so
 //! anything a person can do, an agent can do, and the other way round.
 
+mod burn;
 mod cfd;
 mod cfd_job;
 pub mod filegroups;
@@ -401,6 +402,14 @@ pub fn specs() -> Vec<CommandSpec> {
             name: "pick",
             summary: "Cast a ray through a pixel (u, v in [0,1], v down) and report the nearest hit.",
             params: obj(json!({"u": {"type": "number"}, "v": {"type": "number"}}), &["u", "v"]),
+        },
+        CommandSpec {
+            name: "burn",
+            summary: "Set gaussian splats on fire where a ray through a pixel (u, v in [0,1], v down) meets them, or at a world position. The fire spreads; behind it splats become outlines and then embers, and after five seconds they come back. The window plays it; elsewhere `age` picks the moment to render. `reach` is how far it spreads (default: half the size of the scan). The last two are drawn; set the option `burns` to [] to end them. Not in the RTX backend.",
+            params: obj(
+                json!({"u": {"type": "number"}, "v": {"type": "number"}, "at": vec3, "reach": {"type": "number"}, "age": {"type": "number", "minimum": 0}}),
+                &[],
+            ),
         },
         CommandSpec {
             name: "measure",
@@ -1224,6 +1233,7 @@ impl Session {
                     None => json!({"hit": false}),
                 })
             }
+            "burn" => self.burn(p),
             "measure" => {
                 if let Some(i) = p.get("instance").and_then(Value::as_u64) {
                     let inst = self

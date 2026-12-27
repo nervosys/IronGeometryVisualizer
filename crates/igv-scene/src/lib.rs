@@ -41,8 +41,8 @@ pub use field::{
 pub use glyphs::{GlyphOptions, GlyphSample, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use lic::{Lic, LicOptions, lic_mesh};
 pub use options::{
-    AntiAliasing, BackfaceType, BlendingMode, FLOW_ARRAYS, InteractionStyle, PointSprites, RenderOptions, ToneMapping,
-    UpAxis, parse_srgb_color, srgb_to_linear, step_light_intensity,
+    AntiAliasing, BackfaceType, BlendingMode, Burn, FLOW_ARRAYS, InteractionStyle, PointSprites, RenderOptions,
+    ToneMapping, UpAxis, parse_srgb_color, srgb_to_linear, step_light_intensity,
 };
 pub use pathlines::{ParticleStop, PathOptions, Pathlines, TraceMode, pathlines};
 pub use probe::{
