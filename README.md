@@ -94,7 +94,7 @@ Slices, clips, iso-surfaces, contours, glyphs, streamlines, LIC and calculated f
 joins a filter pipeline that runs again on every snapshot you load (`list_filters`, `remove_filter`,
 `clear_filters`; give a command `"persist": false` to apply it once). Space plays the snapshots over solver time
 and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
-`--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
+`--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D, except that the window plays animations and camera walks at the display's rate unless `--frame-rate` is given; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
 
 A folder or pattern of files is a sequence too, one file per frame at `--frame-rate`: `igv capture/` or
 `igv capture/frame_*.ply` plays a Gaussian splat capture that moves (4D). The next files are read in the background

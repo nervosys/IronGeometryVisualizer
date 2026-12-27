@@ -425,7 +425,7 @@ struct Cli {
     #[arg(long = "shutter-samples")]
     shutter_samples: Option<usize>,
     /// Playback ticks per second, and the frame duration of file groups without solver times (F3D --frame-rate;
-    /// default 30).
+    /// default 30). The window plays animations and camera walks at the display's rate unless this is given.
     #[arg(long = "frame-rate")]
     frame_rate: Option<f64>,
     /// Colour map: a name (f3d [default], cividis, cubehelix, gist_earth, hot, inferno, magma, plasma, seismic,

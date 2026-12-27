@@ -158,13 +158,24 @@ pub struct Playback {
     pub looping: bool,
     /// F3D `--frame-rate`: ticks per second in the window, and the frame duration of groups without solver times.
     pub frame_rate: f64,
+    /// Someone chose `frame_rate`. Until then the window plays animations at the display's rate.
+    #[serde(skip)]
+    pub frame_rate_set: bool,
     /// The clock time, `None` until the first snapshot is placed on a timeline.
     pub time: Option<f64>,
 }
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { playing: false, backward: false, speed: 1.0, looping: true, frame_rate: 30.0, time: None }
+        Self {
+            playing: false,
+            backward: false,
+            speed: 1.0,
+            looping: true,
+            frame_rate: 30.0,
+            frame_rate_set: false,
+            time: None,
+        }
     }
 }
 
@@ -440,6 +451,7 @@ impl Session {
                 return Err(CommandError::params("frame_rate must be a positive number"));
             }
             next.frame_rate = r;
+            next.frame_rate_set = true;
         }
         let rate_changed = next.frame_rate != self.playback.frame_rate;
         self.playback = next;

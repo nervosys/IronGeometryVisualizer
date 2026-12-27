@@ -225,6 +225,10 @@ struct App<'a> {
     // playback
     player: Player,
     next_tick: Instant,
+    /// Refresh rate of the display the window is on, in Hz.
+    display_rate: Option<f64>,
+    /// When frames were presented, for the `IGV_TIMING` summary.
+    presented: Vec<Instant>,
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -308,6 +312,8 @@ impl<'a> App<'a> {
             scrolled_this_frame: false,
             player: Player::default(),
             next_tick: now,
+            display_rate: None,
+            presented: Vec::new(),
         }
     }
 
@@ -590,6 +596,24 @@ impl<'a> App<'a> {
         if std::env::var_os("IGV_TIMING").is_some() {
             let ms = self.started.elapsed().as_secs_f64() * 1000.0;
             eprintln!("igv: {stage} {ms:.0} ms after event loop start");
+        }
+    }
+
+    /// Print the intervals between rendered frames, every 120 frames.
+    fn frame_timing(&mut self) {
+        self.presented.push(Instant::now());
+        if self.presented.len() > 120 {
+            let mut ms: Vec<f64> = self.presented.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1e3).collect();
+            ms.sort_by(f64::total_cmp);
+            let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+            eprintln!(
+                "igv: frame intervals: {:.1} fps, median {:.1} ms, 95% {:.1} ms, longest {:.1} ms",
+                1e3 / mean,
+                ms[60],
+                ms[114],
+                ms[119]
+            );
+            self.presented.clear();
         }
     }
 
@@ -1403,6 +1427,9 @@ impl<'a> App<'a> {
         g.egui_state.handle_platform_output(&g.window, out.platform_output);
         self.render_and_present(g, &ctx, out.shapes, &out.textures_delta, out.pixels_per_point);
 
+        if rendered && std::env::var_os("IGV_TIMING").is_some() {
+            self.frame_timing();
+        }
         if !self.first_frame_done {
             self.first_frame_done = true;
             let ms = self.started.elapsed().as_secs_f64() * 1000.0;
@@ -1620,6 +1647,11 @@ impl ApplicationHandler<AppEvent> for App<'_> {
         let now = Instant::now();
         if now >= self.next_poll {
             self.next_poll = now + WATCH_PERIOD;
+            self.display_rate = self
+                .gfx
+                .as_ref()
+                .and_then(|g| g.window.current_monitor()?.refresh_rate_millihertz())
+                .map(|r| f64::from(r) / 1e3);
             self.poll_files();
             if !self.queue.is_empty() && !self.working {
                 self.pump_queue(el);
@@ -1640,7 +1672,8 @@ impl ApplicationHandler<AppEvent> for App<'_> {
         }
         if self.session.playback.playing {
             if now >= self.next_tick {
-                self.next_tick = now + Player::period(&self.session);
+                let period = Player::period(&self.session, self.display_rate);
+                self.next_tick = Player::next_tick(self.next_tick, now, period);
                 self.tick_playback(now);
             }
             if self.session.playback.playing {
