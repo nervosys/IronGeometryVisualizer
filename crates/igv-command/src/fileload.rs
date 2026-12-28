@@ -11,6 +11,7 @@ pub struct FileLoad {
     filters: Vec<Filter>,
     playback: Playback,
     force_reader: Option<String>,
+    point_history: Option<f32>,
     reader_options: BTreeMap<String, String>,
 }
 
@@ -42,6 +43,7 @@ impl Session {
             filters: self.filters.clone(),
             playback: self.playback,
             force_reader: self.options.force_reader.clone(),
+            point_history: self.options.point_history,
             reader_options: self.options.reader_options.clone(),
         }
     }
@@ -106,6 +108,7 @@ impl FileLoad {
         scratch.filters = self.filters;
         scratch.playback = self.playback;
         scratch.options.force_reader = self.force_reader;
+        scratch.options.point_history = self.point_history;
         scratch.options.reader_options = self.reader_options;
         scratch
     }

@@ -22,6 +22,7 @@ pub mod report;
 pub mod scene;
 pub mod streamlines;
 pub mod text;
+mod timed;
 pub mod volume;
 pub mod volume_render;
 pub mod walk;

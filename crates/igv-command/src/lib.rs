@@ -1504,7 +1504,8 @@ impl Session {
         }
         self.options = next;
         self.range_patched(patch);
-        if self.options.animation_indices != old_anim && self.scene.has_animations() {
+        let timed = self.time_points();
+        if (timed || self.options.animation_indices != old_anim) && self.scene.has_animations() {
             let t = self.playback.time.unwrap_or(0.0);
             self.apply_scene_animation(t);
         }
@@ -1653,6 +1654,8 @@ impl Session {
         if !append {
             self.after_load(Some(&mut stats));
             self.reset_camera();
+        } else {
+            self.time_points();
         }
         let filters = stats.get("filters").cloned();
         let mut stats = self.scene.stats();

@@ -360,7 +360,7 @@ pub struct RenderOptions {
     /// F3D `--point-size`, in pixels.
     pub point_size: f32,
     /// Draw only the sweeps of a recorded cloud from the last seconds up to the time shown, and at least the newest one
-    /// (0 = just that one). `None` draws all sweeps.
+    /// (0 = just that one). Clouds with a time per point are cut into sweeps for it. `None` draws all points.
     #[serde(default)]
     pub point_history: Option<f32>,
     /// F3D `--line-width`, in pixels.

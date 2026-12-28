@@ -746,6 +746,61 @@ mod tests {
         assert_eq!(p.time, Some(3.5));
     }
 
+    /// `point_history` puts a cloud with GPS times on the timeline, given before the load or after it, also when the
+    /// load runs in the background.
+    #[test]
+    fn point_history_plays_a_cloud_by_its_times() {
+        use igv_scene::{FormatInfo, LoadError, Loader, PointData, ScalarArray, ScalarLocation, Scene};
+        struct Survey;
+        impl Loader for Survey {
+            fn load(&self, _: &std::path::Path) -> Result<Scene, LoadError> {
+                let mut s = Scene::new("survey");
+                s.add_points(PointData {
+                    positions: vec![[2.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0]],
+                    scalars: vec![ScalarArray {
+                        name: "GpsTime".into(),
+                        location: ScalarLocation::Point,
+                        components: 1,
+                        values: vec![20.0, 0.0, 10.0],
+                        units: None,
+                    }],
+                    ..Default::default()
+                });
+                Ok(s)
+            }
+            fn formats(&self) -> Vec<FormatInfo> {
+                Vec::new()
+            }
+        }
+        let history = json!({"options": {"point_history": 1.0}});
+        let session = || Session::new(std::sync::Arc::new(Survey));
+        let check = |s: &mut Session, how: &str| {
+            assert!(s.uses_scene_animation(), "{how}");
+            for (time, want) in [(0.0, 0..1), (10.5, 1..2), (20.0, 2..3)] {
+                s.execute("seek_time", json!({"time": time})).unwrap();
+                assert_eq!(s.scene.shown_points(0, s.options.point_history), want, "{how}, at {time} s");
+            }
+        };
+
+        let mut s = session();
+        s.execute("open", json!({"path": "a.las"})).unwrap();
+        assert!(!s.uses_scene_animation(), "a plain load keeps the cloud as it is");
+        assert_eq!(s.scene.points[0].positions[0][0], 2.0);
+        s.execute("set_options", history.clone()).unwrap();
+        check(&mut s, "after the load");
+
+        let mut s = session();
+        s.execute("set_options", history.clone()).unwrap();
+        s.execute("open", json!({"path": "a.las"})).unwrap();
+        check(&mut s, "before the load");
+
+        let mut s = session();
+        s.execute("set_options", history).unwrap();
+        let load = s.file_load().command("open", json!({"path": "a.las"})).unwrap();
+        s.finish_file_load(load);
+        check(&mut s, "in the background");
+    }
+
     #[test]
     fn document_animation_cameras_and_reader_options_commands() {
         use igv_scene::{

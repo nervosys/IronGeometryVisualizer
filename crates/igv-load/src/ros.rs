@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use glam::{DMat4, DQuat, DVec3};
-use igv_scene::animation::{AnimationChannel, AnimationClip, ChannelPath, Interpolation, SceneNode};
+use igv_scene::animation::AnimationClip;
 use igv_scene::{LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_to_linear};
 use rayon::prelude::*;
 
@@ -674,30 +674,6 @@ fn in_time_order(parts: Vec<Sweep>) -> (Sweep, Vec<igv_scene::Sweep>) {
     (all, sweeps)
 }
 
-/// Make the timeline cover the sweeps, also where no pose was recorded: an animated node that nothing hangs on.
-fn add_clock(scene: &mut Scene) {
-    let ends = |p: &PointData| Some([p.sweeps.first()?.time, p.sweeps.last()?.time]);
-    let ends: Vec<f64> = scene.points.iter().filter_map(ends).flatten().collect();
-    let first = ends.iter().copied().fold(f64::INFINITY, f64::min);
-    let last = ends.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !(first.is_finite() && last > first) {
-        return;
-    }
-    if scene.animations.is_empty() {
-        scene.animations.push(AnimationClip { name: "sweeps".into(), channels: Vec::new(), duration: 0.0 });
-    }
-    let clip = &mut scene.animations[0];
-    clip.duration = clip.duration.max(last);
-    clip.channels.push(AnimationChannel {
-        node: scene.nodes.len(),
-        path: ChannelPath::Translation,
-        interpolation: Interpolation::Linear,
-        times: vec![first, last],
-        values: vec![0.0; 6],
-    });
-    scene.nodes.push(SceneNode { name: "clock".into(), ..Default::default() });
-}
-
 // ---- loading ----
 
 /// Where the messages of a recording are.
@@ -1077,7 +1053,7 @@ fn read_with(path: &Path, bytes: &[u8], nested: Nested) -> Result<Scene, String>
         let start = if place.start.is_finite() { place.start } else { 0.0 };
         add_robot(&mut scene, robot, &joints, &frames, start);
     }
-    add_clock(&mut scene);
+    scene.add_sweep_clock();
 
     let kept: usize = scene.points.iter().map(|p| p.positions.len()).sum();
     scene.provenance.push(format!(
@@ -1466,7 +1442,7 @@ mod tests {
             let none: Nested = &|_| Err(LoadError::Parse("no".into()));
             let robot = find_robot(Path::new("nowhere/t.bag"), f.robot, none, &mut notes).expect("robot");
             let mut s = Scene::new("s");
-            s.nodes.push(SceneNode::default());
+            s.nodes.push(igv_scene::animation::SceneNode::default());
             add_robot(&mut s, robot, &f.joints, &frames, 1_700_000_000.5);
             assert!(
                 s.provenance.iter().any(|p| p.contains("link base; 2 joints move by joint states, 1 by TF")),

@@ -178,7 +178,8 @@ struct Cli {
     #[arg(long = "point-size")]
     point_size: Option<f32>,
     /// Play a recorded lidar sweep by sweep: draw only the points of the last SECONDS up to the time shown, and at least
-    /// the newest sweep (0 = just that one). Without it all sweeps are drawn as one map.
+    /// the newest sweep (0 = just that one). Clouds with a time per point (LAS and LAZ GPS time) are cut into sweeps.
+    /// Without it all points are drawn at once.
     #[arg(long = "point-history", value_name = "SECONDS")]
     point_history: Option<f32>,
     /// Point sprite type: none, sphere, gaussian, circle, stddev, bound or cross (F3D --point-sprites; bare flag =

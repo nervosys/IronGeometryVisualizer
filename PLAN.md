@@ -545,7 +545,8 @@ in the transform hierarchy. All readers are native Rust in `igv-load`, each with
 - [ ] **LiDAR.** `.laz` and COPC done (pure-Rust `laz` crate, chunk-parallel). KITTI and nuScenes Velodyne `.bin` done (`capture.rs`).
       E57 done (`e57.rs`, pure-Rust `e57` crate behind the `e57` feature; one cloud per scan, posed; panorama images and
       per-point timestamps are not read). LAS/LAZ GPS time is the `GpsTime` scalar, in seconds since the first return.
-      Still to do: filtering points by time.
+      `--point-history` plays clouds with a time per point (`igv-scene/src/timed.rs`: points sorted by time and cut into
+      sweeps of about 0.1 s, only when the option is given).
 **Priority from 2026-12-24:** once igv is ahead of F3D, Gaussian splats, NeRF and time series come first. The yardstick
 is [SplatWalk](https://github.com/willeastcott/splat-walk) (PlayCanvas, WebGPU): igv should be faster both at creating
 such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of chunked SOG, CC BY 4.0) is the benchmark.
