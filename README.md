@@ -190,14 +190,16 @@ Numbers are from a desktop with two RTX 3090 Ti GPUs. See `bench/out/results.md`
 
 | | |
 |---|---|
-| Binary size | 26 MB lean, about 140 MB with native CAD (F3D 4.0 install: 190 MB); release zip 11 MB lean |
+| Binary size | 31 MB with window and ray tracing, about 140 MB with native CAD (F3D 4.0 install: 190 MB); release zip 11 MB lean |
 | Load a 1M-triangle binary STL | ~200 ms |
 | Raster, 1M triangles, 1920x1080 | ~4 ms/frame (10M: ~12 ms/frame) |
 | Path tracing, 1M triangles, 1920x1080 | ~3 ms per sample per pixel |
 | Path tracer white furnace (diffuse, metal, glass) | 0.500 / 0.500 / 0.503 against 0.5 expected |
 | Gaussian splats, 1M, wgpu | about 9 ms/frame (GPU radix sort) |
-| Cold start to PNG vs F3D 4.0, small and medium models | 0.66-0.85x F3D time |
-| Large models vs F3D 4.0 (4M to 20M triangles) | 0.4-0.8x time, 0.35-0.53x memory. Re-benchmark pending |
+| Walk through 5M Gaussian splats, 1920x1080 | 60 fps, the limit of the display, also with `--phone-camera` |
+| Cold start to PNG vs F3D 4.0.1, up to 0.4M triangles | 0.72-0.73x F3D time, 0.94-1.01x memory |
+| 4M triangles vs F3D 4.0.1 | 0.51 s against 0.98 s, 344 MB against 700 MB |
+| 20M triangles vs F3D 4.0.1 | 0.85 s against 2.49 s, 0.84 GB against 2.70 GB |
 
 ## Known gaps
 

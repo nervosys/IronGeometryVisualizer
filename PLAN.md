@@ -234,6 +234,10 @@ when it was built.
 - [x] Baselines & local 5% regression gate: added `bench/baselines/rtx3090ti_win64.json`, `bench/baselines/README.md`,
       and `igv-bench` `--save-baseline`, `--check-baseline`, `--max-regression-pct` (default 5.0%), and `--skip-f3d`
       (unit-tested; verifies binary size, min cold-start time, and median peak working set).
+- [x] Again on 2026-12-27, F3D measured in the same run (min of 5): 1.8k triangles 430 vs 586 ms (0.73x), 0.4M 418 vs
+      579 ms (0.72x), 4M 512 vs 981 ms (0.52x; memory 0.49x), 20M **852 vs 2489 ms (0.34x; memory 0.31x)**. Binary
+      30.7 vs 188.7 MB (0.16x). It was 24.4 MB before the many readers added since; E57 and ROS take 0.7 MB of it. The
+      baseline was saved anew for that.
 - [ ] Track the full-build size; it should fall under budget when the converter finishes removing cadmpeg
       (converter `docs/PORTING.md` phase 5).
 
@@ -580,7 +584,8 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       `splat.wgsl` marked `//#burn` count only in the pipeline used while something burns, so other frames pay nothing).
       Motion blur, rolling shutter and the lens (`lens.wgsl`, `--phone-camera`): one picture, reprojected with the
       distances of the splats themselves. In a fast turn it is 38.3 dB from 32 averaged pictures (the sharp picture:
-      18.1 dB). Not done: sound; motion of objects, of parallel cameras and in the RTX backend.
+      18.1 dB). On the 5.0M-splat scene at 1080p the window keeps the display's 60 fps, also with the phone look. Drawing
+      the splats takes at most 1.3 times as long early in a burn (median 12.9 vs 10.0 ms) and less than usual later. Not done: sound; motion of objects, of parallel cameras and in the RTX backend.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
       Splat sequences (4D captures) play and export through file series: `igv-command/src/read_ahead.rs` reads ahead,
