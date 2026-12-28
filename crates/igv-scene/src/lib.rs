@@ -149,6 +149,9 @@ pub trait RenderBackend {
     fn apply_final_shader(&mut self, _image: &Image, _source: &str, _time: f32) -> Option<Result<Image, RenderError>> {
         None
     }
+    /// Write what later runs reuse (compiled pipelines) to disk now. Called before a process that ends without
+    /// dropping its backends.
+    fn save_caches(&mut self) {}
 }
 
 /// Errors returned when loading files.

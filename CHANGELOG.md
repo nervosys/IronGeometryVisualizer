@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Start-up
+
+- On Windows, `igv` starts sooner: libraries that only some features need are loaded when first used, so commands that
+  draw nothing (`--version`, errors) take about 15 ms instead of 70 ms.
+- A PC with an NVIDIA card and a second GPU no longer starts the second one's Vulkan driver to write a picture. Set
+  `VK_LOADER_DRIVERS_SELECT` to choose the drivers yourself.
+- After `--output` or `--reference` the process ends at once instead of unloading the graphics driver.
+
 ### Sequences
 
 - Playing or exporting a file sequence reads the next four files in the background and keeps those it has read, up to

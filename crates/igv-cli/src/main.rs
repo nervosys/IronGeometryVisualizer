@@ -1273,11 +1273,19 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         return igv_agent::serve_stdio(&mut session).map_err(|e| CommandError::new("io_error", e.to_string()));
     }
 
-    if cli.reference.is_some() {
-        return output::check_reference(&mut session, cli);
-    }
-    if cli.output.is_some() {
-        return output::write_output(&mut session, cli);
+    if cli.reference.is_some() || cli.output.is_some() {
+        let r = if cli.reference.is_some() {
+            output::check_reference(&mut session, cli)
+        } else {
+            output::write_output(&mut session, cli)
+        };
+        if cfg!(windows) {
+            // `main` ends the process at once, so nothing needs freeing piece by piece.
+            session.save_caches();
+            std::mem::forget(session);
+            LEAVE_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        return r;
     }
 
     Err(CommandError::new("no_window", "built without the window feature; use --output or --mcp"))
@@ -1428,7 +1436,34 @@ fn bare_component_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Ve
     out
 }
 
+/// Set once a picture is finished: only the process itself is left to end.
+static LEAVE_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// End the process without unloading the graphics driver, which takes longer than drawing a small model. Windows
+/// frees the memory, the device and the threads itself. Files are written and closed by then.
+#[cfg(windows)]
+fn leave_now(code: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn TerminateProcess(process: isize, code: u32) -> i32;
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    // SAFETY: plain FFI on this process's own pseudo-handle.
+    unsafe { TerminateProcess(GetCurrentProcess(), code) };
+}
+
 fn main() -> ExitCode {
+    let code = real_main();
+    #[cfg(windows)]
+    if LEAVE_NOW.load(std::sync::atomic::Ordering::Relaxed) {
+        leave_now(u32::from(code != ExitCode::SUCCESS));
+    }
+    code
+}
+
+fn real_main() -> ExitCode {
     let mut cli = Cli::parse_from(bare_component_args(std::env::args_os()));
     // Stdin model (`-`) and configuration files; the guard removes the spooled stdin file at exit.
     let (cfg, _stdin_guard) = match pipe::prepare(&mut cli) {

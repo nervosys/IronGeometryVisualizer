@@ -649,6 +649,13 @@ impl Session {
         v
     }
 
+    /// Have every created backend write its on-disk caches, as dropping them would.
+    pub fn save_caches(&mut self) {
+        for b in self.backends.values_mut() {
+            b.save_caches();
+        }
+    }
+
     /// Mutable access to a created backend (e.g. for the window to share it).
     pub fn backend_mut(&mut self, name: &str) -> Option<&mut Box<dyn RenderBackend>> {
         self.ensure_backend(name);

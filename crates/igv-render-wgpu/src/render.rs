@@ -461,6 +461,40 @@ pub fn instance_flags() -> wgpu::InstanceFlags {
     }
 }
 
+/// While alive, the Vulkan loader starts only NVIDIA's driver. By default it starts every installed one, and on a PC
+/// that also has an integrated GPU the second takes ~40 ms to be passed over. If this finds no GPU, the caller
+/// looks again without the limit.
+#[cfg(windows)]
+struct OnlyNvidiaDriver;
+
+#[cfg(windows)]
+impl OnlyNvidiaDriver {
+    const VAR: &str = "VK_LOADER_DRIVERS_SELECT";
+
+    /// `None` when the user already chooses the backend or drivers, or NVIDIA's driver is not installed.
+    fn new() -> Option<Self> {
+        let chosen = [Self::VAR, "VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "WGPU_BACKEND"];
+        if chosen.iter().any(|v| std::env::var_os(v).is_some()) {
+            return None;
+        }
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("System32");
+        if !system.join("nvapi64.dll").exists() {
+            return None;
+        }
+        // SAFETY: changing the environment is safe on Windows, also with other threads running.
+        unsafe { std::env::set_var(Self::VAR, "*nv-vk64*") };
+        Some(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OnlyNvidiaDriver {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(Self::VAR) };
+    }
+}
+
 /// Optional adapter features requested by IGV (currently hardware pipeline caching when supported).
 pub fn required_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     let mut wanted = wgpu::Features::PIPELINE_CACHE;
@@ -482,8 +516,21 @@ impl WgpuRenderer {
         let timing = std::env::var_os("IGV_TIMING").is_some();
         let flags = instance_flags();
         let mut found = None;
-        for backends in backend_preference() {
+        let mut tries: Vec<(wgpu::Backends, bool)> = backend_preference().into_iter().map(|b| (b, false)).collect();
+        if cfg!(windows) {
+            tries.insert(0, (wgpu::Backends::VULKAN, true));
+        }
+        for (backends, _nvidia_only) in tries {
+            #[cfg(windows)]
+            let limit = if _nvidia_only {
+                let Some(l) = OnlyNvidiaDriver::new() else { continue };
+                Some(l)
+            } else {
+                None
+            };
             let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, flags, ..Default::default() });
+            #[cfg(windows)]
+            drop(limit);
             if timing {
                 eprintln!("igv timing: wgpu instance {backends:?} {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
             }
@@ -3992,6 +4039,10 @@ impl RenderBackend for WgpuRenderer {
 
     fn apply_final_shader(&mut self, image: &Image, source: &str, time: f32) -> Option<Result<Image, RenderError>> {
         Some(WgpuRenderer::apply_final_shader(self, image, source, time))
+    }
+
+    fn save_caches(&mut self) {
+        self.flush_pipeline_cache();
     }
 
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {
