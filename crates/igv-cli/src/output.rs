@@ -62,7 +62,8 @@ pub fn write_output(session: &mut Session, cli: &Cli) -> Result<(), CommandError
 
 /// The shutter asked for, if any.
 fn shutter(cli: &Cli) -> Result<Option<Shutter>, CommandError> {
-    match (cli.shutter.unwrap_or(0.0), cli.rolling_shutter.unwrap_or(0.0)) {
+    let phone = |v| if cli.phone_camera { v } else { 0.0 };
+    match (cli.shutter.unwrap_or(phone(0.0125)), cli.rolling_shutter.unwrap_or(phone(0.016))) {
         (0.0, 0.0) => Ok(None),
         (exposure, readout) => Shutter::new(exposure, readout, cli.shutter_samples.unwrap_or(16))
             .map(Some)

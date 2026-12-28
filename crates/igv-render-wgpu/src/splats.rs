@@ -82,11 +82,10 @@ type OrderState = (Vec<OrderKey>, Vec<(u32, u32)>, bool);
 
 pub(crate) struct SplatRenderer {
     layout: wgpu::BindGroupLayout,
-    pipeline: Option<wgpu::RenderPipeline>,
-    /// The same with splat_burn.wgsl, made when something first burns.
-    burning: Option<wgpu::RenderPipeline>,
-    /// Draw with `burning`.
-    burn: bool,
+    /// As they are, with splat_burn.wgsl (+ 1), and also drawing distances (+ 2); each made when first needed.
+    pipelines: [Option<wgpu::RenderPipeline>; 4],
+    /// Which of them draws.
+    variant: usize,
     composite: Option<wgpu::RenderPipeline>,
     between: Option<Between>,
     /// The layer, read to find what is opaque.
@@ -122,6 +121,8 @@ pub(crate) struct SplatRenderer {
 const SLICE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Finished slices go under the nearer ones here. Eight bits would lose what shows through many faint ones.
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Distances, of slices and of the layer.
+const FAR_FORMAT: wgpu::TextureFormat = LAYER_FORMAT;
 const TILES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// Splats per instance of the draw (splat.wgsl has the same).
@@ -167,6 +168,14 @@ struct Layer {
     slice: wgpu::TextureView,
     slice_bg: wgpu::BindGroup,
     tiles: wgpu::TextureView,
+    far: Option<Far>,
+}
+
+/// The distances that go with a [`Layer`]: of a slice, and of all.
+struct Far {
+    slice: wgpu::TextureView,
+    slice_bg: wgpu::BindGroup,
+    view: wgpu::TextureView,
 }
 
 /// The full-screen passes between two slices (`shaders/splat_mask.wgsl`).
@@ -333,9 +342,8 @@ impl SplatRenderer {
             order_layout,
             indices,
             whole,
-            pipeline: None,
-            burning: None,
-            burn: false,
+            pipelines: [const { None }; 4],
+            variant: 0,
             composite: None,
             between: None,
             layer: None,
@@ -357,26 +365,39 @@ impl SplatRenderer {
 
     /// Build the render pipeline on first use.
     pub fn ensure_pipeline(&mut self, device: &wgpu::Device, layouts: &Layouts) {
-        if self.pipeline.is_some() {
+        if self.composite.is_some() {
             return;
         }
-        self.pipeline = Some(self.splat_pipeline(device, layouts, false));
         self.composite = Some(Self::composite_pipeline(device, layouts));
         self.between = Some(Between::new(device, &self.tiles_layout));
     }
 
-    /// Draw the coming frames with splats burning, or as they are.
-    pub fn set_burning(&mut self, device: &wgpu::Device, layouts: &Layouts, on: bool) {
-        self.burn = on;
-        if on && self.burning.is_none() {
-            self.burning = Some(self.splat_pipeline(device, layouts, true));
+    /// Whether the coming frames have splats burning, and whether they need distances ([`Self::distances`]).
+    pub fn set_variant(&mut self, device: &wgpu::Device, layouts: &Layouts, burning: bool, far: bool) {
+        self.variant = usize::from(burning) + 2 * usize::from(far);
+        if self.pipelines[self.variant].is_none() {
+            self.pipelines[self.variant] = Some(self.splat_pipeline(device, layouts, burning, far));
         }
     }
 
-    fn splat_pipeline(&self, device: &wgpu::Device, layouts: &Layouts, burning: bool) -> wgpu::RenderPipeline {
+    /// 1 / distance by coverage, and coverage, of the splats drawn last, if asked for.
+    pub fn distances(&self) -> Option<&wgpu::TextureView> {
+        self.layer.as_ref()?.far.as_ref().filter(|_| self.variant >= 2).map(|f| &f.view)
+    }
+
+    fn splat_pipeline(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        burning: bool,
+        far: bool,
+    ) -> wgpu::RenderPipeline {
         let mut source = [include_str!("shaders/common.wgsl"), include_str!("shaders/splat.wgsl")].join("\n");
         if burning {
             source = source.replace("//#burn", "") + include_str!("shaders/splat_burn.wgsl");
+        }
+        if far {
+            source = source.replace("//#far", "");
         }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("splat"),
@@ -403,13 +424,15 @@ impl SplatRenderer {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_splat"),
+                entry_point: Some(if far { "fs_splat_far" } else { "fs_splat" }),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SLICE_FORMAT,
-                    blend: Some(wgpu::BlendState { color: over, alpha: over }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[SLICE_FORMAT, FAR_FORMAT].map(|format| {
+                    Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState { color: over, alpha: over }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })
+                })[..1 + usize::from(far)],
             }),
             primitive: Default::default(),
             // Test against the opaque depth, never write: splats are sorted, not depth-resolved.
@@ -833,8 +856,42 @@ impl SplatRenderer {
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
-            self.layer =
-                Some(Layer { size, view, under, bg, depth: own_depth, depth_view, mask_bg, slice, slice_bg, tiles });
+            self.layer = Some(Layer {
+                size,
+                view,
+                under,
+                bg,
+                depth: own_depth,
+                depth_view,
+                mask_bg,
+                slice,
+                slice_bg,
+                tiles,
+                far: None,
+            });
+        }
+        if self.variant >= 2
+            && let Some(layer) = self.layer.as_mut().filter(|l| l.far.is_none())
+        {
+            let [slice, view] = ["splat slice distances", "splat distances"].map(|label| {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: frame.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FAR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                tex.create_view(&Default::default())
+            });
+            let slice_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("splat distances"),
+                layout: &self.tiles_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&slice) }],
+            });
+            layer.far = Some(Far { slice, slice_bg, view });
         }
         // Out of `self` while the passes borrow it.
         let mut timer = self.timer.take();
@@ -846,6 +903,7 @@ impl SplatRenderer {
                 ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
             })
         };
+        let far = layer.far.as_ref().filter(|_| self.variant >= 2);
         enc.copy_texture_to_texture(depth.as_image_copy(), layer.depth.as_image_copy(), depth.size());
         // Nearest first, in slices: after each, pixels that are opaque are closed to the ones behind.
         let runs: Vec<(&Draw, u32)> = draws.iter().flat_map(|d| (0..slices(d.count)).map(move |k| (d, k))).collect();
@@ -885,16 +943,18 @@ impl SplatRenderer {
                 pass.set_bind_group(0, &layer.mask_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            let slices = [target(&layer.slice, clear), far.and_then(|f| target(&f.slice, clear))];
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("splats"),
-                color_attachments: &[target(&layer.slice, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))],
+                color_attachments: &slices[..1 + usize::from(far.is_some())],
                 depth_stencil_attachment: depth_ops(wgpu::LoadOp::Load),
                 timestamp_writes: timer.as_mut().and_then(|t| t.render(1, i == 0, false)),
                 occlusion_query_set: None,
             });
             self.draw(&mut pass, frame_bg, draw, k, &bg);
             drop(pass);
-            let load = if i == 0 { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+            let load = if i == 0 { clear } else { wgpu::LoadOp::Load };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gather splats"),
                 color_attachments: &[target(&layer.view, load)],
@@ -905,6 +965,19 @@ impl SplatRenderer {
             pass.set_pipeline(&between.gather);
             pass.set_bind_group(0, &layer.slice_bg, &[]);
             pass.draw(0..3, 0..1);
+            drop(pass);
+            if let Some(f) = far {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("gather splat distances"),
+                    color_attachments: &[target(&f.view, load)],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&between.gather);
+                pass.set_bind_group(0, &f.slice_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         enc.copy_texture_to_texture(frame.as_image_copy(), layer.under.as_image_copy(), frame.size());
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -967,8 +1040,7 @@ impl SplatRenderer {
         k: u32,
         order: &wgpu::BindGroup,
     ) {
-        let pipeline = if self.burn { &self.burning } else { &self.pipeline };
-        let (Some(pipeline), Some(set)) = (pipeline, self.sets.get(&d.set)) else { return };
+        let (Some(pipeline), Some(set)) = (&self.pipelines[self.variant], self.sets.get(&d.set)) else { return };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, frame_bg, &[d.uniform_offset]);
         pass.set_bind_group(1, &set.bg, &[]);

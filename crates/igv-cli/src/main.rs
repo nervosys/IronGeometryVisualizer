@@ -419,12 +419,20 @@ struct Cli {
     /// Plays on the timeline; --output=frame_{frame:4}.png writes every frame.
     #[arg(long = "camera-walk")]
     camera_walk: Option<PathBuf>,
-    /// Seconds each exported frame is exposed, for motion blur; 0 for none (igv; try 0.0125).
+    /// Seconds each frame of a walk or animation is exposed, for motion blur; 0 for none (igv; try 0.0125). The window
+    /// blurs one picture by how the camera moves; exported frames average --shutter-samples pictures.
     #[arg(long = "shutter")]
     shutter: Option<f64>,
     /// Seconds a sensor takes to read a frame from top to bottom, for rolling shutter (igv; phones: about 0.016).
     #[arg(long = "rolling-shutter")]
     rolling_shutter: Option<f64>,
+    /// The look of a phone's lens and sensor, from 0 to 1: distortion, colour fringes, glow, darker corners and grain
+    /// (igv).
+    #[arg(long = "lens")]
+    lens: Option<f32>,
+    /// Film as a phone does: --shutter=0.0125 --rolling-shutter=0.016 --lens=1, unless they are given (igv).
+    #[arg(long = "phone-camera")]
+    phone_camera: bool,
     /// Pictures rendered per exported frame with --shutter or --rolling-shutter (igv; default 16).
     #[arg(long = "shutter-samples")]
     shutter_samples: Option<usize>,
@@ -913,6 +921,20 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
                 } else {
                     "finite"
                 };
+                return Err(CommandError::new("invalid_params", format!("{flag} must be a number {want}")));
+            }
+            o.insert(key.into(), json!(v));
+        }
+    }
+    let phone = |v: f32| cli.phone_camera.then_some(v);
+    for (value, key, flag, most) in [
+        (cli.lens.or(phone(1.0)), "lens", "--lens", 1.0),
+        (cli.shutter.map(|v| v as f32).or(phone(0.0125)), "shutter", "--shutter", f32::MAX),
+        (cli.rolling_shutter.map(|v| v as f32).or(phone(0.016)), "rolling_shutter", "--rolling-shutter", f32::MAX),
+    ] {
+        if let Some(v) = value {
+            if !(0.0..=most).contains(&v) {
+                let want = if most == 1.0 { "from 0 to 1" } else { "of 0 or more" };
                 return Err(CommandError::new("invalid_params", format!("{flag} must be a number {want}")));
             }
             o.insert(key.into(), json!(v));

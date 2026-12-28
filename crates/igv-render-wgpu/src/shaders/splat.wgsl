@@ -37,6 +37,8 @@ struct SOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+//#far    /// 1 / distance from the camera's plane.
+//#far    @location(3) @interpolate(flat) nearness: f32,
 //#burn    /// How much only the edge is drawn, and how much the splat adds light instead of covering.
 //#burn    @location(2) @interpolate(flat) burnt: vec2<f32>,
 };
@@ -233,13 +235,13 @@ fn vs_splat(@builtin(vertex_index) vertex: u32, @builtin(instance_index) batch: 
     o.clip = vec4<f32>(clip0.xy + off_px * px_to_ndc * clip0.w, clip0.z, clip0.w);
     o.uv = corner * 3.0;
     o.color = vec4<f32>(rgb, opacity);
+//#far    o.nearness = 1.0 / max(d, 1e-4);
 //#burn    o.color.a *= mix(1.0, 0.12, burnt.outline * (1.0 - burnt.ember) * (1.0 - edge));
 //#burn    o.burnt = vec2<f32>(edge, 0.35 * burnt.glow.a);
     return o;
 }
 
-@fragment
-fn fs_splat(in: SOut) -> @location(0) vec4<f32> {
+fn shade(in: SOut) -> vec4<f32> {
     let d2 = dot(in.uv, in.uv);
 //#burn    let r = sqrt(d2);
 //#burn    let ring = 1.0 - smoothstep(0.5, 1.5, abs(r - 1.7) / max(fwidth(r), 1e-6));
@@ -250,3 +252,17 @@ fn fs_splat(in: SOut) -> @location(0) vec4<f32> {
 //#burn    if (true) { return vec4<f32>(in.color.rgb * alpha, alpha * (1.0 - in.burnt.y)); }
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }
+
+@fragment
+fn fs_splat(in: SOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+//#farstruct Seen { @location(0) color: vec4<f32>, @location(1) far: vec4<f32> };
+//#far
+//#far// The same, and how far away the splat is, blended like the colour (lens.wgsl).
+//#far@fragment
+//#farfn fs_splat_far(in: SOut) -> Seen {
+//#far    let c = shade(in);
+//#far    return Seen(c, vec4<f32>(in.nearness * c.a, 0.0, 0.0, c.a));
+//#far}

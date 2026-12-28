@@ -16,6 +16,7 @@ mod field;
 mod final_shader;
 mod gpu_sort;
 mod gpu_types;
+mod lens;
 mod mipmap;
 mod pipelines;
 mod render;

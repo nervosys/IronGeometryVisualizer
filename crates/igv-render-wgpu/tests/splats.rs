@@ -484,6 +484,39 @@ fn splats_burn_down_and_come_back() {
     });
 }
 
+/// Motion blur follows distance: a near splat smears as far as the camera makes it move, a far one stays.
+#[test]
+fn motion_blurs_near_splats_more_than_far_ones() {
+    with_renderer(|r| {
+        let near = S::new([-0.5, 0.0, 0.0], 0.05, [1.0, 1.0, 1.0]);
+        let far = S::new([60.0, 0.0, -200.0], 1.5, [1.0, 1.0, 1.0]);
+        let scene = scene_of(&[near, far], 0);
+        let cam = camera_at([0.0; 3], 4.0);
+        let mut o = opts(400, 200);
+        o.anti_aliasing = igv_scene::AntiAliasing::None;
+        o.background = [0.0, 0.0, 0.0, 1.0];
+        let lit = |img: &Image, xs: std::ops::Range<u32>| {
+            let on: Vec<u32> = xs.filter(|&x| pixel(img, x, 100)[1] > 40).collect();
+            (on.first().copied().unwrap_or(0), on.len() as u32)
+        };
+        let sharp = render(r, &scene, &cam, &o).image;
+        // The camera came 0.4 from the right, so things moved right; the shutter is open for half that time.
+        let from = Camera { eye: [0.4, 0.0, 4.0], target: [0.4, 0.0, 0.0], ..cam };
+        o.motion = Some(igv_scene::Motion { from, exposure: 0.5, readout: 0.0 });
+        let blurred = render(r, &scene, &cam, &o).image;
+        let (a, b) = (lit(&sharp, 0..200), lit(&blurred, 0..200));
+        let (c, d) = (lit(&sharp, 200..400), lit(&blurred, 200..400));
+        assert!(a.1 > 4 && c.1 > 2, "both are seen: {a:?} {c:?}");
+        assert!(b.1 > a.1 + 4, "near: {a:?} then {b:?}");
+        assert!(d.1.abs_diff(c.1) <= 1 && d.0.abs_diff(c.0) <= 1, "far: {c:?} then {d:?}");
+        // At rest nothing is blurred.
+        o.motion = Some(igv_scene::Motion { from: cam, exposure: 0.5, readout: 0.5 });
+        let still = render(r, &scene, &cam, &o).image;
+        let off = sharp.rgba8.iter().zip(&still.rgba8).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(off <= Some(1), "{off:?}");
+    });
+}
+
 /// Frames of a sequence, equal in everything a cheap comparison would look at but not in content, are each drawn as
 /// themselves, and a frame that comes round again is not uploaded again.
 #[test]

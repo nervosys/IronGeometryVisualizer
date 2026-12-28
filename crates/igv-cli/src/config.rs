@@ -595,6 +595,7 @@ const NAMES: &[(&str, &str)] = &[
     ("ambient-occlusion", "render.effect.ambient_occlusion"),
     ("shadows", "shadows"),
     ("burn-on-click", "burn_on_click"),
+    ("lens", "lens"),
     ("flow-animation", "flow_animation"),
     ("flow-array", "flow_array"),
     ("flow-speed", "flow_speed"),

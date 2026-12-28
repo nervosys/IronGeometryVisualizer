@@ -269,6 +269,17 @@ impl Burn {
     pub const DURATION: f32 = 10.1;
 }
 
+/// How the camera moves while a frame is taken, for motion blur and rolling shutter in one picture.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Motion {
+    /// Where the camera was a unit of time ago.
+    pub from: crate::Camera,
+    /// How long each row gathers light, in those units.
+    pub exposure: f32,
+    /// How long after the first row the last one starts.
+    pub readout: f32,
+}
+
 /// Everything that affects how a frame looks, apart from the scene and camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -496,6 +507,15 @@ pub struct RenderOptions {
     pub burns: Vec<Burn>,
     /// Clicking splats in the window starts a [`Burn`] there. Loading a camera walk turns it on.
     pub burn_on_click: bool,
+    /// The look of a phone's lens and sensor, 0 to 1: distortion, colour fringes, glow around bright light, darker
+    /// corners and grain (igv extension; not in the RTX backend).
+    pub lens: f32,
+    /// Blurs and slants the picture; the window sets it from `shutter` and `rolling_shutter` as the camera walks.
+    pub motion: Option<Motion>,
+    /// Seconds each row of a played frame is exposed.
+    pub shutter: f32,
+    /// Seconds between the first and the last row of a played frame.
+    pub rolling_shutter: f32,
     /// F3D `--coloring-scalar-bar`: draw a scalar bar.
     pub scalar_bar: bool,
     /// F3D `-v`, `--volume` (`model.volume.enable`): direct volume rendering of the scene's volumes (tetrahedra),
@@ -633,6 +653,10 @@ impl Default for RenderOptions {
             flow_time: 0.0,
             burns: Vec::new(),
             burn_on_click: false,
+            lens: 0.0,
+            motion: None,
+            shutter: 0.0,
+            rolling_shutter: 0.0,
             scalar_bar: false,
             volume: false,
             volume_inverse: false,

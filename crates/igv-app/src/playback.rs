@@ -105,7 +105,15 @@ impl Player {
         if s.uses_scene_animation() {
             let dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
             self.last = Some(now);
+            let from = s.camera;
+            s.options.motion = None;
             if let Some((status, _ended)) = s.advance_scene_animation(dt) {
+                // Not over a pause, nor where a walk starts again.
+                let per = 1.0 / (dt * s.playback.rate().abs()) as f32;
+                let (exposure, readout) = (s.options.shutter * per, s.options.rolling_shutter * per);
+                if (0.0..0.25).contains(&dt) && per.is_finite() && exposure + readout > 0.0 && from != s.camera {
+                    s.options.motion = Some(igv_scene::Motion { from, exposure, readout });
+                }
                 out.applied = Some(status);
             } else {
                 s.playback.playing = false;
@@ -268,6 +276,28 @@ mod tests {
         let (t, p) = (Instant::now(), Duration::from_millis(10));
         assert_eq!(Player::next_tick(t, t + p / 5, p), t + p);
         assert_eq!(Player::next_tick(t, t + p * 5, p), t + p * 5);
+    }
+
+    #[test]
+    fn a_walk_is_blurred_by_how_far_the_camera_came() {
+        let mut s = Session::new(Arc::new(Snapshots));
+        s.execute("open", serde_json::json!({"path": "a.stl"})).unwrap();
+        s.execute("camera_walk", serde_json::json!({"walk": {"waypoints": [[0, 0, 1], [0, 0, 9]]}})).unwrap();
+        s.playback.playing = true;
+        let (mut player, t, ms) = (Player::default(), Instant::now(), Duration::from_millis);
+        player.tick(&mut s, t);
+        player.tick(&mut s, t + ms(20));
+        assert_eq!(s.options.motion, None, "not asked for");
+        s.options.shutter = 0.01;
+        s.options.rolling_shutter = 0.005;
+        let from = s.camera;
+        player.tick(&mut s, t + ms(40));
+        let m = s.options.motion.expect("the camera moves");
+        assert_eq!(m.from, from);
+        assert!((m.exposure - 0.5).abs() < 1e-4 && (m.readout - 0.25).abs() < 1e-4, "{m:?}");
+        // A hitch is not a movement.
+        player.tick(&mut s, t + ms(640));
+        assert_eq!(s.options.motion, None);
     }
 
     struct Snapshots;

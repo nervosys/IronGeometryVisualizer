@@ -382,6 +382,7 @@ pub struct WgpuRenderer {
     final_shader: Option<FinalShaderGpu>,
     /// Image the normal final pass writes when a final shader runs: (texture, render view, raw non-sRGB view, w, h, format).
     final_tex: Option<FinalTex>,
+    lens: Option<crate::lens::Lens>,
     /// Final shader source that failed to compile, with the error (not recompiled until the source changes).
     final_shader_failed: Option<(String, String)>,
     /// Persistent per-frame scratch buffers (reused across frames to avoid heap allocations).
@@ -611,6 +612,7 @@ impl WgpuRenderer {
             readback: None,
             final_shader: None,
             final_tex: None,
+            lens: None,
             final_shader_failed: None,
             scratch: FrameScratch::default(),
             last_culled_instances: 0,
@@ -2502,7 +2504,9 @@ impl WgpuRenderer {
             ));
         }
         let bar_on = scalar_bar;
-        let fuse_tonemap = ss == 1 && !use_fxaa && !use_taa && !display_depth && !options.axes && !bar_on && !fs_on;
+        let lens_on = !display_depth && crate::lens::wanted(options);
+        let fuse_tonemap =
+            ss == 1 && !use_fxaa && !use_taa && !display_depth && !options.axes && !bar_on && !fs_on && !lens_on;
         let ds_split = opaque_runs.partition_point(|r| !r.double_sided);
         let has_ds_opaque = ds_split < opaque_runs.len();
         let has_cull_opaque = ds_split > 0;
@@ -2585,7 +2589,7 @@ impl WgpuRenderer {
             }
             if !splat_pending.is_empty() {
                 self.splats.ensure_pipeline(d, l);
-                self.splats.set_burning(d, l, !options.burns.is_empty());
+                self.splats.set_variant(d, l, !options.burns.is_empty(), lens_on && crate::lens::moving(options));
             }
             if sky_env.is_some() {
                 p.ensure(d, l, PipeKey::Sky { depth: !blur_sky });
@@ -3509,6 +3513,15 @@ impl WgpuRenderer {
             pass.draw(0..6, 0..arm.count);
         }
 
+        // The finished picture goes to the lens first, if there is one, then to the user's shader, then to `target`.
+        let finished = target;
+        let before_shader = if fs_on { self.final_tex.as_ref().expect("final tex").1.clone() } else { target.clone() };
+        let before_lens = lens_on.then(|| {
+            let lens = self.lens.get_or_insert_with(|| crate::lens::Lens::new(&self.device));
+            lens.target(&self.device, (w, h), format)
+        });
+        let target = before_lens.as_ref().unwrap_or(&before_shader);
+
         // 5. Tone mapping (fused straight into `target` when no AA / overlay / final-shader follows, else via LDR).
         if fuse_tonemap {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3617,7 +3630,7 @@ impl WgpuRenderer {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("final"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: if fs_on { &self.final_tex.as_ref().expect("final tex").1 } else { target },
+                        view: target,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -3631,6 +3644,12 @@ impl WgpuRenderer {
                 pass.set_pipeline(pipes.get(PipeKey::Final { mode, format }));
                 pass.set_bind_group(0, final_bg, &[]);
                 pass.draw(0..3, 0..1);
+            }
+            if let Some(lens) = self.lens.as_mut().filter(|_| lens_on) {
+                let far = if splat_draws.is_empty() { None } else { self.splats.distances() };
+                let depth = &targets.depth.view;
+                let (device, queue) = (&self.device, &self.queue);
+                lens.encode(device, queue, enc, camera, options, &proj, depth, far, &before_shader, opaque_alpha);
             }
             if fs_on {
                 // User final shader: reads the finished image as display-referred values, writes the real target.
@@ -3649,7 +3668,7 @@ impl WgpuRenderer {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("user final shader"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
+                        view: finished,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),

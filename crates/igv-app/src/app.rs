@@ -1707,6 +1707,13 @@ impl ApplicationHandler<AppEvent> for App<'_> {
             }
         } else {
             self.player.tick(&mut self.session, now);
+            // A camera that stands still takes a sharp picture.
+            if self.session.options.motion.take().is_some() {
+                self.dirty = true;
+                if let Some(g) = &self.gfx {
+                    g.window.request_redraw();
+                }
+            }
         }
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
