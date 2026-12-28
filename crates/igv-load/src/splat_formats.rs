@@ -192,6 +192,8 @@ struct PlainLayout {
     stride: usize,
     /// Column of x, y, z, scale_0..2, rot_0..3, opacity, f_dc_0..2.
     cols: [usize; 14],
+    /// The opacity is stored as it is (`opacity_linear`), not as its logit.
+    linear: bool,
     /// Column of `f_rest_0`; the others follow it.
     rest: usize,
     degree: u32,
@@ -216,8 +218,10 @@ fn plain_layout(head: &[u8]) -> Option<PlainLayout> {
     }
     let col = |n: &str| names.iter().position(|x| *x == n);
     let mut cols = [0; 14];
-    let wanted = ["x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3", "opacity"];
-    for (c, n) in cols.iter_mut().zip(wanted.into_iter().chain(["f_dc_0", "f_dc_1", "f_dc_2"])) {
+    let wanted = ["x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"];
+    let linear = col("opacity_linear").is_some();
+    let opacity = if linear { "opacity_linear" } else { "opacity" };
+    for (c, n) in cols.iter_mut().zip(wanted.into_iter().chain([opacity, "f_dc_0", "f_dc_1", "f_dc_2"])) {
         *c = col(n)?;
     }
     let rest = names.iter().filter(|n| n.starts_with("f_rest_")).count();
@@ -226,7 +230,7 @@ fn plain_layout(head: &[u8]) -> Option<PlainLayout> {
     if (0..rest).any(|k| names.get(first + k).is_none_or(|n| *n != format!("f_rest_{k}"))) {
         return None;
     }
-    Some(PlainLayout { data: end, count: count?, stride: names.len() * 4, cols, rest: first, degree })
+    Some(PlainLayout { data: end, count: count?, stride: names.len() * 4, cols, linear, rest: first, degree })
 }
 
 fn plain_ply(bytes: &[u8]) -> Result<SplatData, String> {
@@ -258,11 +262,14 @@ fn plain_ply(bytes: &[u8]) -> Result<SplatData, String> {
             *v = at(i, l.rest + (k % 3) * per + k / 3);
         }
         let c = |k: usize| at(i, l.cols[k]);
+        let scale = std::array::from_fn(|k| c(3 + k).exp().min(1e12));
+        let (opacity, scale) =
+            if l.linear { crate::splats::flat_topped(c(10), scale) } else { (1.0 / (1.0 + (-c(10)).exp()), scale) };
         One {
             pos: std::array::from_fn(|k| (f64::from(c(k)) - origin[k]) as f32),
-            scale: std::array::from_fn(|k| c(3 + k).exp().min(1e12)),
+            scale,
             rot: std::array::from_fn(|k| c(6 + k)),
-            opacity: 1.0 / (1.0 + (-c(10)).exp()),
+            opacity,
             color: std::array::from_fn(|k| 0.5 + C0 * c(11 + k)),
         }
     });
@@ -540,13 +547,9 @@ fn sog(meta: &[u8], file: &(dyn Fn(&str) -> Result<Vec<u8>, String> + Sync)) -> 
                 }
             }
         }
-        One {
-            pos,
-            scale: std::array::from_fn(|k| get(&ts, k, scales[i4 + k]).exp()),
-            rot,
-            color: std::array::from_fn(|k| 0.5 + C0 * get(&tc, k, sh0[i4 + k])),
-            opacity,
-        }
+        let scale = std::array::from_fn(|k| get(&ts, k, scales[i4 + k]).exp());
+        let (opacity, scale) = crate::splats::flat_topped(opacity, scale);
+        One { pos, scale, rot, color: std::array::from_fn(|k| 0.5 + C0 * get(&tc, k, sh0[i4 + k])), opacity }
     }))
 }
 
@@ -868,7 +871,7 @@ pub(crate) fn add_to(scene: &mut Scene, splats: Vec<(SplatData, Vec<DMat4>)>) {
     for (s, worlds) in splats {
         scene.provenance.push(format!("{} Gaussian splats from {KHR} (SH degree {})", s.positions.len(), s.sh_degree));
         let name = s.name.clone();
-        scene.splats.push(s);
+        scene.splats.push(s.into());
         let geometry = Geometry::Splats(scene.splats.len() - 1);
         for w in worlds {
             scene.instances.push(Instance {

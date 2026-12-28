@@ -29,9 +29,17 @@ fn scalar<'a>(c: &'a PointCloud<f64>, name: &str) -> Option<&'a [f64]> {
 
 /// True when the cloud carries the 3DGS property set (positions are always present).
 pub(crate) fn is_gaussian_splat_cloud(c: &PointCloud<f64>) -> bool {
-    ["f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+    ["f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
         .iter()
         .all(|n| scalar(c, n).is_some())
+        && ["opacity", "opacity_linear"].iter().any(|n| scalar(c, n).is_some())
+}
+
+/// Merged splats can have an opacity `a` above 1: they are opaque up to where `a` times the Gaussian falls below 1. The
+/// integral of that is `1 + ln a` times that of a Gaussian of opacity 1, so one with scales that much larger covers
+/// the same.
+pub(crate) fn flat_topped(a: f32, scale: [f32; 3]) -> (f32, [f32; 3]) {
+    if a > 1.0 && a.is_finite() { (1.0, scale.map(|s| s * (1.0 + a.ln()).sqrt())) } else { (a.clamp(0.0, 1.0), scale) }
 }
 
 /// SH degree and per-channel coefficient count from the number of `f_rest_*` columns.
@@ -60,7 +68,8 @@ pub(crate) fn convert_splats(c: &PointCloud<f64>, notes: &mut Vec<String>) -> Op
     }
     let get = |name: &str| scalar(c, name).expect("checked by is_gaussian_splat_cloud");
     let (dc0, dc1, dc2) = (get("f_dc_0"), get("f_dc_1"), get("f_dc_2"));
-    let opacity = get("opacity");
+    let linear = scalar(c, "opacity_linear");
+    let opacity = linear.unwrap_or_else(|| get("opacity"));
     let (s0, s1, s2) = (get("scale_0"), get("scale_1"), get("scale_2"));
     let (r0, r1, r2, r3) = (get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3"));
 
@@ -107,7 +116,12 @@ pub(crate) fn convert_splats(c: &PointCloud<f64>, notes: &mut Vec<String>) -> Op
         let p = &c.positions[i];
         let pos = [(p.c[0] - origin[0]) as f32, (p.c[1] - origin[1]) as f32, (p.c[2] - origin[2]) as f32];
         let mut scale = [s0[i].exp() as f32, s1[i].exp() as f32, s2[i].exp() as f32];
-        let mut op = sigmoid(opacity[i] as f32);
+        let mut op = opacity[i] as f32;
+        if linear.is_some() {
+            (op, scale) = flat_topped(op, scale);
+        } else {
+            op = sigmoid(op);
+        }
         let mut q = [r0[i] as f32, r1[i] as f32, r2[i] as f32, r3[i] as f32];
         let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
         if len.is_finite() && len > 1e-12 {

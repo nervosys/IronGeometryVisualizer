@@ -12,6 +12,7 @@ pub mod boundary;
 pub mod calc;
 pub mod camera;
 pub mod coloring;
+pub mod field;
 pub mod glyphs;
 pub mod lic;
 pub mod options;
@@ -21,6 +22,7 @@ pub mod report;
 pub mod scene;
 pub mod streamlines;
 pub mod text;
+mod timed;
 pub mod volume;
 pub mod volume_render;
 pub mod walk;
@@ -34,11 +36,14 @@ pub use boundary::{BoundaryPlot, BoundarySample, boundary_plot};
 pub use calc::{CalcError, CalcInfo, calculate_mesh, calculate_volume};
 pub use camera::{Camera, Projection, ViewKind, environment_frame};
 pub use coloring::{ColorArray, ColorComponent, ColoringState, ColoringTarget};
+pub use field::{
+    FEATURES as FIELD_FEATURES, FieldLevel, Layer, OCCUPANCY_RES, OCCUPANCY_WORDS, RadianceField, half_to_f32,
+};
 pub use glyphs::{GlyphOptions, GlyphSample, GlyphShape, glyphs_mesh, glyphs_normals, glyphs_volume};
 pub use lic::{Lic, LicOptions, lic_mesh};
 pub use options::{
-    AntiAliasing, BackfaceType, BlendingMode, FLOW_ARRAYS, InteractionStyle, PointSprites, RenderOptions, ToneMapping,
-    UpAxis, parse_srgb_color, srgb_to_linear, step_light_intensity,
+    AntiAliasing, BackfaceType, BlendingMode, Burn, FLOW_ARRAYS, InteractionStyle, Motion, PointSprites, RenderOptions,
+    ToneMapping, UpAxis, parse_srgb_color, srgb_to_linear, step_light_intensity,
 };
 pub use pathlines::{ParticleStop, PathOptions, Pathlines, TraceMode, pathlines};
 pub use probe::{
@@ -47,7 +52,7 @@ pub use probe::{
 pub use report::{FieldReport, PatchReport, mean_difference, patch_report};
 pub use scene::{
     Aabb, AlphaMode, Annotation, Geometry, Instance, Light, LightKind, MeshData, PbrMaterial, PointData, ScalarArray,
-    ScalarLocation, Scene, SplatData, Texture, TextureTransforms, UvTransform, mul_affine2, parse_transform2d,
+    ScalarLocation, Scene, SplatData, Sweep, Texture, TextureTransforms, UvTransform, mul_affine2, parse_transform2d,
 };
 pub use streamlines::{
     Seeds, StopReason, StreamDirection, StreamInfo, StreamOptions, Streamlines, field_lines, patch_seeds, streamlines,
@@ -144,6 +149,9 @@ pub trait RenderBackend {
     fn apply_final_shader(&mut self, _image: &Image, _source: &str, _time: f32) -> Option<Result<Image, RenderError>> {
         None
     }
+    /// Write what later runs reuse (compiled pipelines) to disk now. Called before a process that ends without
+    /// dropping its backends.
+    fn save_caches(&mut self) {}
 }
 
 /// Errors returned when loading files.

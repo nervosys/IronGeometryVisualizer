@@ -131,6 +131,7 @@ impl Session {
     /// pipeline, move the clock to the new snapshot and grow a union colouring range.
     pub(crate) fn after_load(&mut self, stats: Option<&mut Value>) {
         self.load_epoch += 1;
+        self.time_points();
         let report = self.apply_filters();
         let tl = self.timeline();
         let current = self.groups.current();
@@ -144,7 +145,13 @@ impl Session {
     /// After a scene was installed from a background load.
     pub(crate) fn after_install(&mut self) {
         self.load_epoch += 1;
+        self.time_points();
         self.refresh_union(true);
+    }
+
+    /// With `point_history`, clouds with a time per point play as recordings do. A file series keeps its own clock.
+    pub(crate) fn time_points(&mut self) -> bool {
+        self.options.point_history.is_some() && self.timeline().len() < 2 && self.scene.sweep_by_time()
     }
 
     pub(crate) fn list_filters(&self) -> Value {

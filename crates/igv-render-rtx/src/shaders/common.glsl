@@ -25,8 +25,8 @@ struct InstInfo {
     uint flags;
     uint lightBase;   // first emissive triangle index, or 0xFFFFFFFF if the instance is not light-sampled
     uint pointBase;   // first AABB / colour index for point sets
-    uint pad0;
-    uint pad1;
+    uint shownFirst;  // points drawn, counted from pointBase
+    uint shownEnd;
 };
 
 struct Material {

@@ -1176,6 +1176,7 @@ fn load_point_data_grid(
         normals: None,
         colors: None,
         scalars: Vec::new(),
+        sweeps: Vec::new(),
     });
     scene.instances.push(Instance {
         name: grid_name.to_string(),
@@ -1289,6 +1290,7 @@ pub(crate) fn load(
                 Geometry::Mesh(i) => Geometry::Mesh(mesh_base + i),
                 Geometry::Points(i) => Geometry::Points(pt_base + i),
                 Geometry::Splats(i) => Geometry::Splats(i),
+                Geometry::Field(i) => Geometry::Field(i),
             };
             inst.material = inst.material.map(|m| mat_base + m);
             inst.source_id = combined.instances.len() as u64 + 1;

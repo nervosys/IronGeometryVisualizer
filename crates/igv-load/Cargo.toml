@@ -18,6 +18,7 @@ rayon.workspace = true
 memmap2 = "0.9"
 roxmltree = "0.21"
 flate2 = "1.1"
+half = "2"
 lzma-rs = "0.3"
 # LASzip decompression for `.laz` (pure Rust port of LASzip).
 laz = { version = "0.14", features = ["parallel"] }
@@ -43,7 +44,7 @@ spz = ["igc-formats/spz"]
 draco = ["dep:draco-core"]
 # E57 laser scans.
 e57 = ["dep:e57"]
-# ROS recordings (MCAP and ROS 1 bags).
+# ROS recordings (MCAP, ROS 2 .db3 and ROS 1 bags).
 ros = ["dep:bzip2-rs", "dep:lz4_flex", "dep:ruzstd"]
 # Native CAD formats via cadmpeg (SolidWorks, CATIA, NX, Creo, Inventor, Fusion 360, Rhino, FreeCAD, IGES, ACIS,
 # binary USD). Large: see bench/out/results.md for its cost in binary size.

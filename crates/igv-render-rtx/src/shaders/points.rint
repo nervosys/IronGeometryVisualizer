@@ -3,7 +3,10 @@
 #include "common.glsl"
 // Point sets are AABB primitives; each is rendered as a sphere inscribed in its box.
 void main() {
-    uint base = insts[gl_InstanceCustomIndexEXT].pointBase + uint(gl_PrimitiveID);
+    InstInfo ii = insts[gl_InstanceCustomIndexEXT];
+    uint i = uint(gl_PrimitiveID);
+    if (i < ii.shownFirst || i >= ii.shownEnd) return;
+    uint base = ii.pointBase + i;
     vec3 mn = vec3(aabbs[base * 6u], aabbs[base * 6u + 1u], aabbs[base * 6u + 2u]);
     vec3 mx = vec3(aabbs[base * 6u + 3u], aabbs[base * 6u + 4u], aabbs[base * 6u + 5u]);
     vec3 c = 0.5 * (mn + mx);

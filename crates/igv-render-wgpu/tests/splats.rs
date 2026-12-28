@@ -241,17 +241,17 @@ fn rendering_is_deterministic_and_the_sort_is_stable() {
         let b = render(r, &scene.clone(), &cam, &o);
         assert_eq!(a.image.hash(), b.image.hash());
         save_png("splat_grid", &a.image);
-        // The CPU order itself: equal depths keep index order, farthest first.
+        // The CPU order itself: equal depths keep index order, nearest first.
         let sd = splat_data(&list, 0);
         let order = igv_render_wgpu::__splat_order(&sd, [0.0, 0.0, 1.0, -4.0], false);
         assert_eq!(order.len(), list.len());
         assert!(order.windows(2).all(|w| w[0] < w[1]), "ties go to the lower index");
-        // Moving some splats nearer pulls them to the end of the order.
+        // Moving some splats nearer pulls them to the start of the order.
         let mut sd2 = sd.clone();
         sd2.positions[5][2] = 1.0;
         sd2.positions[900][2] = 2.0;
         let order = igv_render_wgpu::__splat_order(&sd2, [0.0, 0.0, 1.0, -4.0], false);
-        assert_eq!(&order[order.len() - 2..], &[5, 900]);
+        assert_eq!(&order[..2], &[900, 5]);
     });
 }
 
@@ -403,6 +403,153 @@ fn splats_blend_in_display_values() {
             let img = igv_scene::RenderBackend::render(r, &scene, &camera, &options).unwrap().image;
             let p = &img.rgba8[(32 * 65 + 32) * 4..][..4];
             assert!(p[0].abs_diff(want[0]) <= 2 && p[3].abs_diff(want[1]) <= 2, "{background:?}: {p:?}");
+        }
+    });
+}
+
+/// A large set is drawn nearest first in slices, and what is opaque already hides the rest: a wall covers what is behind
+/// it and nothing beside it, whichever way the splats are sorted.
+#[test]
+fn slices_hide_only_what_is_covered() {
+    with_renderer(|r| {
+        let mut list = Vec::new();
+        // Ten layers of red on the left, then thirty of green everywhere.
+        for layer in 0..40 {
+            let red = layer < 10;
+            for i in 0..60 {
+                for j in 0..60 {
+                    let x = (i as f32 - 30.0) * 0.1;
+                    if red && x > 0.0 {
+                        continue;
+                    }
+                    let pos = [x, (j as f32 - 30.0) * 0.1, -0.02 * layer as f32];
+                    let mut s = S::new(pos, 0.06, if red { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
+                    s.opacity = 0.8;
+                    list.push(s);
+                }
+            }
+        }
+        assert!(list.len() > 100_000, "enough for slices");
+        let scene = scene_of(&list, 0);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = opts(320, 320);
+        o.anti_aliasing = igv_scene::AntiAliasing::None;
+        let gpu = render(r, &scene, &cam, &o).image;
+        r.set_splat_gpu_sort(false);
+        let cpu = render(r, &scene, &cam, &o).image;
+        r.set_splat_gpu_sort(true);
+        for img in [&gpu, &cpu] {
+            for y in (100..220).step_by(7) {
+                assert_eq!(pixel(img, 120, y)[..3], [255, 0, 0], "wall at {y}");
+                assert_eq!(pixel(img, 200, y)[..3], [0, 255, 0], "beside it at {y}");
+            }
+        }
+        let off = gpu.rgba8.iter().zip(&cpu.rgba8).map(|(a, b)| a.abs_diff(*b)).max();
+        // The slices differ, as only the GPU leaves out what is off screen, so a pixel may close at another point:
+        // less than one hundredth from the end.
+        assert!(off <= Some(3), "GPU and CPU sort differ by {off:?}");
+        save_png("splat_slices", &gpu);
+    });
+}
+
+/// A burning wall turns into sparse embers and is itself again at the end; what is out of reach never changes.
+#[test]
+fn splats_burn_down_and_come_back() {
+    with_renderer(|r| {
+        let wall = (0..60).flat_map(|i| (0..60).map(move |j| [(i as f32 - 30.0) * 0.1, (j as f32 - 30.0) * 0.1, 0.0]));
+        let scene = scene_of(&wall.map(|p| S::new(p, 0.08, [0.8, 0.8, 0.8])).collect::<Vec<_>>(), 0);
+        let cam = camera_at([0.0; 3], 5.0);
+        let mut o = opts(200, 200);
+        o.anti_aliasing = igv_scene::AntiAliasing::None;
+        o.background = [0.0, 0.0, 0.0, 1.0];
+        let mut at = |age: Option<f32>| {
+            let burn = |age| igv_scene::Burn { at: [0.0; 3], up: [0.0, 1.0, 0.0], reach: 1.0, age };
+            o.burns = age.map(burn).into_iter().collect();
+            render(r, &scene, &cam, &o).image
+        };
+        let mean = |img: &igv_scene::Image| {
+            let sum: u32 = (90..110)
+                .flat_map(|y| (90..110).map(move |x| (x, y)))
+                .map(|(x, y)| u32::from(pixel(img, x, y)[1]))
+                .sum();
+            sum / 400
+        };
+        let whole = at(None);
+        let embers = at(Some(3.5));
+        assert!(mean(&whole) > 180 && mean(&embers) < 60, "{} then {}", mean(&whole), mean(&embers));
+        assert_eq!(pixel(&embers, 20, 100), pixel(&whole, 20, 100), "out of reach");
+        let after = at(Some(igv_scene::Burn::DURATION));
+        let off = whole.rgba8.iter().zip(&after.rgba8).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(off <= Some(1), "not itself again: {off:?}");
+    });
+}
+
+/// Motion blur follows distance: a near splat smears as far as the camera makes it move, a far one stays.
+#[test]
+fn motion_blurs_near_splats_more_than_far_ones() {
+    with_renderer(|r| {
+        let near = S::new([-0.5, 0.0, 0.0], 0.05, [1.0, 1.0, 1.0]);
+        let far = S::new([60.0, 0.0, -200.0], 1.5, [1.0, 1.0, 1.0]);
+        let scene = scene_of(&[near, far], 0);
+        let cam = camera_at([0.0; 3], 4.0);
+        let mut o = opts(400, 200);
+        o.anti_aliasing = igv_scene::AntiAliasing::None;
+        o.background = [0.0, 0.0, 0.0, 1.0];
+        let lit = |img: &Image, xs: std::ops::Range<u32>| {
+            let on: Vec<u32> = xs.filter(|&x| pixel(img, x, 100)[1] > 40).collect();
+            (on.first().copied().unwrap_or(0), on.len() as u32)
+        };
+        let sharp = render(r, &scene, &cam, &o).image;
+        // The camera came 0.4 from the right, so things moved right; the shutter is open for half that time.
+        let from = Camera { eye: [0.4, 0.0, 4.0], target: [0.4, 0.0, 0.0], ..cam };
+        o.motion = Some(igv_scene::Motion { from, exposure: 0.5, readout: 0.0 });
+        let blurred = render(r, &scene, &cam, &o).image;
+        let (a, b) = (lit(&sharp, 0..200), lit(&blurred, 0..200));
+        let (c, d) = (lit(&sharp, 200..400), lit(&blurred, 200..400));
+        assert!(a.1 > 4 && c.1 > 2, "both are seen: {a:?} {c:?}");
+        assert!(b.1 > a.1 + 4, "near: {a:?} then {b:?}");
+        assert!(d.1.abs_diff(c.1) <= 1 && d.0.abs_diff(c.0) <= 1, "far: {c:?} then {d:?}");
+        // At rest nothing is blurred.
+        o.motion = Some(igv_scene::Motion { from: cam, exposure: 0.5, readout: 0.5 });
+        let still = render(r, &scene, &cam, &o).image;
+        let off = sharp.rgba8.iter().zip(&still.rgba8).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(off <= Some(1), "{off:?}");
+    });
+}
+
+/// Frames of a sequence, equal in everything a cheap comparison would look at but not in content, are each drawn as
+/// themselves, and a frame that comes round again is not uploaded again.
+#[test]
+fn a_sequence_that_loops_uploads_each_frame_once() {
+    with_renderer(|r| {
+        let camera = Camera { eye: [0.0, 0.0, 6.0], ..Default::default() };
+        let options = opts(96, 96);
+        // The order front to back differs from frame to frame, so an order kept from another frame would show.
+        let frame = |k: usize| {
+            let list: Vec<S> = (0..300)
+                .map(|i| {
+                    let z = ((i * 7 + k * 101) % 300) as f32 / 150.0 - 1.0;
+                    let color = [(i % 3 == 0) as u8 as f32, (i % 3 == 1) as u8 as f32, (i % 3 == 2) as u8 as f32];
+                    S::new([(i % 17) as f32 / 10.0 - 0.8, (i % 13) as f32 / 8.0 - 0.8, z], 0.12, color)
+                })
+                .collect();
+            scene_of(&list, 0)
+        };
+        let frames: Vec<Scene> = (0..4).map(frame).collect();
+        let first: Vec<Image> = frames.iter().map(|s| render(r, s, &camera, &options).image).collect();
+        assert!(diff_pixels(&first[0], &first[1]) > 100, "the frames differ");
+        let uploads = r.__splat_uploads();
+        for _ in 0..2 {
+            for (s, want) in frames.iter().zip(&first) {
+                // As a load from memory does: another scene around the same data.
+                assert_eq!(diff_pixels(&render(r, &s.clone(), &camera, &options).image, want), 0);
+            }
+        }
+        assert_eq!(r.__splat_uploads(), uploads);
+        // Data that is gone may be replaced by other data at the same address.
+        drop(frames);
+        for k in [2, 0, 3, 1] {
+            assert_eq!(diff_pixels(&render(r, &frame(k), &camera, &options).image, &first[k]), 0, "frame {k}");
         }
     });
 }

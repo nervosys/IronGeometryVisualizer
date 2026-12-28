@@ -218,6 +218,8 @@ struct App<'a> {
     final_animating: bool,
     /// Animated flow dashes are on: (when they were turned on, `flow_time` then). Frames are redrawn continuously.
     flow_since: Option<(Instant, f32)>,
+    /// Splats are burning: when their ages were last advanced.
+    burn_since: Option<Instant>,
     // pointer
     was_down: bool,
     drag_ok: bool,
@@ -225,6 +227,10 @@ struct App<'a> {
     // playback
     player: Player,
     next_tick: Instant,
+    /// Refresh rate of the display the window is on, in Hz.
+    display_rate: Option<f64>,
+    /// When frames were presented, for the `IGV_TIMING` summary.
+    presented: Vec<Instant>,
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -302,12 +308,15 @@ impl<'a> App<'a> {
             final_since: None,
             final_animating: false,
             flow_since: None,
+            burn_since: None,
             fps: 0.0,
             was_down: false,
             drag_ok: false,
             scrolled_this_frame: false,
             player: Player::default(),
             next_tick: now,
+            display_rate: None,
+            presented: Vec::new(),
         }
     }
 
@@ -590,6 +599,24 @@ impl<'a> App<'a> {
         if std::env::var_os("IGV_TIMING").is_some() {
             let ms = self.started.elapsed().as_secs_f64() * 1000.0;
             eprintln!("igv: {stage} {ms:.0} ms after event loop start");
+        }
+    }
+
+    /// Print the intervals between rendered frames, every 120 frames.
+    fn frame_timing(&mut self) {
+        self.presented.push(Instant::now());
+        if self.presented.len() > 120 {
+            let mut ms: Vec<f64> = self.presented.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1e3).collect();
+            ms.sort_by(f64::total_cmp);
+            let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+            eprintln!(
+                "igv: frame intervals: {:.1} fps, median {:.1} ms, 95% {:.1} ms, longest {:.1} ms",
+                1e3 / mean,
+                ms[60],
+                ms[114],
+                ms[119]
+            );
+            self.presented.clear();
         }
     }
 
@@ -894,6 +921,11 @@ impl<'a> App<'a> {
             } else {
                 None
             },
+            click: if i.pointer.button_clicked(egui::PointerButton::Primary) {
+                i.pointer.interact_pos().map(|p| (p.x, p.y))
+            } else {
+                None
+            },
             middle_click: if i.pointer.button_clicked(egui::PointerButton::Middle) {
                 i.pointer.interact_pos().map(|p| (p.x, p.y))
             } else {
@@ -916,6 +948,7 @@ impl<'a> App<'a> {
         }
         if over_ui {
             pf.scroll_y = 0.0;
+            pf.click = None;
             pf.double_click = None;
             pf.middle_click = None;
         }
@@ -1059,6 +1092,7 @@ impl<'a> App<'a> {
                         igv_scene::Geometry::Points(pi) => {
                             s.points.get(pi).map_or_else(|| "points".into(), |p| format!("{} pts", p.positions.len()))
                         }
+                        igv_scene::Geometry::Field(_) => "radiance field".into(),
                         igv_scene::Geometry::Splats(si) => {
                             s.splats.get(si).map_or_else(|| "splats".into(), |sp| format!("{} splats", sp.len()))
                         }
@@ -1120,6 +1154,21 @@ impl<'a> App<'a> {
         true
     }
 
+    /// Let burning splats burn on, paused or not, and end those that are over. True when that changes the picture.
+    fn update_burns(&mut self) -> bool {
+        let burns = &mut self.session.options.burns;
+        if burns.is_empty() {
+            self.burn_since = None;
+            return false;
+        }
+        let now = Instant::now();
+        let dt = self.burn_since.map_or(0.0, |t| (now - t).as_secs_f32());
+        burns.iter_mut().for_each(|b| b.age += dt);
+        burns.retain(|b| b.age < igv_scene::Burn::DURATION);
+        self.burn_since = (!burns.is_empty()).then_some(now);
+        true
+    }
+
     /// Prepare and present the 3D scene + egui overlay in one command encoder and one `queue.submit`.
     /// During active camera motion or animation, raster frames render straight onto the swapchain texture
     /// (skipping `scene_tex` and the fullscreen blit pass); idle UI redraws reuse `scene_tex`.
@@ -1134,7 +1183,8 @@ impl<'a> App<'a> {
         self.session.options.width = g.config.width;
         self.session.options.height = g.config.height;
         let flowing = self.update_flow_time();
-        let animating = self.update_final_shader_time() || flowing;
+        let burning = self.update_burns();
+        let animating = self.update_final_shader_time() || flowing || burning;
         let taa_more = !self.session.options.raytracing && g.renderer.taa_converging();
 
         if !self.session.options.raytracing {
@@ -1213,7 +1263,7 @@ impl<'a> App<'a> {
             std::borrow::Cow::Borrowed(&self.session.options)
         };
         let has_grid_refl = frame_options.grid && frame_options.grid_reflection > 0.0;
-        let changed = self.dirty || animating || taa_more;
+        let changed = self.dirty || animating || taa_more || (!rtx_handled && g.renderer.field_refining());
         let interactive_motion = self.drag_ok || self.scrolled_this_frame || animating || taa_more;
         let cache_missing = g.scene_tex.as_ref().is_none_or(|t| t.width != w || t.height != h);
 
@@ -1402,6 +1452,9 @@ impl<'a> App<'a> {
         g.egui_state.handle_platform_output(&g.window, out.platform_output);
         self.render_and_present(g, &ctx, out.shapes, &out.textures_delta, out.pixels_per_point);
 
+        if rendered && std::env::var_os("IGV_TIMING").is_some() {
+            self.frame_timing();
+        }
         if !self.first_frame_done {
             self.first_frame_done = true;
             let ms = self.started.elapsed().as_secs_f64() * 1000.0;
@@ -1412,7 +1465,8 @@ impl<'a> App<'a> {
         }
         let animating = self.final_animating
             || self.flow_since.is_some()
-            || (!self.session.options.raytracing && g.renderer.taa_converging());
+            || self.burn_since.is_some()
+            || (!self.session.options.raytracing && (g.renderer.taa_converging() || g.renderer.field_refining()));
         if repaint.is_zero() || animating || (rendered && (self.ui.info || self.session.options.fps)) {
             g.window.request_redraw();
         } else if repaint < Duration::from_secs(3600) {
@@ -1619,6 +1673,11 @@ impl ApplicationHandler<AppEvent> for App<'_> {
         let now = Instant::now();
         if now >= self.next_poll {
             self.next_poll = now + WATCH_PERIOD;
+            self.display_rate = self
+                .gfx
+                .as_ref()
+                .and_then(|g| g.window.current_monitor()?.refresh_rate_millihertz())
+                .map(|r| f64::from(r) / 1e3);
             self.poll_files();
             if !self.queue.is_empty() && !self.working {
                 self.pump_queue(el);
@@ -1639,7 +1698,8 @@ impl ApplicationHandler<AppEvent> for App<'_> {
         }
         if self.session.playback.playing {
             if now >= self.next_tick {
-                self.next_tick = now + Player::period(&self.session);
+                let period = Player::period(&self.session, self.display_rate);
+                self.next_tick = Player::next_tick(self.next_tick, now, period);
                 self.tick_playback(now);
             }
             if self.session.playback.playing {
@@ -1647,6 +1707,13 @@ impl ApplicationHandler<AppEvent> for App<'_> {
             }
         } else {
             self.player.tick(&mut self.session, now);
+            // A camera that stands still takes a sharp picture.
+            if self.session.options.motion.take().is_some() {
+                self.dirty = true;
+                if let Some(g) = &self.gfx {
+                    g.window.request_redraw();
+                }
+            }
         }
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

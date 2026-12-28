@@ -5,6 +5,33 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Start-up
+
+- On Windows, `igv` starts sooner: libraries that only some features need are loaded when first used, so commands that
+  draw nothing (`--version`, errors) take about 15 ms instead of 70 ms.
+- A PC with an NVIDIA card and a second GPU no longer starts the second one's Vulkan driver to write a picture. Set
+  `VK_LOADER_DRIVERS_SELECT` to choose the drivers yourself.
+- After `--output` or `--reference` the process ends at once instead of unloading the graphics driver.
+
+### Sequences
+
+- Playing or exporting a file sequence reads the next four files in the background and keeps those it has read, up to
+  2 GB, so a loop that fits reads each file once.
+- Gaussian splat sequences: frames stay on the GPU, up to 2 GB, and are not uploaded again when they come round.
+
+### Radiance fields
+
+- `.ingp` snapshots of instant-ngp (NeRF) load and render on any GPU wgpu runs on; no CUDA is needed. They open at the
+  view they were saved with, and every training image is a camera (`--camera-index`). Meshes and fields cover each
+  other. In the window the field is drawn coarsely while the view changes and sharpens when it rests.
+
+### Gaussian splats
+
+- `--output=scene/lod-meta.json` writes a splat scene as chunked SOG: files by place and by level of detail, for web
+  viewers that stream large scenes. The levels are made on the way, by merging neighbouring splats.
+- `.ply` files with `opacity_linear` (splat-transform writes them after `--decimate`) load as splats; they came up as
+  points. Opacities above 1, also in SOG version 3, are no longer cut off: the splat is enlarged to cover the same.
+
 ### Mobile app
 
 - `mobile/` is an Expo app for Android and iOS on the same Rust engine: `crates/igv-mobile` draws into the native view
@@ -25,6 +52,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
   way, with optional steps. It plays on the timeline and exports with `{frame}`.
 - `--shutter`, `--rolling-shutter` and `--shutter-samples` expose exported frames as a camera would, averaging real
   renders in linear light.
+- `--phone-camera` films a walk as a phone does, live in the window and in exports: motion blur, rolling shutter and
+  `--lens` (distortion, colour fringes, glow, darker corners, grain). `--shutter` and `--rolling-shutter` now work in
+  the window too.
+- Click the picture during a walk (or with `--burn-on-click`) and the splats burn down from there: outlines, then
+  embers, and after five seconds they come back. The walk goes on meanwhile. Command `burn`; Home restarts the walk.
+- The window plays camera walks and other animations at the display's rate instead of 30 frames a second, unless
+  `--frame-rate` says otherwise.
 - Animations that move only the camera no longer re-hash the scene or upload it again for each frame.
 
 ### Formats
@@ -39,9 +73,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - `.laz` (LASzip-compressed LAS, and COPC, which is LAZ) is read natively with the pure-Rust `laz` crate, decompressing
   chunks in parallel.
 - LAS and LAZ GPS time is a `GpsTime` scalar for colouring, in seconds since the first return.
+- `--point-history=SECONDS` also plays clouds with a time per point (LAS, LAZ, SBET), in the order they were measured.
 - E57 laser scans (`.e57`) load, each scan as its own cloud in its registered place, with colour and intensity.
-- ROS recordings load: MCAP (`.mcap`) and ROS 1 bags (`.bag`), with lz4, zstd or bz2 chunks. Poses and odometry become
-  trajectories on the timeline; point clouds and laser scans are placed by the recorded TF tree into one map.
+- ROS recordings load: MCAP (`.mcap`), ROS 2 SQLite files (`.db3`) and ROS 1 bags (`.bag`), with lz4, zstd or bz2 chunks. Poses and odometry become
+  trajectories on the timeline; point clouds and laser scans are placed by the recorded TF tree into one map, or play
+  sweep by sweep with `--point-history=SECONDS` (0 = only the newest sweep).
+- ROS recordings show their robot, moving as it did: from a `robot_description` topic, or from `<recording>.urdf` or
+  `robot.urdf` beside the file. TF places it; joint states, or else TF, move its joints.
+- Playing an animation that only moves things no longer uploads the scene to the GPU again for every frame.
 - SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP sparse models and NeRF `transforms.json`
   camera rigs load as geometry, with poses on the timeline; so do KITTI and nuScenes Velodyne sweeps (`.bin`).
 - URDF robots load with their meshes and joints. A joint log beside the file (`<robot>.csv`) drives the robot;
@@ -55,6 +94,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Rendering
 
+- Large splat scenes draw 9% faster at 1080p and 4% at 2160p: near splats go first, and what they cover is skipped.
+  Only splats in view are sorted, which halves the sort when much of a scene is out of view.
 - Gaussian splats blend in sRGB values, as they do in training, instead of linear light. Scans were too light and hazy.
 - `--output=scene.sog` writes Gaussian splats as PlayCanvas SOG, from any splat format igv reads. No GPU needed: 5 million
   splats take about 15 s, where `splat-transform` takes 77 s with one, for a file of nearly the same size (+1.4%) and accuracy.

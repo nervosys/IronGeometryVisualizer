@@ -94,7 +94,12 @@ Slices, clips, iso-surfaces, contours, glyphs, streamlines, LIC and calculated f
 joins a filter pipeline that runs again on every snapshot you load (`list_filters`, `remove_filter`,
 `clear_filters`; give a command `"persist": false` to apply it once). Space plays the snapshots over solver time
 and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of solver time.
-`--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
+`--animation-autoplay`, `--animation-speed-factor`, `--animation-time`, `--animation-progress` and `--frame-rate` work as in F3D, except that the window plays animations and camera walks at the display's rate unless `--frame-rate` is given; `{frame}` / `{frame:W}` in `--output` exports the snapshot sequence as PNGs.
+
+A folder or pattern of files is a sequence too, one file per frame at `--frame-rate`: `igv capture/` or
+`igv capture/frame_*.ply` plays a Gaussian splat capture that moves (4D). The next files are read in the background
+while the current one shows, and frames already read stay in memory (up to 2 GB, and as much on the GPU), so a loop
+that fits reads and uploads each frame once.
 
 `--camera-walk=walk.json` walks the camera through any scene, on the same timeline:
 
@@ -107,6 +112,16 @@ and Ctrl+Shift+Space plays them backward; at speed 1, one second is one unit of 
 Only `waypoints` is required. `speed` is in scene units per second; `steps` adds the movement of someone walking (0
 glides). `--shutter=0.0125 --rolling-shutter=0.016` give exported frames motion blur and the slant of a phone's sensor,
 from `--shutter-samples` (16) real renders per frame.
+
+`--phone-camera` films the walk as a phone would, live in the window too: `--shutter=0.0125 --rolling-shutter=0.016`
+and `--lens=1` (distortion, colour fringes, glow, darker corners, grain; 0 to 1). In the window one picture is blurred by
+how the camera moves and how far away things are, instead of averaging several.
+
+In the window, Space pauses the walk and Home restarts it. Click the picture and the Gaussian splats burn down from that
+point: they turn into the outlines of their own ellipses and then into rising embers, and after five seconds they come
+back. The walk goes on meanwhile. `--burn-on-click` does the same in any splat scene, and the command `burn` with an
+`age` renders one moment of it.
+
 `--coloring-range-mode=union` keeps one colour range over the snapshots (`coloring_range` with `scan` computes it
 at once).
 
@@ -141,8 +156,13 @@ RTX shaders are compiled with `glslc` from the Vulkan
 SDK when present; precompiled SPIR-V is committed as a fallback.
 
 Beyond F3D's formats, every build also reads SLAM and VIO trajectories (TUM, KITTI, EuRoC), g2o pose graphs, COLMAP
-sparse models, NeRF `transforms.json` camera rigs, Velodyne sweeps, URDF robots (with CSV joint logs), and Gaussian
-splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`. `igv scan.ply --output=scan.sog` writes any of them as SOG.
+sparse models, NeRF `transforms.json` camera rigs, trained instant-ngp fields (`.ingp`, drawn by the wgpu backend), Velodyne sweeps, URDF robots (with CSV joint logs), and Gaussian
+splats in `.ksplat`, PlayCanvas SOG and compressed `.ply`, and glTF `KHR_gaussian_splatting`. `igv scan.ply --output=scan.sog` writes any of them as SOG, and
+`--output=scene/lod-meta.json` as chunked SOG with five levels of detail, which PlayCanvas viewers stream.
+ROS recordings (`.mcap`, `.db3`, `.bag`) show their lidar sweeps as one map; `igv drive.bag --point-history=2 --point-size=2` plays them, with the
+last two seconds of points in view. The robot is drawn when the recording describes it (`robot_description`) or a `robot.urdf`
+lies beside it. LAS and LAZ files with GPS time play the same way: `igv flight.laz --point-history=5` shows the last five
+seconds of the survey.
 
 `scripts/package.ps1` (PowerShell 7, also on Linux) builds a release and packages it with the licences: a `.zip` on
 Windows, a `.tar.gz` elsewhere, each with a SHA-256 file.
@@ -170,14 +190,16 @@ Numbers are from a desktop with two RTX 3090 Ti GPUs. See `bench/out/results.md`
 
 | | |
 |---|---|
-| Binary size | 26 MB lean, about 140 MB with native CAD (F3D 4.0 install: 190 MB); release zip 11 MB lean |
+| Binary size | 31 MB with window and ray tracing, about 140 MB with native CAD (F3D 4.0 install: 190 MB); release zip 11 MB lean |
 | Load a 1M-triangle binary STL | ~200 ms |
 | Raster, 1M triangles, 1920x1080 | ~4 ms/frame (10M: ~12 ms/frame) |
 | Path tracing, 1M triangles, 1920x1080 | ~3 ms per sample per pixel |
 | Path tracer white furnace (diffuse, metal, glass) | 0.500 / 0.500 / 0.503 against 0.5 expected |
 | Gaussian splats, 1M, wgpu | about 9 ms/frame (GPU radix sort) |
-| Cold start to PNG vs F3D 4.0, small and medium models | 0.66-0.85x F3D time |
-| Large models vs F3D 4.0 (4M to 20M triangles) | 0.4-0.8x time, 0.35-0.53x memory. Re-benchmark pending |
+| Walk through 5M Gaussian splats, 1920x1080 | 60 fps, the limit of the display, also with `--phone-camera` |
+| Cold start to PNG vs F3D 4.0.1, up to 0.4M triangles | 0.72-0.73x F3D time, 0.94-1.01x memory |
+| 4M triangles vs F3D 4.0.1 | 0.51 s against 0.98 s, 344 MB against 700 MB |
+| 20M triangles vs F3D 4.0.1 | 0.85 s against 2.49 s, 0.84 GB against 2.70 GB |
 
 ## Known gaps
 

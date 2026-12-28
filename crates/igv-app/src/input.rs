@@ -140,6 +140,7 @@ pub fn key_action(key: Key, mods: Modifiers, c: &KeyContext) -> Option<Action> {
         Key::F => set(json!({"hdri_ambient": !o.hdri_ambient})),
         Key::J => set(json!({"hdri_skybox": !o.hdri_skybox})),
         Key::F11 => Some(Action::Fullscreen),
+        Key::Home => cmd("jump_to_frame", json!({"frame": 0})),
         Key::O => cmd("cycle_point_sprites", json!({})),
         Key::K => cmd("cycle_interactor_style", json!({})),
         Key::L if mods.shift => cmd("decrease_light_intensity", json!({})),
@@ -180,6 +181,8 @@ pub struct PointerFrame {
     pub pos: Option<(f32, f32)>,
     /// Double click position in points.
     pub double_click: Option<(f32, f32)>,
+    /// Position of a left click (press and release without a drag) in points.
+    pub click: Option<(f32, f32)>,
     /// Position of a middle click (press and release without a drag) in points.
     pub middle_click: Option<(f32, f32)>,
     /// Viewport size in points.
@@ -232,11 +235,13 @@ pub struct PointerMode {
     pub style: InteractionStyle,
     /// F3D `--invert-zoom`: invert the right-button zoom drag.
     pub invert_zoom: bool,
+    /// Clicks set gaussian splats on fire.
+    pub burn: bool,
 }
 
 impl PointerMode {
     pub fn from_options(o: &RenderOptions) -> Self {
-        Self { style: o.interaction_style, invert_zoom: o.invert_zoom }
+        Self { style: o.interaction_style, invert_zoom: o.invert_zoom, burn: o.burn_on_click }
     }
 }
 
@@ -278,6 +283,12 @@ pub fn pointer_actions(p: &PointerFrame, mode: &PointerMode) -> Vec<Action> {
     }
     if p.scroll_y != 0.0 {
         out.extend(cmd("zoom", zoom_params(p, (f64::from(p.scroll_y) * ZOOM_PER_SCROLL).exp())));
+    }
+    if let Some((x, y)) = p.click.filter(|_| mode.burn) {
+        out.extend(cmd(
+            "burn",
+            json!({"u": (f64::from(x) / w).clamp(0.0, 1.0), "v": (f64::from(y) / h).clamp(0.0, 1.0)}),
+        ));
     }
     if let Some((x, y)) = p.double_click {
         out.extend(cmd(
@@ -342,6 +353,8 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Shift+V", "Cycle verbosity"),
     ("Left / Right", "Previous / next file group (Ctrl keeps the camera)"),
     ("Space", "Play / pause animation or snapshots (Ctrl+Shift+Space: backward)"),
+    ("Home", "Back to the start of the animation or snapshots"),
+    ("Click", "Burn gaussian splats down to embers (camera walks, or --burn-on-click)"),
     ("W", "Cycle document animations (0..N, all, none)"),
     ("Up", "Reload"),
     ("Down", "Add the directories of the loaded files, reload"),
@@ -415,6 +428,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("Others", "Ctrl+Right", "Load the next file group, keeping the camera"),
     ("Others", "Space", "Play the animation (snapshot groups) if any"),
     ("Others", "Ctrl+Shift+Space", "Play the animation backward if any"),
+    ("Others", "Home", "Go back to the start of the animation (igv)"),
     ("Others", "Up", "Reload the current file group"),
     ("Others", "Down", "Add the directories of the loaded files and reload"),
     ("Others", "F11", "Toggle full screen"),
@@ -617,6 +631,12 @@ mod tests {
             click,
             vec![Action::Command { name: "center_camera", params: json!({"u": 0.25, "v": 0.25, "depth": false}) }]
         );
+        let left = PointerFrame { click: Some((200.0, 150.0)), ..base() };
+        assert!(pointer_actions_d(&left).is_empty(), "clicks burn only when asked to");
+        assert_eq!(
+            pointer_actions(&left, &PointerMode { burn: true, ..Default::default() }),
+            vec![Action::Command { name: "burn", params: json!({"u": 0.25, "v": 0.25}) }]
+        );
         let shift = pointer_actions_d(&PointerFrame { middle_click: Some((800.0, 600.0)), shift: true, ..base() });
         assert_eq!(
             shift,
@@ -641,8 +661,8 @@ mod tests {
 
     #[test]
     fn trackball_and_2d_pointer_mapping() {
-        let trackball = PointerMode { style: InteractionStyle::Trackball, invert_zoom: false };
-        let two_d = PointerMode { style: InteractionStyle::TwoD, invert_zoom: false };
+        let trackball = PointerMode { style: InteractionStyle::Trackball, invert_zoom: false, burn: false };
+        let two_d = PointerMode { style: InteractionStyle::TwoD, invert_zoom: false, burn: false };
         let drag = PointerFrame { delta: (60.0, -30.0), left: true, ..base() };
         let (name, params) = cam(pointer_actions(&drag, &trackball).first().cloned());
         assert_eq!(name, "orbit");
@@ -675,7 +695,7 @@ mod tests {
 
     #[test]
     fn invert_zoom_flips_the_right_drag_only() {
-        let inv = PointerMode { style: InteractionStyle::Default, invert_zoom: true };
+        let inv = PointerMode { style: InteractionStyle::Default, invert_zoom: true, burn: false };
         let up = PointerFrame { delta: (0.0, -60.0), right: true, ..base() };
         let normal = cam(pointer_actions(&up, &PointerMode::default()).first().cloned()).1["factor"].as_f64().unwrap();
         let inverted = cam(pointer_actions(&up, &inv).first().cloned()).1["factor"].as_f64().unwrap();
@@ -692,7 +712,7 @@ mod tests {
         o.apply_json(&json!({"invert_zoom": true, "interaction_style": "trackball"})).unwrap();
         assert_eq!(
             PointerMode::from_options(&o),
-            PointerMode { style: InteractionStyle::Trackball, invert_zoom: true }
+            PointerMode { style: InteractionStyle::Trackball, invert_zoom: true, burn: false }
         );
     }
 
@@ -883,7 +903,7 @@ mod tests {
         let a = pointer_actions(&pf, &PointerMode::default());
         assert_eq!(a, vec![Action::Command { name: "rotate_hdri", params: json!({"angle": 90.0}) }]);
         // Disabled in 2D mode: falls back to zoom.
-        let a2d = pointer_actions(&pf, &PointerMode { style: InteractionStyle::TwoD, invert_zoom: false });
+        let a2d = pointer_actions(&pf, &PointerMode { style: InteractionStyle::TwoD, invert_zoom: false, burn: false });
         assert!(matches!(a2d.as_slice(), [Action::Command { name: "zoom", .. }]));
     }
 }

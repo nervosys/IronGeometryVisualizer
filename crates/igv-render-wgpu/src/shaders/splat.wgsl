@@ -1,7 +1,7 @@
 // 3D Gaussian splats: screen-space EWA projection, SH colour, instanced quads sized to 3 sigma.
 //
-// One instance per splat, in back-to-front order (the order buffer is the instance-rate vertex attribute); four
-// vertices (triangle strip) per instance. Per-splat data lives in a storage buffer of `stride` vec4s:
+// Back to front within a slice of the order buffer, two indexed triangles per splat, BATCH splats per instance.
+// Per-splat data lives in a storage buffer of `stride` vec4s:
 //   [0] position.xyz, opacity     [1] scale.xyz, -     [2] rotation (w, x, y, z)     [3] colour.rgb (SH0), -
 //   [4..] higher-order SH coefficients as a flat array of half floats, RGB triple per coefficient.
 // It is declared as integers because a pair of halves need not survive being loaded as a float.
@@ -10,11 +10,37 @@
 // space (orthographic SH direction).
 
 @group(1) @binding(0) var<storage, read> sp: array<vec4<u32>>;
+/// 1 where all 8 x 8 pixels are opaque already (splat_mask.wgsl).
+@group(2) @binding(0) var tiles: texture_2d<f32>;
+/// The splats of this draw, nearest first; they are drawn from the end.
+@group(2) @binding(1) var<storage, read> order: array<u32>;
+/// The draw's arguments, then how many entries of `order` are visible splats.
+@group(2) @binding(2) var<storage, read> slice_args: array<u32, 6>;
+/// Splats per instance: hardware fills its vertex batches better than with one each.
+const BATCH: u32 = 128u;
+
+// Whether every tile within `r` pixels of `at` is opaque. Only asked of splats that touch few tiles.
+fn hidden(at: vec2<f32>, r: f32) -> bool {
+    if (r > 12.0) { return false; }
+    let size = frame.viewport.xy;
+    let lo = vec2<i32>(clamp(at - r, vec2<f32>(0.0), size - 1.0)) >> vec2<u32>(3u);
+    let hi = vec2<i32>(clamp(at + r, vec2<f32>(0.0), size - 1.0)) >> vec2<u32>(3u);
+    for (var y = lo.y; y <= hi.y; y++) {
+        for (var x = lo.x; x <= hi.x; x++) {
+            if (textureLoad(tiles, vec2<i32>(x, y), 0).r < 0.5) { return false; }
+        }
+    }
+    return true;
+}
 
 struct SOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+//#far    /// 1 / distance from the camera's plane.
+//#far    @location(3) @interpolate(flat) nearness: f32,
+//#burn    /// How much only the edge is drawn, and how much the splat adds light instead of covering.
+//#burn    @location(2) @interpolate(flat) burnt: vec2<f32>,
 };
 
 const SH_C1: f32 = 0.4886025119029199;
@@ -91,15 +117,25 @@ fn degenerate() -> SOut {
 }
 
 @vertex
-fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
+fn vs_splat(@builtin(vertex_index) vertex: u32, @builtin(instance_index) batch: u32) -> SOut {
+    let nth = batch * BATCH + (vertex >> 2u);
+    let count = min(slice_args[5], arrayLength(&order));
+    if (nth >= count) { return degenerate(); }
+    let index = order[count - 1u - nth];
+    if (index == 0xFFFFFFFFu) { return degenerate(); }
+    let vid = vertex & 3u;
     let stride = u32(draw.params.x);
     let b = index * stride;
     let p0 = sp_f(b);
     let pos = p0.xyz;
-    let opacity = p0.w * frame.override_color.w;
+    var opacity = p0.w * frame.override_color.w;
     if (opacity < MIN_ALPHA) { return degenerate(); }
 
-    let t = (draw.mv * vec4<f32>(pos, 1.0)).xyz;
+    var t = (draw.mv * vec4<f32>(pos, 1.0)).xyz;
+//#burn    let burnt = burn_splat(index, t);
+//#burn    t += burnt.offset;
+//#burn    opacity = mix(opacity, 0.9 * burnt.keep, burnt.ember);
+//#burn    if (opacity < MIN_ALPHA) { return degenerate(); }
     let ortho = has_flag(FLAG_ORTHO);
     let d = -t.z;
     if (!ortho && d < 1e-4) { return degenerate(); }
@@ -107,13 +143,32 @@ fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
     let clip0 = frame.proj * vec4<f32>(t, 1.0);
     if (clip0.w <= 1e-6 || clip0.z < 0.0 || clip0.z > clip0.w) { return degenerate(); }
 
+    let size = sp_f(b + 1u);
+    let scale = size.xyz;
+    if (!ortho) {
+        // At most this far from the centre in pixels: 3 sqrt(trace) of the projected covariance, for the splat's
+        // largest axis under the model's largest stretch (bounded by the row sums of its Gram matrix).
+        let k = vec2<f32>(frame.proj[0][0], frame.proj[1][1]);
+        let s = clamp(t.xy / d, -1.3 / k, 1.3 / k);
+        let f = k * 0.5 * frame.viewport.xy / d;
+        let jacobian2 = f.x * f.x * (1.0 + s.x * s.x) + f.y * f.y * (1.0 + s.y * s.y);
+        let w = mat3x3<f32>(draw.mv[0].xyz, draw.mv[1].xyz, draw.mv[2].xyz);
+        let gram = transpose(w) * w;
+        let one = vec3<f32>(1.0);
+        let stretch2 = max(dot(abs(gram[0]), one), max(dot(abs(gram[1]), one), dot(abs(gram[2]), one)));
+        let at = (clip0.xy / clip0.w * vec2<f32>(0.5, -0.5) + 0.5) * frame.viewport.xy;
+        if (hidden(at, 3.0 * sqrt(jacobian2 * size.w * size.w * stretch2 + 2.0 * LOWPASS) + 0.5)) { return degenerate(); }
+    }
+
     // 3D covariance in splat-local space, then in view space.
-    let scale = sp_f(b + 1u).xyz;
     let rot = quat_to_mat(normalize(sp_f(b + 2u)));
     let m = mat3x3<f32>(rot[0] * scale.x, rot[1] * scale.y, rot[2] * scale.z);
     let sigma = m * transpose(m);
     let w3 = mat3x3<f32>(draw.mv[0].xyz, draw.mv[1].xyz, draw.mv[2].xyz);
-    let sigma_v = w3 * sigma * transpose(w3);
+    var sigma_v = w3 * sigma * transpose(w3);
+//#burn    let left = 1.0 - burnt.ember;
+//#burn    let dot2 = burnt.ember * burnt.dot_radius * burnt.dot_radius;
+//#burn    sigma_v = sigma_v * (left * left) + mat3x3<f32>(vec3<f32>(dot2, 0.0, 0.0), vec3<f32>(0.0, dot2, 0.0), vec3<f32>(0.0, 0.0, dot2));
 
     // Jacobian of the projection to pixels (rows j0, j1; y up like NDC).
     let fx = frame.proj[0][0] * 0.5 * frame.viewport.x;
@@ -171,20 +226,43 @@ fn vs_splat(@builtin(vertex_index) vid: u32, @location(0) index: u32) -> SOut {
     let degree = u32(draw.color.w + 0.5);
     // Left in sRGB: splats are trained with their display values blended directly, so the layer they draw into holds
     // those (splat_composite.wgsl takes it to the linear frame).
-    let rgb = clamp(eval_sh(b + 4u, degree, dc, dir), vec3<f32>(0.0), vec3<f32>(1.0));
+    var rgb = clamp(eval_sh(b + 4u, degree, dc, dir), vec3<f32>(0.0), vec3<f32>(1.0));
+//#burn    // Small splats flare; only larger ones have an edge to show.
+//#burn    let edge = burnt.outline * smoothstep(0.7, 2.0, sqrt(l2));
+//#burn    rgb = mix(rgb * (1.0 - 0.75 * burnt.ember), burnt.glow.rgb, burnt.glow.a);
 
     var o: SOut;
     o.clip = vec4<f32>(clip0.xy + off_px * px_to_ndc * clip0.w, clip0.z, clip0.w);
     o.uv = corner * 3.0;
     o.color = vec4<f32>(rgb, opacity);
+//#far    o.nearness = 1.0 / max(d, 1e-4);
+//#burn    o.color.a *= mix(1.0, 0.12, burnt.outline * (1.0 - burnt.ember) * (1.0 - edge));
+//#burn    o.burnt = vec2<f32>(edge, 0.35 * burnt.glow.a);
     return o;
+}
+
+fn shade(in: SOut) -> vec4<f32> {
+    let d2 = dot(in.uv, in.uv);
+//#burn    let r = sqrt(d2);
+//#burn    let ring = 1.0 - smoothstep(0.5, 1.5, abs(r - 1.7) / max(fwidth(r), 1e-6));
+    if (d2 > 9.0) { discard; }
+    var alpha = min(in.color.a * exp(-0.5 * d2), 0.99);
+//#burn    alpha = mix(alpha, 0.55 * ring * in.color.a, in.burnt.x);
+    if (alpha < MIN_ALPHA) { discard; }
+//#burn    if (true) { return vec4<f32>(in.color.rgb * alpha, alpha * (1.0 - in.burnt.y)); }
+    return vec4<f32>(in.color.rgb * alpha, alpha);
 }
 
 @fragment
 fn fs_splat(in: SOut) -> @location(0) vec4<f32> {
-    let d2 = dot(in.uv, in.uv);
-    if (d2 > 9.0) { discard; }
-    let alpha = min(in.color.a * exp(-0.5 * d2), 0.99);
-    if (alpha < MIN_ALPHA) { discard; }
-    return vec4<f32>(in.color.rgb * alpha, alpha);
+    return shade(in);
 }
+
+//#farstruct Seen { @location(0) color: vec4<f32>, @location(1) far: vec4<f32> };
+//#far
+//#far// The same, and how far away the splat is, blended like the colour (lens.wgsl).
+//#far@fragment
+//#farfn fs_splat_far(in: SOut) -> Seen {
+//#far    let c = shade(in);
+//#far    return Seen(c, vec4<f32>(in.nearness * c.a, 0.0, 0.0, c.a));
+//#far}

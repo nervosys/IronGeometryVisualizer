@@ -4,12 +4,14 @@ use super::*;
 
 pub struct FileLoad {
     loader: Arc<dyn Loader>,
+    ahead: Arc<read_ahead::ReadAhead>,
     groups: FileGroups,
     group_opts: GroupOptions,
     files: Vec<PathBuf>,
     filters: Vec<Filter>,
     playback: Playback,
     force_reader: Option<String>,
+    point_history: Option<f32>,
     reader_options: BTreeMap<String, String>,
 }
 
@@ -34,12 +36,14 @@ impl Session {
     pub fn file_load(&self) -> FileLoad {
         FileLoad {
             loader: Arc::clone(&self.loader),
+            ahead: Arc::clone(&self.ahead),
             groups: self.groups.clone(),
             group_opts: self.group_opts.clone(),
             files: self.files.clone(),
             filters: self.filters.clone(),
             playback: self.playback,
             force_reader: self.options.force_reader.clone(),
+            point_history: self.options.point_history,
             reader_options: self.options.reader_options.clone(),
         }
     }
@@ -58,6 +62,7 @@ impl Session {
             Update::Replace { fit } => {
                 self.scene = scene.expect("replacement scene");
                 self.hash_cache = None;
+                self.geometry_hash = None;
                 self.last_frame = None;
                 if fit {
                     self.reset_camera();
@@ -96,12 +101,14 @@ impl FileLoad {
     /// A session with the file state, the filter pipeline and the playback clock, but no scene or backends.
     pub(crate) fn scratch(self) -> Session {
         let mut scratch = Session::new(self.loader);
+        scratch.ahead = self.ahead;
         scratch.files = self.files;
         scratch.groups = self.groups;
         scratch.group_opts = self.group_opts;
         scratch.filters = self.filters;
         scratch.playback = self.playback;
         scratch.options.force_reader = self.force_reader;
+        scratch.options.point_history = self.point_history;
         scratch.options.reader_options = self.reader_options;
         scratch
     }

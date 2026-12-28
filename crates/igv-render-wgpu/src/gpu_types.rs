@@ -168,6 +168,8 @@ pub struct FrameUniform {
     /// Global `--textures-transform` 2x3 affine matrix rows: `[a, b, tx, 0]`, `[c, d, ty, 0]`.
     pub tex_xf0: [f32; 4],
     pub tex_xf1: [f32; 4],
+    /// Burning splats, two of: origin in view space and age in seconds (below 0: none); up in view space and reach.
+    pub burns: [[f32; 4]; 4],
 }
 
 #[repr(C)]

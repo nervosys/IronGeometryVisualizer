@@ -12,9 +12,11 @@
 pub mod axes_grid;
 mod colormap;
 mod env;
+mod field;
 mod final_shader;
 mod gpu_sort;
 mod gpu_types;
+mod lens;
 mod mipmap;
 mod pipelines;
 mod render;
@@ -27,7 +29,7 @@ mod volume;
 pub use render::{WgpuRenderer, backend_preference, instance_flags, required_features};
 pub use volume::{PreparedVolumeGrid, VolumeResampleRequest};
 
-/// Test hook: the back-to-front splat order for a view-space z row (`z_view = dot(row, (p, 1))`). Not API.
+/// Test hook: the front-to-back splat order for a view-space z row (`z_view = dot(row, (p, 1))`). Not API.
 #[doc(hidden)]
 pub fn __splat_order(sd: &igv_scene::SplatData, zrow: [f32; 4], ortho: bool) -> Vec<u32> {
     splats::SplatRenderer::sort_order(sd, sd.len(), zrow, ortho)

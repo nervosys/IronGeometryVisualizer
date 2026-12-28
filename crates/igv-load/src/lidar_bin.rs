@@ -526,14 +526,16 @@ pub(crate) fn load_sbet(path: &Path, bytes: &[u8], forced: Option<&str>) -> Resu
             continue;
         }
         world_pts.push([x, y, z]);
-        gps_times.push(if t.is_finite() { t as f32 } else { 0.0 });
+        gps_times.push(t);
     }
 
+    // Seconds of the week are too large for the steps of an f32: count from the first sample, as for LAS.
+    let first = gps_times.iter().copied().filter(|t| t.is_finite()).fold(f64::INFINITY, f64::min);
     let scalars = vec![ScalarArray {
         name: "GpsTime".into(),
         location: ScalarLocation::Point,
         components: 1,
-        values: gps_times,
+        values: gps_times.iter().map(|&t| if t.is_finite() { (t - first) as f32 } else { f32::NAN }).collect(),
         units: Some("s".into()),
     }];
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("sbet");

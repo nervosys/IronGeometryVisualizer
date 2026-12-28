@@ -55,9 +55,17 @@ pub struct Player {
 }
 
 impl Player {
-    /// Time between ticks while playing (`--frame-rate`).
-    pub fn period(session: &Session) -> Duration {
-        Duration::from_secs_f64(1.0 / session.playback.frame_rate.clamp(0.1, 1000.0))
+    /// Time between ticks while playing: `--frame-rate`, or the display's rate (in Hz) for animations, camera walks
+    /// included, when no rate was chosen.
+    pub fn period(session: &Session, display: Option<f64>) -> Duration {
+        let p = &session.playback;
+        let rate = display.filter(|_| !p.frame_rate_set && session.uses_scene_animation());
+        Duration::from_secs_f64(1.0 / rate.unwrap_or(p.frame_rate).clamp(0.1, 1000.0))
+    }
+
+    /// When to tick after the tick due at `due` ran at `now`. Keeps the beat, unless a whole period was missed.
+    pub fn next_tick(due: Instant, now: Instant, period: Duration) -> Instant {
+        (due + period).max(now)
     }
 
     /// Keep the clock still (the window is busy with another file command).
@@ -97,7 +105,15 @@ impl Player {
         if s.uses_scene_animation() {
             let dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
             self.last = Some(now);
+            let from = s.camera;
+            s.options.motion = None;
             if let Some((status, _ended)) = s.advance_scene_animation(dt) {
+                // Not over a pause, nor where a walk starts again.
+                let per = 1.0 / (dt * s.playback.rate().abs()) as f32;
+                let (exposure, readout) = (s.options.shutter * per, s.options.rolling_shutter * per);
+                if (0.0..0.25).contains(&dt) && per.is_finite() && exposure + readout > 0.0 && from != s.camera {
+                    s.options.motion = Some(igv_scene::Motion { from, exposure, readout });
+                }
                 out.applied = Some(status);
             } else {
                 s.playback.playing = false;
@@ -243,6 +259,46 @@ mod tests {
     use igv_scene::{FormatInfo, LoadError, Loader, MeshData, Scene};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    #[test]
+    fn animations_play_at_the_display_rate_unless_one_is_chosen() {
+        let ms = |s: &Session, hz| (Player::period(s, hz).as_secs_f64() * 1e3).round();
+        let mut s = Session::new(Arc::new(Snapshots));
+        assert_eq!(ms(&s, Some(100.0)), 33.0, "files keep their own rate");
+        s.execute("open", serde_json::json!({"path": "a.stl"})).unwrap();
+        s.execute("camera_walk", serde_json::json!({"walk": {"waypoints": [[0, 0, 1], [0, 0, 9]]}})).unwrap();
+        assert!(s.uses_scene_animation());
+        assert_eq!((ms(&s, Some(100.0)), ms(&s, None)), (10.0, 33.0));
+        s.execute("set_animation", serde_json::json!({"frame_rate": 30})).unwrap();
+        assert_eq!(ms(&s, Some(100.0)), 33.0);
+
+        // Ticks that run a little late do not slow playback down; missed ones are not made up for.
+        let (t, p) = (Instant::now(), Duration::from_millis(10));
+        assert_eq!(Player::next_tick(t, t + p / 5, p), t + p);
+        assert_eq!(Player::next_tick(t, t + p * 5, p), t + p * 5);
+    }
+
+    #[test]
+    fn a_walk_is_blurred_by_how_far_the_camera_came() {
+        let mut s = Session::new(Arc::new(Snapshots));
+        s.execute("open", serde_json::json!({"path": "a.stl"})).unwrap();
+        s.execute("camera_walk", serde_json::json!({"walk": {"waypoints": [[0, 0, 1], [0, 0, 9]]}})).unwrap();
+        s.playback.playing = true;
+        let (mut player, t, ms) = (Player::default(), Instant::now(), Duration::from_millis);
+        player.tick(&mut s, t);
+        player.tick(&mut s, t + ms(20));
+        assert_eq!(s.options.motion, None, "not asked for");
+        s.options.shutter = 0.01;
+        s.options.rolling_shutter = 0.005;
+        let from = s.camera;
+        player.tick(&mut s, t + ms(40));
+        let m = s.options.motion.expect("the camera moves");
+        assert_eq!(m.from, from);
+        assert!((m.exposure - 0.5).abs() < 1e-4 && (m.readout - 0.25).abs() < 1e-4, "{m:?}");
+        // A hitch is not a movement.
+        player.tick(&mut s, t + ms(640));
+        assert_eq!(s.options.motion, None);
+    }
 
     struct Snapshots;
 

@@ -10,9 +10,9 @@
 // The in-tile rank is exact and deterministic: every thread sets its bit in a per-digit 256-bit mask, the rank is the
 // popcount of the lower bits. Ping-pong kv_a -> kv_b -> kv_a -> kv_b, the last pass writes indices to `out`.
 //
-// Keys are inverted order-preserving float bits of the view depth, so ascending key = farthest first. Splats that the
+// Keys are order-preserving float bits of the view depth, so ascending key = nearest first. Splats that the
 // CPU path skips (transparent, behind the camera, non-finite) get the maximum key 0xFFFFFFFF, which no visible depth
-// can produce, so they sort to the end; the visible count goes to the indirect draw.
+// can produce; the first pass drops them, and the visible count sets the size of the later passes and of the draw.
 
 struct Params {
     n: u32,
@@ -45,6 +45,8 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> indirect: array<atomic<u32>>;
 
 const WG: u32 = 256u;
+/// Words per indirect-args slot (gpu_sort.rs has the same).
+const SLOT: u32 = 64u;
 const INVALID: u32 = 0xFFFFFFFFu;
 
 var<workgroup> vis_count: atomic<u32>;
@@ -79,7 +81,7 @@ fn keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
             if (finite && (p.ortho != 0u || depth > 0.0) && !(p.view.w != 0.0 && off_screen(i, p0.xyz, depth))) {
                 var ob = b | 0x80000000u;
                 if ((b & 0x80000000u) != 0u) { ob = ~b; }
-                key = ~ob;
+                key = ob;
                 atomicAdd(&vis_count, 1u);
             }
         }
@@ -88,8 +90,48 @@ fn keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
     workgroupBarrier();
     if (li == 0u) {
         let c = atomicLoad(&vis_count);
-        if (c != 0u) { atomicAdd(&indirect[p.instance * 4u + 1u], c); }
+        if (c != 0u) { atomicAdd(&indirect[p.instance * SLOT + 1u], c); }
     }
+}
+
+// Start of slice `k`: each holds as many splats as all nearer ones together (splats.rs has the same rule).
+fn slice_start(k: u32) -> u32 {
+    if (k == 0u) { return 0u; }
+    if (k == p.scan_len) { return p.n; }
+    return (p.n >> (p.scan_len - k)) & ~63u;
+}
+
+// Share the visible splats out over the draws of the slices, whose arguments follow the count.
+@compute @workgroup_size(1)
+fn slice_args() {
+    let visible = atomicLoad(&indirect[p.instance * SLOT + 1u]);
+    for (var k = 0u; k < p.scan_len; k++) {
+        let first = min(slice_start(k), visible);
+        let end = min(slice_start(k + 1u), visible);
+        let slot = (p.instance + 1u + k) * SLOT;
+        atomicStore(&indirect[slot + 1u], (end - first + 127u) / 128u);
+        atomicStore(&indirect[slot + 5u], end - first);
+    }
+}
+
+// Workgroup counts of the passes after the first, which hold visible splats only: tiles, then scan blocks.
+@group(1) @binding(0) var<storage, read_write> groups: array<u32, 6>;
+
+@compute @workgroup_size(1)
+fn pass_args() {
+    let t = tiles();
+    groups = array<u32, 6>(t, 1u, 1u, (t + 3u) / 4u, 1u, 1u);
+}
+
+// Entries and tiles of this pass. The first one drops the splats that are not visible.
+fn entries() -> u32 {
+    if (p.shift == 0u) { return p.n; }
+    return atomicLoad(&indirect[p.instance * SLOT + 1u]);
+}
+
+fn tiles() -> u32 {
+    if (p.shift == 0u) { return p.num_tiles; }
+    return max((entries() + 255u) / 256u, 1u);
 }
 
 // 256 digits x 256 threads as bit masks: mask[digit * 8 + thread / 32].
@@ -112,24 +154,29 @@ fn build_mask(li: u32, digit: u32, live: bool) {
 @compute @workgroup_size(256)
 fn rs_count(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let i = wid.x * WG + li;
-    let live = i < p.n;
+    var live = i < entries();
     var digit = 0u;
-    if (live) { digit = (load_kv(i).x >> p.shift) & 255u; }
+    if (live) {
+        let key = load_kv(i).x;
+        live = key != INVALID;
+        digit = (key >> p.shift) & 255u;
+    }
     build_mask(li, digit, live);
     // Thread li reports the count of digit li.
     var c = 0u;
     for (var k = 0u; k < 8u; k++) { c += countOneBits(atomicLoad(&mask[li * 8u + k])); }
-    scan[li * p.num_tiles + wid.x] = c;
+    scan[li * tiles() + wid.x] = c;
 }
 
 @compute @workgroup_size(256)
 fn rs_scatter(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let i = wid.x * WG + li;
-    let live = i < p.n;
+    var live = i < entries();
     var kv = vec2<u32>(0u);
     var digit = 0u;
     if (live) {
         kv = load_kv(i);
+        live = kv.x != INVALID;
         digit = (kv.x >> p.shift) & 255u;
     }
     build_mask(li, digit, live);
@@ -138,7 +185,7 @@ fn rs_scatter(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
         var rank = 0u;
         for (var k = 0u; k < word; k++) { rank += countOneBits(atomicLoad(&mask[digit * 8u + k])); }
         rank += countOneBits(atomicLoad(&mask[digit * 8u + word]) & ((1u << (li & 31u)) - 1u));
-        let pos = scan[digit * p.num_tiles + wid.x] + rank;
+        let pos = scan[digit * tiles() + wid.x] + rank;
         if (p.dir == 0u) {
             kv_b[pos] = kv;
         } else if (p.dir == 1u) {

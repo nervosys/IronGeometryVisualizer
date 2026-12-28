@@ -4,6 +4,7 @@
 //! CLI, the agent server (MCP / JSON-RPC), key bindings and the window all go through [`Session::execute`], so
 //! anything a person can do, an agent can do, and the other way round.
 
+mod burn;
 mod cfd;
 mod cfd_job;
 pub mod filegroups;
@@ -15,6 +16,7 @@ mod pathlines;
 mod pick;
 mod pipeline;
 pub mod playback;
+mod read_ahead;
 pub mod reference;
 mod script;
 mod series;
@@ -402,6 +404,14 @@ pub fn specs() -> Vec<CommandSpec> {
             params: obj(json!({"u": {"type": "number"}, "v": {"type": "number"}}), &["u", "v"]),
         },
         CommandSpec {
+            name: "burn",
+            summary: "Set gaussian splats on fire where a ray through a pixel (u, v in [0,1], v down) meets them, or at a world position. The fire spreads; behind it splats become outlines and then embers, and after five seconds they come back. The window plays it; elsewhere `age` picks the moment to render. `reach` is how far it spreads (default: half the size of the scan). The last two are drawn; set the option `burns` to [] to end them. Not in the RTX backend.",
+            params: obj(
+                json!({"u": {"type": "number"}, "v": {"type": "number"}, "at": vec3, "reach": {"type": "number"}, "age": {"type": "number", "minimum": 0}}),
+                &[],
+            ),
+        },
+        CommandSpec {
             name: "measure",
             summary: "Distance between two world points, or the bounds of an instance.",
             params: obj(json!({"a": vec3, "b": vec3, "instance": {"type": "integer"}}), &[]),
@@ -523,6 +533,9 @@ pub struct Session {
     pub group_opts: GroupOptions,
     pub last_frame: Option<RenderOutput>,
     loader: Arc<dyn Loader>,
+    ahead: Arc<read_ahead::ReadAhead>,
+    /// The file groups are being gone through in order, without playing: read ahead all the same.
+    pub stepping: bool,
     backends: BTreeMap<String, Box<dyn RenderBackend>>,
     /// Backends created on first use (GPU and RTX start-up is paid only when a frame is needed).
     factories: BTreeMap<String, BackendFactory>,
@@ -533,6 +546,8 @@ pub struct Session {
     aliases: BTreeMap<String, String>,
     /// (revision, content hash) of the last hashed scene.
     hash_cache: Option<(u64, u64)>,
+    /// (content revision, hash of its geometry), for scenes that only move.
+    geometry_hash: Option<(u64, igv_scene::scene::GeometryHash)>,
     /// (scene revision, with volumes, bounds), for cameras that move while the scene stays.
     bounds_cache: Option<(u64, bool, igv_scene::Aabb)>,
     /// CFD commands re-run on every load that replaces the scene.
@@ -560,12 +575,15 @@ impl Session {
             group_opts: GroupOptions::default(),
             last_frame: None,
             loader,
+            ahead: Arc::default(),
+            stepping: false,
             backends: BTreeMap::new(),
             factories: BTreeMap::new(),
             unavailable: BTreeMap::new(),
             history: Vec::new(),
             aliases: BTreeMap::new(),
             hash_cache: None,
+            geometry_hash: None,
             bounds_cache: None,
             filters: Vec::new(),
             union_range: None,
@@ -629,6 +647,13 @@ impl Session {
         v.sort();
         v.dedup();
         v
+    }
+
+    /// Have every created backend write its on-disk caches, as dropping them would.
+    pub fn save_caches(&mut self) {
+        for b in self.backends.values_mut() {
+            b.save_caches();
+        }
     }
 
     /// Mutable access to a created backend (e.g. for the window to share it).
@@ -1215,6 +1240,7 @@ impl Session {
                     None => json!({"hit": false}),
                 })
             }
+            "burn" => self.burn(p),
             "measure" => {
                 if let Some(i) = p.get("instance").and_then(Value::as_u64) {
                     let inst = self
@@ -1226,6 +1252,7 @@ impl Session {
                         igv_scene::Geometry::Mesh(m) => self.scene.meshes[m].bounds(),
                         igv_scene::Geometry::Points(m) => self.scene.points[m].bounds(),
                         igv_scene::Geometry::Splats(m) => self.scene.splats[m].bounds(),
+                        igv_scene::Geometry::Field(m) => self.scene.fields[m].focus,
                     };
                     let b = local.transformed(&inst.matrix());
                     let size = DVec3::from(b.max) - DVec3::from(b.min);
@@ -1484,7 +1511,8 @@ impl Session {
         }
         self.options = next;
         self.range_patched(patch);
-        if self.options.animation_indices != old_anim && self.scene.has_animations() {
+        let timed = self.time_points();
+        if (timed || self.options.animation_indices != old_anim) && self.scene.has_animations() {
             let t = self.playback.time.unwrap_or(0.0);
             self.apply_scene_animation(t);
         }
@@ -1596,6 +1624,8 @@ impl Session {
             return Err(CommandError::params("frame requires a .series manifest"));
         }
         let t = Instant::now();
+        // Another file: let go of what was read ahead for a sequence.
+        self.ahead.follow(&self.loader, &[], None, &self.options.reader_options);
         if append && !self.filters.is_empty() {
             // The pipeline applies on top of the loaded files: read them all again with the new one, then filter.
             let previous = (self.files.clone(), self.groups.clone());
@@ -1631,6 +1661,8 @@ impl Session {
         if !append {
             self.after_load(Some(&mut stats));
             self.reset_camera();
+        } else {
+            self.time_points();
         }
         let filters = stats.get("filters").cloned();
         let mut stats = self.scene.stats();
@@ -1701,14 +1733,33 @@ impl Session {
         self.groups.add_path_filtered(path, &self.group_opts, include).map_err(|e| group_error(path, e))
     }
 
+    /// While playing or stepping through a sequence, have the files after group `cur` read in the background.
+    fn read_ahead(&self, cur: usize) {
+        let mut upcoming = Vec::new();
+        let tl = self.timeline();
+        if (self.playback.playing || self.stepping)
+            && tl.len() >= 2
+            && let Some(first) = tl.position(cur)
+        {
+            let (backward, looping) = (self.playback.rate() < 0.0, self.playback.looping && !self.stepping);
+            let mut at = Some(first);
+            while let Some(k) = at {
+                upcoming.extend_from_slice(self.groups.paths(tl.group(k)).unwrap_or_default());
+                at = tl.step(k, backward, looping).filter(|&next| next != first);
+            }
+        }
+        let options = &self.options;
+        self.ahead.follow(&self.loader, &upcoming, options.force_reader.as_deref(), &options.reader_options);
+    }
+
     /// Load the files of one group and merge them into one scene (`None` for no files). The first failure is the
     /// error, naming the file.
     pub(crate) fn load_paths(&self, paths: &[PathBuf]) -> Result<Option<Scene>, CommandError> {
         let mut scene: Option<Scene> = None;
         for f in paths {
             let s = self
-                .loader
-                .load_with_options(f, self.options.force_reader.as_deref(), &self.options.reader_options)
+                .ahead
+                .load(&*self.loader, f, self.options.force_reader.as_deref(), &self.options.reader_options)
                 .map_err(|e| CommandError::new(e.code(), format!("{}: {e}", f.display())))?;
             match scene.as_mut() {
                 Some(acc) => acc.merge(s),
@@ -1734,6 +1785,7 @@ impl Session {
             };
             let paths = self.groups.paths(cur).map(<[PathBuf]>::to_vec).unwrap_or_default();
             let t = Instant::now();
+            self.read_ahead(cur);
             let (failure, scene) = match self.load_paths(&paths) {
                 Ok(scene) => (None, scene),
                 Err(e) => (Some(e), None),
@@ -1789,7 +1841,13 @@ impl Session {
         match self.hash_cache {
             Some((rev, h)) if rev == self.scene.revision => h,
             _ => {
-                let h = self.scene.content_hash();
+                let content = self.scene.content_revision;
+                let geometry = match self.geometry_hash {
+                    Some((rev, g)) if rev == content => g,
+                    _ => self.scene.geometry_hash(),
+                };
+                self.geometry_hash = Some((content, geometry));
+                let h = self.scene.content_hash_from(geometry);
                 self.hash_cache = Some((self.scene.revision, h));
                 h
             }
@@ -1802,7 +1860,9 @@ impl Session {
     }
 
     pub fn reset_camera(&mut self) {
-        if let Some(idx) = self.options.camera_index
+        // A radiance field looks right from where it was photographed, and starts at the view it was saved with.
+        let first = (!self.scene.fields.is_empty()).then_some(0);
+        if let Some(idx) = self.options.camera_index.or(first)
             && let Some(sc) = self.scene.cameras.get(idx as usize)
         {
             let bounds = self.view_bounds();

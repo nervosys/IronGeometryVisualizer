@@ -177,6 +177,11 @@ struct Cli {
     /// Point size in pixels (F3D --point-size).
     #[arg(long = "point-size")]
     point_size: Option<f32>,
+    /// Play a recorded lidar sweep by sweep: draw only the points of the last SECONDS up to the time shown, and at least
+    /// the newest sweep (0 = just that one). Clouds with a time per point (LAS and LAZ GPS time) are cut into sweeps.
+    /// Without it all points are drawn at once.
+    #[arg(long = "point-history", value_name = "SECONDS")]
+    point_history: Option<f32>,
     /// Point sprite type: none, sphere, gaussian, circle, stddev, bound or cross (F3D --point-sprites; bare flag =
     /// sphere). F3D's `-o` short form is taken by --output here.
     #[arg(long = "point-sprites", num_args = 0..=1, default_missing_value = "sphere", require_equals = true)]
@@ -370,6 +375,10 @@ struct Cli {
     /// Grid nodes along the longest side of the resampled volume (igv; 8 to 512, default 192).
     #[arg(long = "volume-resolution")]
     volume_resolution: Option<u32>,
+    /// Click gaussian splats in the window to burn them down to embers; they come back by themselves (igv). On with
+    /// --camera-walk.
+    #[arg(long = "burn-on-click", num_args = 0..=1, default_missing_value = "true", require_equals = true, value_parser = parse_f3d_bool)]
+    burn_on_click: Option<bool>,
     /// Animated flow along line meshes (igv extension): dashes move along streamlines, field lines and pathlines
     /// towards increasing `integration time` (or `particle time`, `arc length`; see --flow-array). The window redraws
     /// continuously while it is on; --output renders the dashes at --flow-time.
@@ -411,17 +420,25 @@ struct Cli {
     /// Plays on the timeline; --output=frame_{frame:4}.png writes every frame.
     #[arg(long = "camera-walk")]
     camera_walk: Option<PathBuf>,
-    /// Seconds each exported frame is exposed, for motion blur; 0 for none (igv; try 0.0125).
+    /// Seconds each frame of a walk or animation is exposed, for motion blur; 0 for none (igv; try 0.0125). The window
+    /// blurs one picture by how the camera moves; exported frames average --shutter-samples pictures.
     #[arg(long = "shutter")]
     shutter: Option<f64>,
     /// Seconds a sensor takes to read a frame from top to bottom, for rolling shutter (igv; phones: about 0.016).
     #[arg(long = "rolling-shutter")]
     rolling_shutter: Option<f64>,
+    /// The look of a phone's lens and sensor, from 0 to 1: distortion, colour fringes, glow, darker corners and grain
+    /// (igv).
+    #[arg(long = "lens")]
+    lens: Option<f32>,
+    /// Film as a phone does: --shutter=0.0125 --rolling-shutter=0.016 --lens=1, unless they are given (igv).
+    #[arg(long = "phone-camera")]
+    phone_camera: bool,
     /// Pictures rendered per exported frame with --shutter or --rolling-shutter (igv; default 16).
     #[arg(long = "shutter-samples")]
     shutter_samples: Option<usize>,
     /// Playback ticks per second, and the frame duration of file groups without solver times (F3D --frame-rate;
-    /// default 30).
+    /// default 30). The window plays animations and camera walks at the display's rate unless this is given.
     #[arg(long = "frame-rate")]
     frame_rate: Option<f64>,
     /// Colour map: a name (f3d [default], cividis, cubehelix, gist_earth, hot, inferno, magma, plasma, seismic,
@@ -573,6 +590,7 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
         (cli.loading_progress, "loader_progress"),
         (cli.animation_progress, "animation_progress"),
         (cli.dpi_aware, "dpi_aware"),
+        (cli.burn_on_click, "burn_on_click"),
         (cli.flow_animation, "flow_animation"),
         (cli.volume, "volume"),
         (cli.volume_inverse, "volume_inverse"),
@@ -684,6 +702,15 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
     }
     if let Some(v) = cli.point_size {
         o.insert("point_size".into(), json!(v));
+    }
+    if let Some(v) = cli.point_history {
+        if !(v.is_finite() && v >= 0.0) {
+            return Err(CommandError::new(
+                "invalid_params",
+                format!("--point-history must be 0 or more seconds, got {v}"),
+            ));
+        }
+        o.insert("point_history".into(), json!(v));
     }
     if let Some(t) = &cli.point_sprites {
         let name = match parse_f3d_bool(t) {
@@ -895,6 +922,20 @@ fn options_patch(cli: &Cli) -> Result<Value, CommandError> {
                 } else {
                     "finite"
                 };
+                return Err(CommandError::new("invalid_params", format!("{flag} must be a number {want}")));
+            }
+            o.insert(key.into(), json!(v));
+        }
+    }
+    let phone = |v: f32| cli.phone_camera.then_some(v);
+    for (value, key, flag, most) in [
+        (cli.lens.or(phone(1.0)), "lens", "--lens", 1.0),
+        (cli.shutter.map(|v| v as f32).or(phone(0.0125)), "shutter", "--shutter", f32::MAX),
+        (cli.rolling_shutter.map(|v| v as f32).or(phone(0.016)), "rolling_shutter", "--rolling-shutter", f32::MAX),
+    ] {
+        if let Some(v) = value {
+            if !(0.0..=most).contains(&v) {
+                let want = if most == 1.0 { "from 0 to 1" } else { "of 0 or more" };
                 return Err(CommandError::new("invalid_params", format!("{flag} must be a number {want}")));
             }
             o.insert(key.into(), json!(v));
@@ -1232,11 +1273,19 @@ fn run(cli: &Cli, cfg: &config::Applied) -> Result<(), CommandError> {
         return igv_agent::serve_stdio(&mut session).map_err(|e| CommandError::new("io_error", e.to_string()));
     }
 
-    if cli.reference.is_some() {
-        return output::check_reference(&mut session, cli);
-    }
-    if cli.output.is_some() {
-        return output::write_output(&mut session, cli);
+    if cli.reference.is_some() || cli.output.is_some() {
+        let r = if cli.reference.is_some() {
+            output::check_reference(&mut session, cli)
+        } else {
+            output::write_output(&mut session, cli)
+        };
+        if cfg!(windows) {
+            // `main` ends the process at once, so nothing needs freeing piece by piece.
+            session.save_caches();
+            std::mem::forget(session);
+            LEAVE_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        return r;
     }
 
     Err(CommandError::new("no_window", "built without the window feature; use --output or --mcp"))
@@ -1387,7 +1436,34 @@ fn bare_component_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Ve
     out
 }
 
+/// Set once a picture is finished: only the process itself is left to end.
+static LEAVE_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// End the process without unloading the graphics driver, which takes longer than drawing a small model. Windows
+/// frees the memory, the device and the threads itself. Files are written and closed by then.
+#[cfg(windows)]
+fn leave_now(code: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn TerminateProcess(process: isize, code: u32) -> i32;
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    // SAFETY: plain FFI on this process's own pseudo-handle.
+    unsafe { TerminateProcess(GetCurrentProcess(), code) };
+}
+
 fn main() -> ExitCode {
+    let code = real_main();
+    #[cfg(windows)]
+    if LEAVE_NOW.load(std::sync::atomic::Ordering::Relaxed) {
+        leave_now(u32::from(code != ExitCode::SUCCESS));
+    }
+    code
+}
+
+fn real_main() -> ExitCode {
     let mut cli = Cli::parse_from(bare_component_args(std::env::args_os()));
     // Stdin model (`-`) and configuration files; the guard removes the spooled stdin file at exit.
     let (cfg, _stdin_guard) = match pipe::prepare(&mut cli) {

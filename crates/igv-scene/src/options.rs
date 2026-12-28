@@ -246,6 +246,40 @@ impl BackfaceType {
     }
 }
 
+/// Gaussian splats burning: a front spreads from `at`, the splats behind it turn into outlines and then embers, and
+/// [`Burn::RETURN`] seconds later a second front puts them back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Burn {
+    /// World position it starts at.
+    pub at: [f64; 3],
+    /// Which way embers rise.
+    pub up: [f64; 3],
+    /// How far it spreads, in world units.
+    pub reach: f32,
+    /// Seconds since it started.
+    pub age: f32,
+}
+
+impl Burn {
+    /// How many are drawn at a time.
+    pub const MAX: usize = 2;
+    /// When the way back starts, in seconds.
+    pub const RETURN: f32 = 5.0;
+    /// When everything is as it was, in seconds.
+    pub const DURATION: f32 = 10.1;
+}
+
+/// How the camera moves while a frame is taken, for motion blur and rolling shutter in one picture.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Motion {
+    /// Where the camera was a unit of time ago.
+    pub from: crate::Camera,
+    /// How long each row gathers light, in those units.
+    pub exposure: f32,
+    /// How long after the first row the last one starts.
+    pub readout: f32,
+}
+
 /// Everything that affects how a frame looks, apart from the scene and camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -325,6 +359,10 @@ pub struct RenderOptions {
     pub edge_color: [f32; 3],
     /// F3D `--point-size`, in pixels.
     pub point_size: f32,
+    /// Draw only the sweeps of a recorded cloud from the last seconds up to the time shown, and at least the newest one
+    /// (0 = just that one). Clouds with a time per point are cut into sweeps for it. `None` draws all points.
+    #[serde(default)]
+    pub point_history: Option<f32>,
     /// F3D `--line-width`, in pixels.
     pub line_width: f32,
     /// Render mesh vertices as legacy flat discs (implied on by any `point_sprites` other than `none`).
@@ -464,6 +502,20 @@ pub struct RenderOptions {
     /// Animation clock of the flow dashes, in seconds. The window advances it; headless renders use the value as set
     /// (0 by default, `--flow-time`), so a given time renders the same image.
     pub flow_time: f32,
+    /// Gaussian splats burning down to embers and coming back, oldest first; the last two are drawn. The window
+    /// advances their age and drops them when they are over (igv extension; not in the RTX backend).
+    pub burns: Vec<Burn>,
+    /// Clicking splats in the window starts a [`Burn`] there. Loading a camera walk turns it on.
+    pub burn_on_click: bool,
+    /// The look of a phone's lens and sensor, 0 to 1: distortion, colour fringes, glow around bright light, darker
+    /// corners and grain (igv extension; not in the RTX backend).
+    pub lens: f32,
+    /// Blurs and slants the picture; the window sets it from `shutter` and `rolling_shutter` as the camera walks.
+    pub motion: Option<Motion>,
+    /// Seconds each row of a played frame is exposed.
+    pub shutter: f32,
+    /// Seconds between the first and the last row of a played frame.
+    pub rolling_shutter: f32,
     /// F3D `--coloring-scalar-bar`: draw a scalar bar.
     pub scalar_bar: bool,
     /// F3D `-v`, `--volume` (`model.volume.enable`): direct volume rendering of the scene's volumes (tetrahedra),
@@ -540,6 +592,7 @@ impl Default for RenderOptions {
             edge_color: [0.0, 0.0, 0.0],
             // F3D's generic importer draws points 10 px wide unless `--point-size` says otherwise.
             point_size: 10.0,
+            point_history: None,
             line_width: 1.0,
             points_mode: false,
             point_sprites: PointSprites::None,
@@ -598,6 +651,12 @@ impl Default for RenderOptions {
             flow_spacing: None,
             flow_dash: 0.35,
             flow_time: 0.0,
+            burns: Vec::new(),
+            burn_on_click: false,
+            lens: 0.0,
+            motion: None,
+            shutter: 0.0,
+            rolling_shutter: 0.0,
             scalar_bar: false,
             volume: false,
             volume_inverse: false,

@@ -1071,6 +1071,75 @@ fn extent(img: &igv_scene::Image) -> (u32, u32, u32, u32) {
     (x0, y0, x1, y1)
 }
 
+/// `point_history` draws the sweeps up to the time shown, without uploading the points again.
+#[test]
+fn sweeps_play_one_by_one() {
+    let mut s = Scene::new("sweeps");
+    s.add_points(PointData {
+        name: "p".into(),
+        positions: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        colors: Some(vec![[1.0; 4]; 2]),
+        sweeps: vec![igv_scene::Sweep { time: 0.0, start: 0 }, igv_scene::Sweep { time: 1.0, start: 1 }],
+        ..Default::default()
+    });
+    s.nodes.push(Default::default());
+    with_renderer(|r| {
+        let cam = camera_at([0.0; 3], 6.0);
+        let mut o = opts(200, 100);
+        o.point_size = 12.0;
+        o.anti_aliasing = AntiAliasing::None;
+        for (time, history, want) in [
+            (0.0, None, [true, true]),
+            (0.0, Some(0.0), [true, false]),
+            (0.9, Some(0.0), [true, false]),
+            (1.0, Some(0.0), [false, true]),
+            (1.0, Some(1.0), [true, true]),
+            (-5.0, Some(0.0), [true, false]),
+        ] {
+            s.evaluate_animation(&[], time);
+            o.point_history = history;
+            let img = render(r, &s, &cam, &o).image;
+            let mut lit = [false; 2];
+            for y in 0..100 {
+                for x in 0..200 {
+                    lit[(x / 100) as usize] |= pixel(&img, x, y)[0] > 200;
+                }
+            }
+            assert_eq!(lit, want, "at {time} s, history {history:?}");
+        }
+    });
+}
+
+/// Big clouds draw the depth of some points first; points of sweeps that are not shown must not hide the others there.
+#[test]
+fn hidden_sweeps_hide_nothing() {
+    const SIDE: usize = 350;
+    let grid =
+        |z: f32| (0..SIDE * SIDE).map(move |i| [(i % SIDE) as f32 / 175.0 - 1.0, (i / SIDE) as f32 / 175.0 - 1.0, z]);
+    let n = SIDE * SIDE;
+    let mut s = Scene::new("sweeps");
+    s.add_points(PointData {
+        name: "p".into(),
+        // A red sheet in front of a green one.
+        positions: grid(0.5).chain(grid(0.0)).collect(),
+        colors: Some([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]].into_iter().flat_map(|c| vec![c; n]).collect()),
+        sweeps: vec![igv_scene::Sweep { time: 0.0, start: 0 }, igv_scene::Sweep { time: 1.0, start: n }],
+        ..Default::default()
+    });
+    s.nodes.push(Default::default());
+    with_renderer(|r| {
+        let cam = Camera { eye: [0.0, 0.0, 5.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], ..Default::default() };
+        let mut o = opts(200, 200);
+        o.point_size = 12.0;
+        for (time, history, channel) in [(0.0, 0.0, 0), (1.0, 0.0, 1), (1.0, 9.0, 0)] {
+            s.evaluate_animation(&[], time);
+            o.point_history = Some(history);
+            let p = pixel(&render(r, &s, &cam, &o).image, 100, 100);
+            assert!(p[channel] > 200 && p[1 - channel] < 60, "at {time}, last {history} s: {p:?}");
+        }
+    });
+}
+
 #[test]
 fn point_sprite_shapes() {
     with_renderer(|r| {

@@ -84,6 +84,9 @@ struct BlurTargets {
     rhomboid_bg: wgpu::BindGroup,
 }
 
+/// Time for a radiance field to take in the window while the view changes, in ms.
+const FIELD_FRAME_MS: f64 = 30.0;
+
 struct Targets {
     id: u64,
     w: u32,
@@ -288,6 +291,8 @@ enum AuxKind {
     PointChunk {
         set: usize,
         chunk: usize,
+        first: u32,
+        end: u32,
     },
     MeshPoints {
         mesh: usize,
@@ -322,6 +327,7 @@ pub struct WgpuRenderer {
     ibl: IblGpu,
     scene_gpu: Option<SceneGpu>,
     bounds_cache: Option<(u64, Aabb)>,
+    local_bounds: Option<(u64, igv_scene::scene::LocalBounds)>,
     default_env: Option<Arc<Env>>,
     env_cache: Vec<(EnvKey, Arc<Env>)>,
     cmaps: HashMap<String, (u64, wgpu::Texture, wgpu::TextureView)>,
@@ -364,6 +370,11 @@ pub struct WgpuRenderer {
     offscreen: Option<(Tex, u32, u32)>,
     readback: Option<GrowBuf>,
     splats: SplatRenderer,
+    fields: crate::field::FieldRenderer,
+    /// The view the window showed last, and how long a field takes at full resolution, in ms.
+    field_view: Option<(Camera, u64, [u32; 2])>,
+    field_cost: Arc<std::sync::atomic::AtomicU32>,
+    field_refining: u32,
     splat_gpu_default: bool,
     /// Volume rendering (F3D `--volume`): resampled grid cache and the ray-marching pass.
     volumes: VolumeRenderer,
@@ -371,6 +382,7 @@ pub struct WgpuRenderer {
     final_shader: Option<FinalShaderGpu>,
     /// Image the normal final pass writes when a final shader runs: (texture, render view, raw non-sRGB view, w, h, format).
     final_tex: Option<FinalTex>,
+    lens: Option<crate::lens::Lens>,
     /// Final shader source that failed to compile, with the error (not recompiled until the source changes).
     final_shader_failed: Option<(String, String)>,
     /// Persistent per-frame scratch buffers (reused across frames to avoid heap allocations).
@@ -449,6 +461,40 @@ pub fn instance_flags() -> wgpu::InstanceFlags {
     }
 }
 
+/// While alive, the Vulkan loader starts only NVIDIA's driver. By default it starts every installed one, and on a PC
+/// that also has an integrated GPU the second takes ~40 ms to be passed over. If this finds no GPU, the caller
+/// looks again without the limit.
+#[cfg(windows)]
+struct OnlyNvidiaDriver;
+
+#[cfg(windows)]
+impl OnlyNvidiaDriver {
+    const VAR: &str = "VK_LOADER_DRIVERS_SELECT";
+
+    /// `None` when the user already chooses the backend or drivers, or NVIDIA's driver is not installed.
+    fn new() -> Option<Self> {
+        let chosen = [Self::VAR, "VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "WGPU_BACKEND"];
+        if chosen.iter().any(|v| std::env::var_os(v).is_some()) {
+            return None;
+        }
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("System32");
+        if !system.join("nvapi64.dll").exists() {
+            return None;
+        }
+        // SAFETY: changing the environment is safe on Windows, also with other threads running.
+        unsafe { std::env::set_var(Self::VAR, "*nv-vk64*") };
+        Some(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OnlyNvidiaDriver {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(Self::VAR) };
+    }
+}
+
 /// Optional adapter features requested by IGV (currently hardware pipeline caching when supported).
 pub fn required_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     let mut wanted = wgpu::Features::PIPELINE_CACHE;
@@ -470,8 +516,21 @@ impl WgpuRenderer {
         let timing = std::env::var_os("IGV_TIMING").is_some();
         let flags = instance_flags();
         let mut found = None;
-        for backends in backend_preference() {
+        let mut tries: Vec<(wgpu::Backends, bool)> = backend_preference().into_iter().map(|b| (b, false)).collect();
+        if cfg!(windows) {
+            tries.insert(0, (wgpu::Backends::VULKAN, true));
+        }
+        for (backends, _nvidia_only) in tries {
+            #[cfg(windows)]
+            let limit = if _nvidia_only {
+                let Some(l) = OnlyNvidiaDriver::new() else { continue };
+                Some(l)
+            } else {
+                None
+            };
             let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, flags, ..Default::default() });
+            #[cfg(windows)]
+            drop(limit);
             if timing {
                 eprintln!("igv timing: wgpu instance {backends:?} {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
             }
@@ -523,6 +582,7 @@ impl WgpuRenderer {
         let limits = device.limits();
         let layouts = Layouts::new(&device);
         let splats = SplatRenderer::new(&device, &queue);
+        let fields = crate::field::FieldRenderer::new(&device);
         let volumes = VolumeRenderer::new(&device);
         let defaults = Defaults::new(&device, &queue);
         let mk = |label: &str, size: u64, usage: wgpu::BufferUsages| {
@@ -564,6 +624,7 @@ impl WgpuRenderer {
             pipes,
             scene_gpu: None,
             bounds_cache: None,
+            local_bounds: None,
             default_env: None,
             env_cache: Vec::new(),
             cmaps: HashMap::new(),
@@ -598,9 +659,14 @@ impl WgpuRenderer {
             readback: None,
             final_shader: None,
             final_tex: None,
+            lens: None,
             final_shader_failed: None,
             scratch: FrameScratch::default(),
             last_culled_instances: 0,
+            fields,
+            field_view: None,
+            field_cost: Arc::default(),
+            field_refining: 1,
             splats,
             splat_gpu_default,
             volumes,
@@ -616,6 +682,12 @@ impl WgpuRenderer {
     pub fn set_splat_gpu_sort(&mut self, on: bool) {
         self.splat_gpu_default = on;
         self.splats.set_gpu_sort(on);
+    }
+
+    /// Test hook: how many splat sets were uploaded so far. Not API.
+    #[doc(hidden)]
+    pub fn __splat_uploads(&self) -> u64 {
+        self.splats.uploads
     }
 
     /// Test hook: the GPU splat order of `sd` and the average sort time in ms. Not API.
@@ -645,7 +717,11 @@ impl WgpuRenderer {
         {
             return bounds;
         }
-        let bounds = scene.bounds();
+        // Where things are changes on every frame of an animation; what they are does not.
+        if self.local_bounds.as_ref().is_none_or(|(content, _)| *content != scene.content_revision) {
+            self.local_bounds = Some((scene.content_revision, scene.local_bounds()));
+        }
+        let bounds = self.local_bounds.as_ref().map_or(Aabb::EMPTY, |(_, local)| scene.bounds_within(local));
         self.bounds_cache = Some((scene.revision, bounds));
         bounds
     }
@@ -709,7 +785,9 @@ impl WgpuRenderer {
         height: u32,
     ) -> Result<FrameMeta, RenderError> {
         let t0 = Instant::now();
-        let mut meta = self.render_checked(
+        let scale = self.field_scale(scene, camera, [width, height]);
+        self.fields.scale = scale;
+        let drawn = self.render_checked(
             scene,
             camera,
             options,
@@ -720,7 +798,20 @@ impl WgpuRenderer {
             true,
             None,
             validate_interactive(),
-        )?;
+        );
+        self.fields.scale = 1;
+        let mut meta = drawn?;
+        if self.fields.any() {
+            let (cost, sent) = (Arc::clone(&self.field_cost), Instant::now());
+            self.queue.on_submitted_work_done(move || {
+                let ms = sent.elapsed().as_secs_f64() * 1e3 * f64::from(scale * scale);
+                cost.store(ms as u32 + 1, std::sync::atomic::Ordering::Relaxed);
+            });
+            if scale > 1 {
+                meta.approximations
+                    .push(format!("radiance field drawn at 1/{scale} resolution while the view changes"));
+            }
+        }
         if options.grid && options.grid_reflection > 0.0 {
             // Same mirrored re-render as the offscreen path, blended over the finished frame. Costs nothing at 0.
             let mut o = options.clone();
@@ -732,6 +823,35 @@ impl WgpuRenderer {
         }
         meta.frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
         Ok(meta)
+    }
+
+    /// Pixels per sample for a radiance field in the window: few enough samples to keep up while the view changes, then
+    /// twice as many along each side with every frame until there is one per pixel.
+    fn field_scale(&mut self, scene: &Scene, camera: &Camera, size: [u32; 2]) -> u32 {
+        if scene.fields.is_empty() {
+            self.field_view = None;
+            self.field_refining = 1;
+            return 1;
+        }
+        let view = Some((*camera, scene.revision, size));
+        if self.field_view == view {
+            self.field_refining = (self.field_refining / 2).max(1);
+        } else {
+            self.field_view = view;
+            let full = match self.field_cost.load(std::sync::atomic::Ordering::Relaxed) {
+                // Not measured yet: a guess from the size.
+                0 => size[0] * size[1] / 4000,
+                ms => ms,
+            };
+            let keeps_up = (f64::from(full) / FIELD_FRAME_MS).sqrt().ceil() as u32;
+            self.field_refining = keeps_up.next_power_of_two().clamp(1, 8);
+        }
+        self.field_refining
+    }
+
+    /// Whether the window's last frame showed a radiance field coarsely, so that another frame would sharpen it.
+    pub fn field_refining(&self) -> bool {
+        self.field_refining > 1
     }
 
     /// Where the scalar bar of a `width` x `height` frame of `scene` goes and what its title and value labels say, or
@@ -1450,7 +1570,7 @@ impl WgpuRenderer {
         if self.targets.as_ref().is_none_or(|t| t.w != w || t.h != h) {
             let d = &self.device;
             let hdr = make_tex(d, "hdr", w, h, HDR_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
-            let depth = make_tex(d, "depth", w, h, DEPTH_FORMAT, rt);
+            let depth = make_tex(d, "depth", w, h, DEPTH_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
             let ldr = make_tex(d, "ldr", w, h, LDR_FORMAT, rt);
             let hdr_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("hdr bg"),
@@ -1954,6 +2074,8 @@ impl WgpuRenderer {
         let mut any_transmission = false;
         let splat_pending = &mut scratch.splat_pending;
         self.splats.sync_scene(scene);
+        self.fields.sync_scene();
+        let mut field_draws = Vec::new();
         let splat_limit = self.max_storage_binding.min(self.max_buffer);
         let scalar_on = scalar_range.is_some();
         let scalar_direct =
@@ -2092,10 +2214,17 @@ impl WgpuRenderer {
                         });
                     }
                 }
+                Geometry::Field(fi) => {
+                    let Some(f) = scene.fields.get(fi) else { continue };
+                    match self.fields.prepare(&self.device, &self.layouts, f, &(view_m * m_world), splat_limit) {
+                        Ok(draw) => field_draws.push(draw),
+                        Err(e) => approx.push(e),
+                    }
+                }
                 Geometry::Splats(si) => {
                     let Some(sd) = scene.splats.get(si) else { continue };
                     let Some((_, degree, sh_stride)) =
-                        self.splats.ensure_set(&self.device, si, sd, splat_limit, &mut approx)
+                        self.splats.ensure_set(&self.device, sd, splat_limit, &mut approx)
                     else {
                         continue;
                     };
@@ -2107,7 +2236,8 @@ impl WgpuRenderer {
                     let fwd_local =
                         inv_model.transform_vector3(inv_view.transform_vector3(DVec3::NEG_Z)).normalize_or_zero();
                     splat_pending.push(splats::Pending {
-                        set: si,
+                        set: splats::set_key(sd),
+                        index: si,
                         zrow: splats::z_row(&mv),
                         cull: if ortho {
                             Default::default()
@@ -2132,10 +2262,18 @@ impl WgpuRenderer {
                         culled_instances += 1;
                         continue;
                     }
+                    let shown = scene.shown_points(pi, options.point_history);
+                    let mut start = 0;
                     for (ci, c) in g.chunks.iter().enumerate() {
+                        let within = |i: usize| i.saturating_sub(start).min(c.count as usize) as u32;
+                        let (first, end) = (within(shown.start), within(shown.end));
+                        start += c.count as usize;
+                        if first >= end {
+                            continue;
+                        }
                         let scalar_ok = scalar_on && c.scalar.is_some();
                         aux.push(Aux {
-                            kind: AuxKind::PointChunk { set: pi, chunk: ci },
+                            kind: AuxKind::PointChunk { set: pi, chunk: ci, first, end },
                             offset: (uniforms.len() as u64 * stride) as u32,
                             scalar: scalar_ok,
                         });
@@ -2172,7 +2310,7 @@ impl WgpuRenderer {
         // target the tone-mapping pass is switched to a plain clamp (exposure 1); otherwise they are tone mapped like
         // the rest of the frame.
         let mut splat_sort_note: Option<usize> = None;
-        let splats_display = !splat_pending.is_empty()
+        let splats_display = (!splat_pending.is_empty() || !field_draws.is_empty())
             && entries.is_empty()
             && aux.is_empty()
             && armature_offset.is_none()
@@ -2307,7 +2445,7 @@ impl WgpuRenderer {
         let shadow_proj_f32 = mat4_to_f32(&shadow_proj);
         let shadow_key = if shadow_active {
             let sg_fp = self.scene_gpu.as_ref().expect("scene").fingerprint;
-            let mut h = sg_fp ^ 0xcbf2_9ce4_8422_2325;
+            let mut h = sg_fp ^ scene.revision.rotate_left(32) ^ 0xcbf2_9ce4_8422_2325;
             let mut mix = |v: u64| {
                 h ^= v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
                 h = h.rotate_left(27).wrapping_mul(0x0000_0100_0000_01b3);
@@ -2413,7 +2551,9 @@ impl WgpuRenderer {
             ));
         }
         let bar_on = scalar_bar;
-        let fuse_tonemap = ss == 1 && !use_fxaa && !use_taa && !display_depth && !options.axes && !bar_on && !fs_on;
+        let lens_on = !display_depth && crate::lens::wanted(options);
+        let fuse_tonemap =
+            ss == 1 && !use_fxaa && !use_taa && !display_depth && !options.axes && !bar_on && !fs_on && !lens_on;
         let ds_split = opaque_runs.partition_point(|r| !r.double_sided);
         let has_ds_opaque = ds_split < opaque_runs.len();
         let has_cull_opaque = ds_split > 0;
@@ -2496,6 +2636,7 @@ impl WgpuRenderer {
             }
             if !splat_pending.is_empty() {
                 self.splats.ensure_pipeline(d, l);
+                self.splats.set_variant(d, l, !options.burns.is_empty(), lens_on && crate::lens::moving(options));
             }
             if sky_env.is_some() {
                 p.ensure(d, l, PipeKey::Sky { depth: !blur_sky });
@@ -2639,6 +2780,16 @@ impl WgpuRenderer {
                 0.0,
                 0.0,
             ],
+            burns: {
+                let mut out = [[0.0, 0.0, 0.0, -1.0]; 4];
+                for (b, to) in options.burns.iter().rev().zip(out.as_chunks_mut::<2>().0) {
+                    let at = view_m.transform_point3(DVec3::from(b.at)).as_vec3();
+                    let up = view_m.transform_vector3(DVec3::from(b.up)).normalize_or_zero().as_vec3();
+                    to[0] = at.extend(b.age.max(0.0)).to_array();
+                    to[1] = up.extend(b.reach).to_array();
+                }
+                out
+            },
             axis_colors: {
                 let enc = |c: f32| {
                     let x = c.clamp(0.0, 1.0);
@@ -3213,21 +3364,23 @@ impl WgpuRenderer {
                 }
                 pass.set_bind_group(0, frame_bg, &[a.offset]);
                 match a.kind {
-                    AuxKind::PointChunk { set, chunk } => {
+                    AuxKind::PointChunk { set, chunk, first, end } => {
                         let Some(Some(g)) = sg.points.get(set) else { continue };
                         let c = &g.chunks[chunk];
                         let bg = if a.scalar { c.scalar.as_ref().map_or(&c.base_bg, |s| &s.1) } else { &c.base_bg };
                         pass.set_bind_group(1, bg, &[]);
                         if cloud_key == PipeKey::PointCloud {
-                            if cloud_depth && c.count >= CLOUD_DEPTH_COUNT {
+                            if cloud_depth && end - first >= CLOUD_DEPTH_COUNT {
+                                // Only points that are shown may hide others.
+                                let sample = first.div_ceil(CLOUD_SAMPLE) * 3..end.div_ceil(CLOUD_SAMPLE) * 3;
                                 pass.set_pipeline(pipes.get(PipeKey::PointCloudDepth));
-                                pass.draw(0..c.count.div_ceil(CLOUD_SAMPLE) * 3, 0..1);
+                                pass.draw(sample, 0..1);
                                 pass.set_pipeline(pipes.get(cloud_key));
                             }
-                            pass.draw(0..c.count * 3, 0..1);
+                            pass.draw(first * 3..end * 3, 0..1);
                         } else {
                             pass.set_vertex_buffer(0, c.buf.slice(..));
-                            pass.draw(0..4, 0..c.count);
+                            pass.draw(0..4, first..end);
                         }
                     }
                     AuxKind::MeshPoints { mesh } => {
@@ -3263,12 +3416,19 @@ impl WgpuRenderer {
                 pass.set_bind_group(1, axes_grid_bg, &[]);
                 pass.draw(0..6, 0..axes_grid_count);
             }
-            if !splat_draws.is_empty() && !display_depth {
-                // Gaussian splats: depth-tested against the opaque depth, sorted back to front, not depth-writing. They
+            if !(splat_draws.is_empty() && field_draws.is_empty()) && !display_depth {
+                // Radiance fields, then the splats.
+                // Gaussian splats: depth-tested against the opaque depth, sorted front to back, not depth-writing. They
                 // blend in their own layer, so what follows them needs a new pass.
                 drop(pass);
                 let t = targets;
-                self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.view);
+                if !field_draws.is_empty() {
+                    let hdr = (&t.hdr.tex, &t.hdr.view);
+                    self.fields.encode(device, enc, frame_bg, &mut field_draws, hdr, &t.depth.view);
+                }
+                if !splat_draws.is_empty() {
+                    self.splats.encode(device, enc, frame_bg, &splat_draws, &t.hdr.tex, &t.hdr.view, &t.depth.tex);
+                }
                 pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("after splats"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3400,6 +3560,15 @@ impl WgpuRenderer {
             pass.draw(0..6, 0..arm.count);
         }
 
+        // The finished picture goes to the lens first, if there is one, then to the user's shader, then to `target`.
+        let finished = target;
+        let before_shader = if fs_on { self.final_tex.as_ref().expect("final tex").1.clone() } else { target.clone() };
+        let before_lens = lens_on.then(|| {
+            let lens = self.lens.get_or_insert_with(|| crate::lens::Lens::new(&self.device));
+            lens.target(&self.device, (w, h), format)
+        });
+        let target = before_lens.as_ref().unwrap_or(&before_shader);
+
         // 5. Tone mapping (fused straight into `target` when no AA / overlay / final-shader follows, else via LDR).
         if fuse_tonemap {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3508,7 +3677,7 @@ impl WgpuRenderer {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("final"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: if fs_on { &self.final_tex.as_ref().expect("final tex").1 } else { target },
+                        view: target,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -3522,6 +3691,12 @@ impl WgpuRenderer {
                 pass.set_pipeline(pipes.get(PipeKey::Final { mode, format }));
                 pass.set_bind_group(0, final_bg, &[]);
                 pass.draw(0..3, 0..1);
+            }
+            if let Some(lens) = self.lens.as_mut().filter(|_| lens_on) {
+                let far = if splat_draws.is_empty() { None } else { self.splats.distances() };
+                let depth = &targets.depth.view;
+                let (device, queue) = (&self.device, &self.queue);
+                lens.encode(device, queue, enc, camera, options, &proj, depth, far, &before_shader, opaque_alpha);
             }
             if fs_on {
                 // User final shader: reads the finished image as display-referred values, writes the real target.
@@ -3540,7 +3715,7 @@ impl WgpuRenderer {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("user final shader"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
+                        view: finished,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -3864,6 +4039,10 @@ impl RenderBackend for WgpuRenderer {
 
     fn apply_final_shader(&mut self, image: &Image, source: &str, time: f32) -> Option<Result<Image, RenderError>> {
         Some(WgpuRenderer::apply_final_shader(self, image, source, time))
+    }
+
+    fn save_caches(&mut self) {
+        self.flush_pipeline_cache();
     }
 
     fn render(&mut self, scene: &Scene, camera: &Camera, options: &RenderOptions) -> Result<RenderOutput, RenderError> {

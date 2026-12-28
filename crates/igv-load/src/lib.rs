@@ -20,6 +20,7 @@ mod gltf_draco;
 mod gltf_extra;
 mod ifc;
 pub mod img;
+mod ingp;
 mod lidar_bin;
 mod material;
 mod mdl;
@@ -35,7 +36,10 @@ mod ros;
 mod slpk;
 mod sog_write;
 mod splat_formats;
+mod splat_lod;
 mod splats;
+#[cfg(feature = "ros")]
+mod sqlite;
 mod stl;
 mod urdf;
 mod vdb;
@@ -49,7 +53,7 @@ mod webp_write;
 mod weld;
 mod xbf;
 
-pub use sog_write::write_sog;
+pub use sog_write::{is_chunked, write_sog};
 
 use glam::DMat4;
 use igc_core::Vec3;
@@ -108,7 +112,7 @@ pub fn volume_extension_for_hint(hint: &str) -> Option<&'static str> {
     if is_drc_hint(hint) {
         return Some("drc");
     }
-    for ext in ["urdf", "ksplat", "sog", "e57", "mcap", "bag"] {
+    for ext in ["urdf", "ksplat", "sog", "ingp", "e57", "mcap", "db3", "bag"] {
         if hint.trim().trim_start_matches('.').eq_ignore_ascii_case(ext) {
             return Some(ext);
         }
@@ -401,6 +405,9 @@ impl ConverterLoader {
             let bytes = std::fs::read(path).map_err(|e| map_io(&e, path))?;
             return vtm::load(self, path, &bytes);
         }
+        if ingp::wants(path, forced) {
+            return ingp::load(path);
+        }
         if let Some(result) = splat_formats::try_load(path, forced) {
             return result;
         }
@@ -458,7 +465,7 @@ impl ConverterLoader {
         }
         if forced.map_or_else(|| is_ros_path(path), is_ros_hint) {
             #[cfg(feature = "ros")]
-            return ros::load(path);
+            return ros::load(path, &|p| self.load_inner(p, None, &BTreeMap::new()));
             #[cfg(not(feature = "ros"))]
             return Err(LoadError::UnsupportedFormat(format!(
                 "{}: ROS recordings need igv built with the `ros` feature",
@@ -854,6 +861,12 @@ impl Loader for ConverterLoader {
                 animation_support: AnimationSupport::None,
             },
             FormatInfo {
+                name: "instant-ngp snapshot".into(),
+                extensions: vec!["ingp".into()],
+                carries: "Neural radiance field (hash grid and networks) with its training cameras".into(),
+                animation_support: AnimationSupport::None,
+            },
+            FormatInfo {
                 name: "PlayCanvas SOG".into(),
                 extensions: vec!["sog".into()],
                 carries: "Gaussian splats packed into images, versions 1 to 3 (also an unpacked meta.json or a chunked lod-meta.json)".into(),
@@ -899,8 +912,8 @@ impl Loader for ConverterLoader {
             },
             FormatInfo {
                 name: "ROS recordings".into(),
-                extensions: vec!["mcap".into(), "bag".into()],
-                carries: "Poses, TF, point clouds and laser scans of MCAP files and ROS 1 bags".into(),
+                extensions: vec!["mcap".into(), "db3".into(), "bag".into()],
+                carries: "Poses, TF, point clouds and laser scans of MCAP files, ROS 2 .db3 files and ROS 1 bags".into(),
                 animation_support: AnimationSupport::Single,
             },
             FormatInfo {
@@ -1216,7 +1229,7 @@ fn is_ros_path(path: &Path) -> bool {
 
 fn is_ros_hint(hint: &str) -> bool {
     let h = hint.trim().trim_start_matches('.');
-    h.eq_ignore_ascii_case("mcap") || h.eq_ignore_ascii_case("bag")
+    ["mcap", "db3", "bag"].iter().any(|e| h.eq_ignore_ascii_case(e))
 }
 
 fn is_drc_path(path: &Path) -> bool {
@@ -1468,7 +1481,7 @@ fn convert_document_with_images_and_params(
         let key = GeometryRef::PointCloud(c.id);
         if splats::is_gaussian_splat_cloud(&c) {
             if let Some(sd) = splats::convert_splats(&c, &mut notes) {
-                scene.splats.push(sd);
+                scene.splats.push(sd.into());
                 geom.entry(key).or_default().push((Geometry::Splats(scene.splats.len() - 1), None));
             }
             continue;
@@ -1597,6 +1610,7 @@ fn convert_document_with_images_and_params(
                     Geometry::Mesh(i) => scene.meshes[i].name.clone(),
                     Geometry::Points(i) => scene.points[i].name.clone(),
                     Geometry::Splats(i) => scene.splats[i].name.clone(),
+                    Geometry::Field(i) => scene.fields[i].name.clone(),
                 };
                 scene.instances.push(Instance {
                     name,

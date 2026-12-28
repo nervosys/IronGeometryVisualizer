@@ -158,13 +158,24 @@ pub struct Playback {
     pub looping: bool,
     /// F3D `--frame-rate`: ticks per second in the window, and the frame duration of groups without solver times.
     pub frame_rate: f64,
+    /// Someone chose `frame_rate`. Until then the window plays animations at the display's rate.
+    #[serde(skip)]
+    pub frame_rate_set: bool,
     /// The clock time, `None` until the first snapshot is placed on a timeline.
     pub time: Option<f64>,
 }
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { playing: false, backward: false, speed: 1.0, looping: true, frame_rate: 30.0, time: None }
+        Self {
+            playing: false,
+            backward: false,
+            speed: 1.0,
+            looping: true,
+            frame_rate: 30.0,
+            frame_rate_set: false,
+            time: None,
+        }
     }
 }
 
@@ -440,6 +451,7 @@ impl Session {
                 return Err(CommandError::params("frame_rate must be a positive number"));
             }
             next.frame_rate = r;
+            next.frame_rate_set = true;
         }
         let rate_changed = next.frame_rate != self.playback.frame_rate;
         self.playback = next;
@@ -594,6 +606,7 @@ impl Session {
         }
         self.options.animation_indices = clips.iter().map(|&c| c as i32).collect();
         self.options.camera_index = Some(camera as u32);
+        self.options.burn_on_click = true;
         self.apply_scene_animation(0.0);
         let duration = self.scene.animations[clip].duration;
         Ok(json!({"camera_index": camera, "animation_index": clip, "duration": duration}))
@@ -731,6 +744,61 @@ mod tests {
         assert_eq!(p.time_in(&tl, 2), 3.0);
         assert_eq!(p.advance(&tl, 2, 0.5), 2);
         assert_eq!(p.time, Some(3.5));
+    }
+
+    /// `point_history` puts a cloud with GPS times on the timeline, given before the load or after it, also when the
+    /// load runs in the background.
+    #[test]
+    fn point_history_plays_a_cloud_by_its_times() {
+        use igv_scene::{FormatInfo, LoadError, Loader, PointData, ScalarArray, ScalarLocation, Scene};
+        struct Survey;
+        impl Loader for Survey {
+            fn load(&self, _: &std::path::Path) -> Result<Scene, LoadError> {
+                let mut s = Scene::new("survey");
+                s.add_points(PointData {
+                    positions: vec![[2.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0]],
+                    scalars: vec![ScalarArray {
+                        name: "GpsTime".into(),
+                        location: ScalarLocation::Point,
+                        components: 1,
+                        values: vec![20.0, 0.0, 10.0],
+                        units: None,
+                    }],
+                    ..Default::default()
+                });
+                Ok(s)
+            }
+            fn formats(&self) -> Vec<FormatInfo> {
+                Vec::new()
+            }
+        }
+        let history = json!({"options": {"point_history": 1.0}});
+        let session = || Session::new(std::sync::Arc::new(Survey));
+        let check = |s: &mut Session, how: &str| {
+            assert!(s.uses_scene_animation(), "{how}");
+            for (time, want) in [(0.0, 0..1), (10.5, 1..2), (20.0, 2..3)] {
+                s.execute("seek_time", json!({"time": time})).unwrap();
+                assert_eq!(s.scene.shown_points(0, s.options.point_history), want, "{how}, at {time} s");
+            }
+        };
+
+        let mut s = session();
+        s.execute("open", json!({"path": "a.las"})).unwrap();
+        assert!(!s.uses_scene_animation(), "a plain load keeps the cloud as it is");
+        assert_eq!(s.scene.points[0].positions[0][0], 2.0);
+        s.execute("set_options", history.clone()).unwrap();
+        check(&mut s, "after the load");
+
+        let mut s = session();
+        s.execute("set_options", history.clone()).unwrap();
+        s.execute("open", json!({"path": "a.las"})).unwrap();
+        check(&mut s, "before the load");
+
+        let mut s = session();
+        s.execute("set_options", history).unwrap();
+        let load = s.file_load().command("open", json!({"path": "a.las"})).unwrap();
+        s.finish_file_load(load);
+        check(&mut s, "in the background");
     }
 
     #[test]

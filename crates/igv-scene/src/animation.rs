@@ -40,7 +40,7 @@ pub fn animation_support_for_extension(ext: &str) -> AnimationSupport {
     match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "gltf" | "glb" => AnimationSupport::Multi,
         "fbx" | "dae" | "usd" | "usda" | "usdc" | "usdz" | "x" | "mdl" | "urdf" | "tum" | "kitti" | "g2o" | "mcap"
-        | "bag" => AnimationSupport::Single,
+        | "db3" | "bag" => AnimationSupport::Single,
         "abc" | "vtkhdf" | "e" | "ex2" | "exo" | "g" | "nc" | "cdf" | "ncdf" | "series" => AnimationSupport::Unique,
         _ => AnimationSupport::None,
     }
@@ -645,8 +645,11 @@ impl Scene {
         let skinned_instances: HashSet<usize> = self.skins.iter().flat_map(|s| s.instances.iter().copied()).collect();
         let identity_cols = DMat4::IDENTITY.to_cols_array();
 
-        // Moving only cameras is no change to the scene, and must not make the renderers upload it again.
-        let mut drawn = !self.skins.is_empty() || !self.morphs.is_empty();
+        // Moving only cameras is no change to the scene, and moving instances is none to their geometry: neither must
+        // make the renderers upload it again.
+        let deformed = !self.skins.is_empty() || !self.morphs.is_empty();
+        let mut drawn = self.time != time && self.points.iter().any(|p| !p.sweeps.is_empty());
+        self.time = time;
         for (node, world) in self.nodes.iter_mut().zip(worlds.iter()) {
             let cols = world.to_cols_array();
             node.world_transform = Some(cols);
@@ -820,8 +823,10 @@ impl Scene {
             }
         }
 
-        if drawn {
+        if deformed {
             self.touch();
+        } else if drawn {
+            self.touch_pose();
         }
         true
     }

@@ -1829,6 +1829,7 @@ dependencies = [
  "e57",
  "flate2",
  "glam",
+ "half",
  "igc-core",
  "igc-formats",
  "igc-geom",

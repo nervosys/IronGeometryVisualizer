@@ -1,12 +1,15 @@
-//! ROS recordings: MCAP (`.mcap`, ROS 2 CDR or ROS 1 messages) and ROS 1 bags (`.bag`).
+//! ROS recordings: MCAP (`.mcap`, ROS 2 CDR or ROS 1 messages), ROS 2 SQLite files (`.db3`) and ROS 1 bags (`.bag`).
 //!
 //! Poses (`Odometry`, `PoseStamped`, `PoseWithCovarianceStamped`, `TransformStamped`, `Path`) become trajectories with
 //! a marker that moves on the timeline. `PointCloud2`, `LaserScan` and `MultiEchoLaserScan` sweeps are placed by the recorded TF tree and
 //! gathered into one cloud per topic in the fixed frame, thinned to a point budget. Without a pose topic, the moving
 //! TF frames themselves are the trajectories.
 //!
-//! Both containers are lists of records, some of them inside compressed chunks, so the file is mapped and chunks are
-//! decoded in parallel, one in memory per thread.
+//! A robot described in the recording (a `robot_description` topic) or by a URDF beside it (`<recording>.urdf` or
+//! `robot.urdf`) is drawn too: TF places it, and `JointState` messages, or else TF, move its joints.
+//!
+//! MCAP files and bags are lists of records, some of them inside compressed chunks, so the file is mapped and chunks are
+//! decoded in parallel, one in memory per thread. The rows of a `.db3` file are shared out by page.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
@@ -14,11 +17,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use glam::{DMat4, DQuat, DVec3};
+use igv_scene::animation::AnimationClip;
 use igv_scene::{LoadError, PointData, ScalarArray, ScalarLocation, Scene, srgb_to_linear};
 use rayon::prelude::*;
 
 use crate::capture::{Lens, Marker, Pose, add_mover, add_path, height_colors, marker_size, ramp};
-use crate::map_io;
+use crate::urdf::{self, Robot, Tracks};
+use crate::{map_io, sqlite};
 
 const MCAP_MAGIC: &[u8] = b"\x89MCAP0\r\n";
 const BAG_MAGIC: &[u8] = b"#ROSBAG V2.0\n";
@@ -30,7 +35,12 @@ const MAX_POSES: usize = 5_000_000;
 const MAX_TRACKS: usize = 16;
 
 pub(crate) fn looks_like_ros(bytes: &[u8]) -> bool {
-    bytes.starts_with(MCAP_MAGIC) || bytes.starts_with(BAG_MAGIC)
+    // Many programs keep SQLite files; the schema at the start tells whose this is.
+    let is_db3 = || {
+        let column = b"serialization_format";
+        bytes.starts_with(sqlite::MAGIC) && bytes[..bytes.len().min(65536)].windows(column.len()).any(|w| w == column)
+    };
+    bytes.starts_with(MCAP_MAGIC) || bytes.starts_with(BAG_MAGIC) || is_db3()
 }
 
 // ---- containers ----
@@ -201,6 +211,9 @@ enum Ty {
     Scan,
     /// A scan with several echoes per beam, of which the first is used.
     EchoScan,
+    Joints,
+    /// The URDF of the robot.
+    Description,
 }
 
 impl Ty {
@@ -216,6 +229,8 @@ impl Ty {
             "sensor_msgs/PointCloud2" => Self::Cloud,
             "sensor_msgs/LaserScan" => Self::Scan,
             "sensor_msgs/MultiEchoLaserScan" => Self::EchoScan,
+            "sensor_msgs/JointState" => Self::Joints,
+            "std_msgs/String" => Self::Description,
             _ => return None,
         })
     }
@@ -326,6 +341,8 @@ struct Found {
     first_sweep: Option<f64>,
     /// Latest `Path` message per topic: its time and poses.
     paths: HashMap<u32, (f64, String, Vec<Pose>)>,
+    joints: Tracks,
+    robot: Option<String>,
     messages: usize,
     bad: usize,
 }
@@ -377,6 +394,21 @@ fn first_pass(f: &mut Found, channel: u32, topic: &Topic, log_time: f64, data: &
             }
             *f.points.entry(channel).or_default() += (m.u32()? as usize).min(data.len());
         }
+        Ty::Joints => {
+            let (t, _) = m.header(log_time)?;
+            let names = (0..m.u32()?).map(|_| m.str()).collect::<Option<Vec<_>>>()?;
+            // Drivers without encoders leave the positions out.
+            for (_, name) in (0..m.u32()?).zip(names) {
+                let q = m.f64()?;
+                if q.is_finite() {
+                    match f.joints.get_mut(name) {
+                        Some(track) => track.push((t, q)),
+                        None => drop(f.joints.insert(name.into(), vec![(t, q)])),
+                    }
+                }
+            }
+        }
+        Ty::Description => f.robot = Some(m.str()?.into()),
     }
     Some(())
 }
@@ -409,6 +441,94 @@ impl Frames {
         }
         (m, at)
     }
+
+    /// Poses of `frame` in the root of its tree, at every time something between them moved.
+    fn path_to_root(&self, frame: &str) -> Vec<Pose> {
+        let (mut times, mut at) = (Vec::new(), frame);
+        for _ in 0..64 {
+            let Some((parent, poses)) = self.0.get(at) else { break };
+            if poses.len() > 1 {
+                times.extend(poses.iter().map(|p| p.time));
+            }
+            at = parent;
+        }
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        if times.is_empty() {
+            times.push(0.0);
+        }
+        let pose = |time| {
+            let (_, rot, pos) = self.to_root(frame, time).0.to_scale_rotation_translation();
+            Pose { time, pos, rot }
+        };
+        times.into_iter().map(pose).collect()
+    }
+}
+
+// ---- robot ----
+
+type Nested<'a> = &'a dyn Fn(&Path) -> Result<Scene, LoadError>;
+
+/// The robot of a recording: from a file beside it, else from the recording itself.
+fn find_robot(path: &Path, described: Option<String>, nested: Nested, notes: &mut Vec<String>) -> Option<Robot> {
+    let base = path.parent().unwrap_or(Path::new("."));
+    let beside = [path.with_extension("urdf"), base.join("robot.urdf")].into_iter().find(|p| p.is_file());
+    let (what, bytes) = match beside {
+        Some(p) => {
+            (p.display().to_string(), std::fs::read(&p).map_err(|e| notes.push(format!("{}: {e}", p.display()))).ok()?)
+        }
+        None => ("robot_description".into(), described?.into_bytes()),
+    };
+    match urdf::build(&what, base, &bytes, nested) {
+        Ok(mut r) => {
+            notes.push(format!("robot '{}' from {what}", r.scene.name));
+            notes.append(&mut r.scene.provenance);
+            Some(r)
+        }
+        Err(e) => {
+            notes.push(format!("the robot is not drawn: {e}"));
+            None
+        }
+    }
+}
+
+/// Add the robot to the scene, where the recording has it and moving as it did from `start` on.
+fn add_robot(scene: &mut Scene, mut robot: Robot, joints: &Tracks, frames: &Frames, start: f64) {
+    let relative = |p: &Pose| Pose { time: p.time - start, pos: p.pos, rot: p.rot };
+    let tracks = joints.iter().map(|(n, t)| (n.clone(), t.iter().map(|&(t, q)| (t - start, q)).collect())).collect();
+    let (mut channels, [by_state, by_tf]) = robot.drive(&tracks, &|child, parent| {
+        let (p, poses) = frames.0.get(child)?;
+        (p == parent).then(|| poses.iter().map(relative).collect())
+    });
+    // The link that hangs on something other than the robot places it. TF often starts below the URDF's root.
+    let hangs = |l: &&str| frames.0.get(*l).is_some_and(|(parent, _)| !robot.is_link(parent));
+    let base = robot.links().find(hangs).map(String::from);
+    if let Some(link) = &base {
+        let poses: Vec<Pose> = frames.path_to_root(link).iter().map(relative).collect();
+        channels.extend(robot.place(link, &poses));
+    }
+    scene.provenance.push(format!(
+        "the robot is {}; {by_state} joints move by joint states, {by_tf} by TF",
+        base.map_or("at the origin, as no frame places it".into(), |l| format!("placed by its link {l}"))
+    ));
+    let nodes = scene.nodes.len();
+    let end = channels.iter().filter_map(|c| c.times.last()).copied().fold(0.0, f64::max);
+    let metadata = std::mem::take(&mut scene.metadata);
+    scene.merge(robot.scene);
+    scene.metadata = metadata;
+    channels.retain(|c| c.times.len() > 1);
+    if channels.is_empty() {
+        return;
+    }
+    for c in &mut channels {
+        c.node += nodes;
+    }
+    if scene.animations.is_empty() {
+        scene.animations.push(AnimationClip { name: "robot".into(), channels: Vec::new(), duration: 0.0 });
+    }
+    let clip = &mut scene.animations[0];
+    clip.duration = clip.duration.max(end);
+    clip.channels.extend(channels);
 }
 
 // ---- sweeps ----
@@ -420,6 +540,8 @@ struct Sweep {
     intensity: Vec<f32>,
     colors: Vec<[f32; 4]>,
     time: Vec<f32>,
+    /// Time and first point of every message.
+    starts: Vec<(f64, usize)>,
 }
 
 /// A numeric `PointField` value as `f64`.
@@ -456,6 +578,7 @@ fn sweep(out: &mut Sweep, topic: &Topic, log_time: f64, data: &[u8], place: &Pla
     let (t, frame) = m.header(log_time)?;
     let to_scene = DMat4::from_translation(-place.origin) * place.frames.to_root(&frame, t).0;
     let time = (t - place.start) as f32;
+    out.starts.push((t - place.start, out.positions.len()));
     let mut push = |p: DVec3, intensity: f32| {
         let p = to_scene.transform_point3(p);
         let ok = p.is_finite();
@@ -519,11 +642,131 @@ fn sweep(out: &mut Sweep, topic: &Topic, log_time: f64, data: &[u8], place: &Pla
     Some(())
 }
 
+/// The parts of a topic as one cloud with its sweeps in time order, which is not always the order of the file.
+fn in_time_order(parts: Vec<Sweep>) -> (Sweep, Vec<igv_scene::Sweep>) {
+    let mut spans: Vec<(f64, &Sweep, std::ops::Range<usize>)> = Vec::new();
+    for s in &parts {
+        for (i, &(time, start)) in s.starts.iter().enumerate() {
+            let end = s.starts.get(i + 1).map_or(s.positions.len(), |n| n.1);
+            if end > start {
+                spans.push((time, s, start..end));
+            }
+        }
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total = parts.iter().map(|s| s.positions.len()).sum();
+    let colored = parts.iter().all(|s| s.colors.len() == s.positions.len());
+    let mut all = Sweep::default();
+    all.positions.reserve_exact(total);
+    all.intensity.reserve_exact(total);
+    all.time.reserve_exact(total);
+    all.colors.reserve_exact(if colored { total } else { 0 });
+    let mut sweeps = Vec::with_capacity(spans.len());
+    for (time, s, r) in spans {
+        sweeps.push(igv_scene::Sweep { time, start: all.positions.len() });
+        all.positions.extend_from_slice(&s.positions[r.clone()]);
+        all.intensity.extend_from_slice(&s.intensity[r.clone()]);
+        all.time.extend_from_slice(&s.time[r.clone()]);
+        if colored {
+            all.colors.extend_from_slice(&s.colors[r]);
+        }
+    }
+    (all, sweeps)
+}
+
 // ---- loading ----
 
-/// Run `f` over every message, chunk by chunk in parallel, and return one accumulator per chunk in file order.
+/// Where the messages of a recording are.
+enum Source<'a> {
+    /// Chunks and the messages outside them.
+    Records(Container, Vec<Chunk<'a>>, Vec<(u32, f64, &'a [u8])>),
+    Db3(Db3<'a>),
+}
+
+impl Source<'_> {
+    /// Run `f` over every message, part by part in parallel, and return one accumulator per part in file order.
+    fn for_messages<A: Default + Send>(&self, f: impl Fn(&mut A, u32, f64, &[u8]) + Sync) -> Result<Vec<A>, String> {
+        match self {
+            Self::Records(container, chunks, loose) => for_records(*container, chunks, loose, f),
+            Self::Db3(d) => Ok(d.for_messages(f)),
+        }
+    }
+}
+
+/// A ROS 2 recording in SQLite.
+struct Db3<'a> {
+    db: sqlite::Db<'a>,
+    leaves: Vec<u32>,
+    /// Columns of the topic, the time and the message.
+    columns: [usize; 3],
+    /// Messages that could not be read.
+    bad: AtomicUsize,
+}
+
+impl<'a> Db3<'a> {
+    fn open(bytes: &'a [u8], tables: &mut Tables) -> Result<Self, String> {
+        let db = sqlite::Db::open(bytes)?;
+        let find = |name: &str, columns: &[&str]| {
+            let table = db.table(name)?;
+            let at = columns.iter().map(|c| table.column(c)).collect::<Option<Vec<_>>>()?;
+            Some((db.table_leaves(&table), at))
+        };
+        let none = "an SQLite file, but not a ROS 2 recording";
+        let (leaves, at) = find("topics", &["name", "type", "serialization_format"]).ok_or(none)?;
+        for leaf in leaves {
+            db.rows(leaf, |id, record| {
+                let text = |v: &[sqlite::Value], c: usize| v.get(at[c])?.text().map(String::from);
+                if let Some(v) = sqlite::values(record)
+                    && let (Some(name), Some(ty), Some(encoding)) = (text(&v, 0), text(&v, 1), text(&v, 2))
+                    && let Ok(id) = u32::try_from(id)
+                {
+                    tables.channels.insert(id, (name, Ok(ty), encoding));
+                }
+            });
+        }
+        let (leaves, at) = find("messages", &["topic_id", "timestamp", "data"]).ok_or(none)?;
+        Ok(Self { db, leaves, columns: [at[0], at[1], at[2]], bad: AtomicUsize::new(0) })
+    }
+
+    fn for_messages<A: Default + Send>(&self, f: impl Fn(&mut A, u32, f64, &[u8]) + Sync) -> Vec<A> {
+        let bad = AtomicUsize::new(0);
+        let part = |leaves: &[u32]| {
+            let mut acc = A::default();
+            for &leaf in leaves {
+                let mut unread = 0;
+                unread += self.db.rows(leaf, |_, record| {
+                    if self.message(record, |topic, time, data| f(&mut acc, topic, time, data)).is_none() {
+                        bad.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+                bad.fetch_add(unread, Ordering::Relaxed);
+            }
+            acc
+        };
+        let all = self.leaves.par_chunks(self.leaves.len().div_ceil(256).max(1)).map(part).collect();
+        self.bad.store(bad.into_inner(), Ordering::Relaxed);
+        all
+    }
+
+    fn message(&self, record: &[u8], f: impl FnOnce(u32, f64, &[u8])) -> Option<()> {
+        let v = sqlite::values(record)?;
+        let [topic, time, data] = self.columns.map(|c| v.get(c).copied());
+        let topic = u32::try_from(topic?.int()?).ok()?;
+        let (time, data) = (time?.int()? as f64 * 1e-9, data?.bytes()?);
+        // Recorders can compress every message by itself. No message begins like a zstd frame.
+        if data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            let mut out = Vec::new();
+            ruzstd::decoding::StreamingDecoder::new(data).ok()?.take(MAX_CHUNK).read_to_end(&mut out).ok()?;
+            f(topic, time, &out);
+        } else {
+            f(topic, time, data);
+        }
+        Some(())
+    }
+}
+
 /// Messages outside chunks come last.
-fn for_messages<A: Default + Send>(
+fn for_records<A: Default + Send>(
     container: Container,
     chunks: &[Chunk],
     loose: &[(u32, f64, &[u8])],
@@ -577,53 +820,35 @@ impl Tables {
         let Self { schemas, channels } = self;
         let topic = |(name, ty, encoding): (String, Result<String, u16>, String)| {
             let ty_name = ty.unwrap_or_else(|id| schemas.get(&id).cloned().unwrap_or_default());
-            let ty = Ty::of(&ty_name).filter(|_| matches!(encoding.as_str(), "ros1" | "cdr"));
+            let ty = Ty::of(&ty_name)
+                .filter(|_| matches!(encoding.as_str(), "ros1" | "cdr"))
+                .filter(|t| *t != Ty::Description || name.ends_with("robot_description"));
             Topic { name, ty, ty_name, ros1: encoding == "ros1" }
         };
         channels.into_iter().map(|(id, c)| (id, topic(c))).collect()
     }
 }
 
-pub(crate) fn load(path: &Path) -> Result<Scene, LoadError> {
+pub(crate) fn load(path: &Path, nested: Nested) -> Result<Scene, LoadError> {
     let file = std::fs::File::open(path).map_err(|e| map_io(&e, path))?;
     // SAFETY: the map is read-only and dropped before this returns. As with every memory-mapped reader, a program
     // that truncates the file meanwhile could fault it.
     let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| map_io(&e, path))?;
-    read(path, &map).map_err(|m| LoadError::Parse(format!("{}: {m}", path.display())))
+    read_with(path, &map, nested).map_err(|m| LoadError::Parse(format!("{}: {m}", path.display())))
 }
 
-fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
-    let (container, format, magic) = if bytes.starts_with(MCAP_MAGIC) {
-        (Container::Mcap, "MCAP", MCAP_MAGIC)
-    } else if bytes.starts_with(BAG_MAGIC) {
-        (Container::Bag, "ROS bag", BAG_MAGIC)
+fn read_with(path: &Path, bytes: &[u8], nested: Nested) -> Result<Scene, String> {
+    let mut tables = Tables::default();
+    let (source, format, cut_short) = if bytes.starts_with(sqlite::MAGIC) {
+        let d = Db3::open(bytes, &mut tables)?;
+        let cut_short = d.db.cut_short();
+        (Source::Db3(d), "ROS 2 bag", cut_short)
     } else {
-        return Err("neither an MCAP file nor a ROS 1 bag (version 2.0)".into());
+        read_records(bytes, &mut tables)?
     };
-    let (mut chunks, mut loose, mut tables) = (Vec::new(), Vec::new(), Tables::default());
-    let mut t = Take(&bytes[magic.len()..]);
-    while let Some(r) = next_record(&mut t, container) {
-        match r {
-            Record::Chunk { compression, size, data } => chunks.push(Chunk { compression, size, data }),
-            Record::Message { channel, time, data } => loose.push((channel, time, data)),
-            r => tables.add(&r),
-        }
-    }
-    // A complete MCAP ends in its magic, which is no record. Anything else left over is a recording cut short.
-    let cut_short = !(t.0.is_empty() || container == Container::Mcap && t.0 == MCAP_MAGIC);
-    // Both formats repeat the channels at the end; a file without that index has them only inside the chunks.
-    if !chunks.is_empty() && (cut_short || tables.channels.is_empty()) {
-        for c in &chunks {
-            let records = chunk_records(c)?;
-            let mut t = Take(&records);
-            while let Some(r) = next_record(&mut t, container) {
-                tables.add(&r);
-            }
-        }
-    }
     let topics = tables.topics();
 
-    let found = for_messages(container, &chunks, &loose, |f: &mut Found, channel, time, data| {
+    let found = source.for_messages(|f: &mut Found, channel, time, data| {
         f.messages += 1;
         if let Some(topic) = topics.get(&channel).filter(|t| t.ty.is_some())
             && first_pass(f, channel, topic, time, data).is_none()
@@ -633,8 +858,13 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     })?;
     let (mut links, mut paths, mut points) = (Vec::new(), BTreeMap::new(), BTreeMap::<u32, usize>::new());
     let (mut messages, mut bad, mut first_sweep) = (0, 0, f64::INFINITY);
+    let (mut joints, mut described) = (Tracks::new(), None);
     for f in found {
         links.extend(f.links);
+        for (name, track) in f.joints {
+            joints.entry(name).or_default().extend(track);
+        }
+        described = f.robot.or(described);
         messages += f.messages;
         bad += f.bad;
         first_sweep = first_sweep.min(f.first_sweep.unwrap_or(f64::INFINITY));
@@ -684,6 +914,12 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     for (_, poses) in frames.0.values_mut() {
         poses.sort_by(|a, b| a.time.total_cmp(&b.time));
     }
+    for track in joints.values_mut() {
+        track.sort_by(|a, b| a.0.total_cmp(&b.0));
+        track.dedup_by_key(|s| s.0);
+    }
+    let mut notes = Vec::new();
+    let robot = find_robot(path, described, nested, &mut notes);
 
     // Trajectories, in the fixed frame.
     let mut named: Vec<(String, Vec<Pose>)> = Vec::new();
@@ -699,9 +935,10 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     }
     let length = |p: &[Pose]| p.windows(2).map(|w| w[0].pos.distance(w[1].pos)).sum::<f64>();
     if !named.iter().any(|(_, p)| p.len() > 1) {
-        // No pose topic: follow the frames that move against their parent.
-        for (child, (_, poses)) in &frames.0 {
-            if length(poses) > 1e-3 {
+        // No pose topic: follow the frames that move against their parent, but not the joints inside the robot.
+        for (child, (parent, poses)) in &frames.0 {
+            let joint = robot.as_ref().is_some_and(|r| r.is_link(child) && r.is_link(parent));
+            if !joint && length(poses) > 1e-3 {
                 let at = |p: &Pose| {
                     let (_, rot, pos) = frames.to_root(child, p.time).0.to_scale_rotation_translation();
                     Pose { time: p.time, pos, rot }
@@ -719,7 +956,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     named.truncate(MAX_TRACKS);
 
     let total: usize = points.values().sum();
-    if named.iter().all(|(_, p)| p.is_empty()) && total == 0 {
+    if named.iter().all(|(_, p)| p.is_empty()) && total == 0 && robot.is_none() {
         let mut kinds: Vec<&str> = topics.values().map(|t| t.ty_name.as_str()).filter(|n| !n.is_empty()).collect();
         kinds.sort_unstable();
         kinds.dedup();
@@ -732,6 +969,8 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     let mut scene = Scene::new(path.file_stem().and_then(|s| s.to_str()).unwrap_or("recording"));
     scene.metadata.insert("format".into(), format.into());
     scene.metadata.insert("up".into(), "+z".into());
+    let first_joint = joints.values().filter_map(|t| t.first()).map(|s| s.0).fold(f64::INFINITY, f64::min);
+    let first_sweep = if first_sweep.is_finite() { first_sweep } else { first_joint };
     let first = named.iter().find_map(|(_, p)| p.first());
     let place = Placement {
         frames: &frames,
@@ -744,7 +983,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     // Sweeps, now that the whole TF tree is known.
     if total > 0 {
         let failed = AtomicUsize::new(0);
-        let parts = for_messages(container, &chunks, &loose, |acc: &mut BTreeMap<u32, Sweep>, channel, time, data| {
+        let parts = source.for_messages(|acc: &mut BTreeMap<u32, Sweep>, channel, time, data| {
             let Some(topic) =
                 topics.get(&channel).filter(|t| matches!(t.ty, Some(Ty::Cloud | Ty::Scan | Ty::EchoScan)))
             else {
@@ -755,15 +994,12 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
             }
         })?;
         bad += failed.into_inner();
-        let mut clouds: BTreeMap<u32, Sweep> = BTreeMap::new();
+        let mut clouds: BTreeMap<u32, Vec<Sweep>> = BTreeMap::new();
         for (id, s) in parts.into_iter().flatten() {
-            let c = clouds.entry(id).or_default();
-            c.positions.extend(s.positions);
-            c.intensity.extend(s.intensity);
-            c.colors.extend(s.colors);
-            c.time.extend(s.time);
+            clouds.entry(id).or_default().push(s);
         }
-        for (id, c) in clouds {
+        for (id, parts) in clouds {
+            let (c, sweeps) = in_time_order(parts);
             if c.positions.is_empty() {
                 continue;
             }
@@ -800,6 +1036,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
                 colors: Some(colors),
                 normals: None,
                 scalars,
+                sweeps,
             });
         }
     }
@@ -812,6 +1049,12 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
         }
     }
 
+    if let Some(robot) = robot {
+        let start = if place.start.is_finite() { place.start } else { 0.0 };
+        add_robot(&mut scene, robot, &joints, &frames, start);
+    }
+    scene.add_sweep_clock();
+
     let kept: usize = scene.points.iter().map(|p| p.positions.len()).sum();
     scene.provenance.push(format!(
         "loaded {} as {format}: {messages} messages, {} topics",
@@ -821,6 +1064,7 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     for (name, poses) in &named {
         scene.provenance.push(format!("{name}: {} poses, path length {:.3}", poses.len(), length(poses)));
     }
+    scene.provenance.extend(notes);
     for p in &scene.points {
         scene.provenance.push(format!("{}: {} points", p.name, p.positions.len()));
     }
@@ -838,14 +1082,57 @@ fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     if left_out > 0 {
         scene.provenance.push(format!("{left_out} shorter trajectories are not drawn"));
     }
+    if let Source::Db3(d) = &source {
+        bad += d.bad.load(Ordering::Relaxed);
+    }
     if bad > 0 {
         scene.provenance.push(format!("{bad} message(s) could not be decoded and were skipped"));
+    }
+    // Recorders write to a log beside the file first, and move it in when they close it.
+    let wal = std::path::PathBuf::from([path.as_os_str(), "-wal".as_ref()].join("".as_ref()));
+    if matches!(source, Source::Db3(_)) && std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
+        scene.provenance.push(format!("the recording was not closed: what is still in {} is not shown", wal.display()));
     }
     if cut_short {
         scene.provenance.push("the recording ends early; everything before that point is shown".into());
     }
     scene.touch();
     Ok(scene)
+}
+
+/// The records of an MCAP file or a bag, and whether the recording was cut short.
+fn read_records<'a>(bytes: &'a [u8], tables: &mut Tables) -> Result<(Source<'a>, &'static str, bool), String> {
+    let (container, format, magic) = if bytes.starts_with(MCAP_MAGIC) {
+        (Container::Mcap, "MCAP", MCAP_MAGIC)
+    } else if bytes.starts_with(BAG_MAGIC) {
+        (Container::Bag, "ROS bag", BAG_MAGIC)
+    } else {
+        return Err("not an MCAP file, a ROS 1 bag (version 2.0) or a ROS 2 .db3 file".into());
+    };
+    let (mut chunks, mut loose) = (Vec::new(), Vec::new());
+    let mut t = Take(&bytes[magic.len()..]);
+    let mut rest = t.0;
+    while let Some(r) = next_record(&mut t, container) {
+        rest = t.0;
+        match r {
+            Record::Chunk { compression, size, data } => chunks.push(Chunk { compression, size, data }),
+            Record::Message { channel, time, data } => loose.push((channel, time, data)),
+            r => tables.add(&r),
+        }
+    }
+    // A complete MCAP ends in its magic, which is no record. Anything else left over is a recording cut short.
+    let cut_short = !(rest.is_empty() || container == Container::Mcap && rest == MCAP_MAGIC);
+    // Both formats repeat the channels at the end; a file without that index has them only inside the chunks.
+    if !chunks.is_empty() && (cut_short || tables.channels.is_empty()) {
+        for c in &chunks {
+            let records = chunk_records(c)?;
+            let mut t = Take(&records);
+            while let Some(r) = next_record(&mut t, container) {
+                tables.add(&r);
+            }
+        }
+    }
+    Ok((Source::Records(container, chunks, loose), format, cut_short))
 }
 
 #[cfg(test)]
@@ -896,6 +1183,10 @@ mod tests {
             let head: &[u8] = if self.ros1 { &[] } else { &[0, 1, 0, 0] };
             [head, &self.b].concat()
         }
+    }
+
+    fn read(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
+        read_with(path, bytes, &|_| Err(LoadError::Parse("no meshes here".into())))
     }
 
     const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -1005,6 +1296,30 @@ mod tests {
         f
     }
 
+    fn db3(zstd: bool) -> Vec<u8> {
+        use sqlite::Value::{Bytes, Int, Null};
+        let msgs: Vec<_> = messages(false)
+            .into_iter()
+            .map(|(topic, m)| (topic, if zstd { compress("zstd", &m) } else { m }))
+            .collect();
+        let ty: Vec<_> = TOPICS.iter().map(|t| t.1.replace('/', "/msg/")).collect();
+        let topics = TOPICS.iter().zip(&ty);
+        let topics = topics.map(|(t, ty)| vec![Null, Bytes(t.0.as_bytes()), Bytes(ty.as_bytes()), Bytes(b"cdr")]);
+        let rows = msgs.iter().map(|(topic, m)| vec![Null, Int(i64::from(*topic) + 1), Int(1), Bytes(m)]);
+        sqlite::tests::database(&[
+            (
+                "topics",
+                "CREATE TABLE topics(id INTEGER PRIMARY KEY,name TEXT NOT NULL,type TEXT,serialization_format TEXT)",
+                topics.collect(),
+            ),
+            (
+                "messages",
+                "CREATE TABLE messages(id INTEGER PRIMARY KEY,topic_id INTEGER,timestamp INTEGER,data BLOB NOT NULL)",
+                rows.collect(),
+            ),
+        ])
+    }
+
     fn check(what: &str, s: &Scene) {
         let p = &s.points[0];
         assert_eq!((s.points.len(), p.name.as_str(), p.positions.len()), (1, "/points", 4), "{what}");
@@ -1018,12 +1333,19 @@ mod tests {
         let scalar = |n: &str| p.scalars.iter().find(|s| s.name == n).unwrap().values.clone();
         assert_eq!(scalar("Intensity"), [9.0, 5.0, 9.0, 5.0], "{what}");
         assert_eq!(scalar("Time"), [0.0, 0.0, 1.0, 1.0], "{what}");
+        let sweeps: Vec<_> = p.sweeps.iter().map(|s| (s.time, s.start)).collect();
+        assert_eq!(sweeps, [(0.0, 0), (1.0, 2)], "{what}");
         assert_eq!(s.animations.len(), 1, "{what}");
         assert!((s.animations[0].duration - 1.0).abs() < 1e-6, "{what}");
     }
 
     #[test]
     fn mcap_and_bags_agree() {
+        for zstd in [false, true] {
+            let file = db3(zstd);
+            assert!(looks_like_ros(&file));
+            check("db3", &read(Path::new("t.db3"), &file).unwrap());
+        }
         for index in [true, false] {
             for how in ["", "lz4", "zstd"] {
                 for ros1 in [false, true] {
@@ -1071,6 +1393,96 @@ mod tests {
         }
     }
 
+    /// The description hangs a lidar mast (`lift`) and an arm on `base`, whose URDF root is a link TF does not know.
+    /// `lift` is only in TF; `arm` only in the joint states, and `claw` mimics it.
+    #[test]
+    fn robots_move_as_recorded() {
+        const ROBOT: &str = r#"<robot name="r"><link name="footprint"/><link name="base"/><link name="lift"/>
+          <link name="arm"><visual><geometry><box size="1 1 1"/></geometry></visual></link><link name="claw"/>
+          <joint name="up" type="fixed"><parent link="footprint"/><child link="base"/><origin xyz="0 0 0.5"/></joint>
+          <joint name="mast" type="prismatic"><parent link="base"/><child link="lift"/><origin xyz="0 0 1"/>
+            <axis xyz="0 0 1"/></joint>
+          <joint name="elbow" type="revolute"><parent link="base"/><child link="arm"/><origin xyz="1 0 0"/>
+            <axis xyz="0 0 1"/><limit lower="-3" upper="3"/></joint>
+          <joint name="claw" type="prismatic"><parent link="arm"/><child link="claw"/><axis xyz="1 0 0"/>
+            <mimic joint="elbow" multiplier="2"/></joint></robot>"#;
+        for ros1 in [false, true] {
+            let mut msgs = vec![(0, {
+                let mut o = Out::new(ros1);
+                o.str(ROBOT);
+                o.done()
+            })];
+            for (t, x, lift, q) in [(1_700_000_000, 0.0, 1.0, 0.0), (1_700_000_002, 4.0, 3.0, 2.0 * H * H)] {
+                let mut o = Out::new(ros1);
+                o.u32(2).header(t, "map").str("base").pose([x, 0.0, 0.5], [0.0, 0.0, 0.0, 1.0]);
+                o.header(t, "base").str("lift").pose([0.0, 0.0, lift], [0.0, 0.0, 0.0, 1.0]);
+                msgs.push((1, o.done()));
+                let mut o = Out::new(ros1);
+                o.header(t, "").u32(2).str("wheel").str("elbow").u32(2).put(9.0f64.to_le_bytes()).put(q.to_le_bytes());
+                o.u32(0).u32(0);
+                msgs.push((2, o.done()));
+            }
+            let topics =
+                [(0, "/robot_description", Ty::Description), (1, "/tf", Ty::Tf), (2, "/joint_states", Ty::Joints)];
+            let topics: BTreeMap<u32, Topic> = topics
+                .into_iter()
+                .map(|(i, name, ty)| (i, Topic { name: name.into(), ty: Some(ty), ty_name: String::new(), ros1 }))
+                .collect();
+            let mut f = Found::default();
+            for (topic, data) in &msgs {
+                first_pass(&mut f, *topic, &topics[topic], 0.0, data).expect("message");
+            }
+            let mut frames = Frames::default();
+            for l in f.links {
+                let e = frames.0.entry(l.child).or_default();
+                e.0 = l.frame;
+                e.1.push(l.pose);
+            }
+            let mut notes = Vec::new();
+            let none: Nested = &|_| Err(LoadError::Parse("no".into()));
+            let robot = find_robot(Path::new("nowhere/t.bag"), f.robot, none, &mut notes).expect("robot");
+            let mut s = Scene::new("s");
+            s.nodes.push(igv_scene::animation::SceneNode::default());
+            add_robot(&mut s, robot, &f.joints, &frames, 1_700_000_000.5);
+            assert!(
+                s.provenance.iter().any(|p| p.contains("link base; 2 joints move by joint states, 1 by TF")),
+                "{:?}",
+                s.provenance
+            );
+            let mut at = |t: f64, link: &str| {
+                assert!(s.evaluate_animation(&[0], t));
+                let i = s.nodes.iter().position(|n| n.name == link).unwrap();
+                DMat4::from_cols_array(&s.nodes[i].world_transform.unwrap()).w_axis.truncate()
+            };
+            let q = 1.0f64;
+            for (t, link, want) in [
+                (0.0, "footprint", DVec3::ZERO),
+                (2.0, "footprint", DVec3::new(4.0, 0.0, 0.0)),
+                (1.0, "lift", DVec3::new(2.0, 0.0, 2.5)),
+                (2.0, "arm", DVec3::new(5.0, 0.0, 0.5)),
+                (2.0, "claw", DVec3::new(5.0 + 2.0 * q.cos(), 2.0 * q.sin(), 0.5)),
+            ] {
+                assert!(at(t, link).distance(want) < 1e-6, "{link} at {t}: {}", at(t, link));
+            }
+        }
+    }
+
+    #[test]
+    fn sweeps_are_put_in_time_order() {
+        let part = |x: &[f32], starts: &[(f64, usize)]| Sweep {
+            positions: x.iter().map(|&x| [x, 0.0, 0.0]).collect(),
+            intensity: x.to_vec(),
+            time: x.to_vec(),
+            starts: starts.to_vec(),
+            ..Default::default()
+        };
+        // The second part starts before the first one ends, and has a sweep without points.
+        let (c, s) =
+            in_time_order(vec![part(&[1.0, 1.0, 3.0], &[(1.0, 0), (3.0, 2)]), part(&[2.0], &[(2.5, 0), (2.0, 0)])]);
+        assert_eq!(c.intensity, [1.0, 1.0, 2.0, 3.0]);
+        assert_eq!(s.iter().map(|s| (s.time, s.start)).collect::<Vec<_>>(), [(1.0, 0), (2.0, 2), (3.0, 3)]);
+    }
+
     #[test]
     fn tf_interpolates_and_survives_cycles() {
         let pose = |t, x| Pose { time: t, pos: DVec3::new(x, 0.0, 0.0), rot: DQuat::IDENTITY };
@@ -1096,13 +1508,30 @@ mod tests {
         let s = read(Path::new("t.mcap"), &m).unwrap();
         let time = s.points[0].scalars.iter().find(|s| s.name == "Time").unwrap();
         assert_eq!(time.values, [0.0, 0.0, 1.0, 1.0]);
-        assert!(s.animations.is_empty() && s.provenance.iter().any(|p| p.contains("no motion")), "{:?}", s.provenance);
+        assert_eq!(s.animation_range(&[0]), Some((0.0, 1.0)));
+        assert!(s.provenance.iter().any(|p| p.contains("no motion")), "{:?}", s.provenance);
     }
 
     /// Recordings that are cut short or damaged load what they can or fail with an error.
     #[test]
+    fn only_recordings_cut_short_say_so() {
+        for whole in [mcap(false, "", true), mcap(false, "zstd", true), bag("none", true), bag("lz4", true)] {
+            let early = |b: &[u8]| read(Path::new("t"), b).unwrap().provenance.iter().any(|p| p.contains("ends early"));
+            assert!(!early(&whole));
+            assert!(early(&whole[..whole.len() - 3]));
+        }
+    }
+
+    #[test]
     fn damaged_recordings_do_not_panic() {
-        for good in [mcap(false, "", true), mcap(false, "zstd", true), bag("none", true), bag("lz4", true)] {
+        for good in [
+            db3(false),
+            db3(true),
+            mcap(false, "", true),
+            mcap(false, "zstd", true),
+            bag("none", true),
+            bag("lz4", true),
+        ] {
             for n in (0..good.len()).step_by(41) {
                 let _ = read(Path::new("t"), &good[..n]);
                 let mut b = good.clone();

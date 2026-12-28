@@ -661,6 +661,7 @@ pub(crate) fn load(path: &Path, bytes: &[u8], forced: Option<&str>) -> Result<Sc
         normals: None,
         colors: (has_colors && all_colors.len() == n_total).then_some(all_colors),
         scalars,
+        sweeps: Vec::new(),
     });
     scene.instances.push(Instance {
         name: stem,

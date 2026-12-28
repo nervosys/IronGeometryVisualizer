@@ -157,7 +157,7 @@ pub struct SceneGpu {
 }
 
 pub fn scene_fingerprint(scene: &Scene) -> u64 {
-    let mut h = igv_scene::fnv1a(&scene.revision.to_le_bytes());
+    let mut h = igv_scene::fnv1a(&scene.content_revision.to_le_bytes());
     let mut mix = |v: u64| {
         h ^= v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         h = h.rotate_left(27).wrapping_mul(0x0000_0100_0000_01b3);
@@ -166,7 +166,7 @@ pub fn scene_fingerprint(scene: &Scene) -> u64 {
     mix(scene.points.len() as u64);
     mix(scene.materials.len() as u64);
     mix(scene.textures.len() as u64);
-    // `revision` is the contract's change token, but callers that rebuild a Scene from scratch tend to leave it
+    // `content_revision` is the contract's change token, but callers that rebuild a Scene from scratch tend to leave it
     // at 0, so also fold in cheap content samples (sizes, attribute presence, sparse values, material params).
     for m in &scene.meshes {
         mix(m.positions.len() as u64);

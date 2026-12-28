@@ -234,6 +234,10 @@ when it was built.
 - [x] Baselines & local 5% regression gate: added `bench/baselines/rtx3090ti_win64.json`, `bench/baselines/README.md`,
       and `igv-bench` `--save-baseline`, `--check-baseline`, `--max-regression-pct` (default 5.0%), and `--skip-f3d`
       (unit-tested; verifies binary size, min cold-start time, and median peak working set).
+- [x] Again on 2026-12-27, F3D measured in the same run (min of 5): 1.8k triangles 430 vs 586 ms (0.73x), 0.4M 418 vs
+      579 ms (0.72x), 4M 512 vs 981 ms (0.52x; memory 0.49x), 20M **852 vs 2489 ms (0.34x; memory 0.31x)**. Binary
+      30.7 vs 188.7 MB (0.16x). It was 24.4 MB before the many readers added since; E57 and ROS take 0.7 MB of it. The
+      baseline was saved anew for that.
 - [ ] Track the full-build size; it should fall under budget when the converter finishes removing cadmpeg
       (converter `docs/PORTING.md` phase 5).
 
@@ -545,7 +549,8 @@ in the transform hierarchy. All readers are native Rust in `igv-load`, each with
 - [ ] **LiDAR.** `.laz` and COPC done (pure-Rust `laz` crate, chunk-parallel). KITTI and nuScenes Velodyne `.bin` done (`capture.rs`).
       E57 done (`e57.rs`, pure-Rust `e57` crate behind the `e57` feature; one cloud per scan, posed; panorama images and
       per-point timestamps are not read). LAS/LAZ GPS time is the `GpsTime` scalar, in seconds since the first return.
-      Still to do: filtering points by time.
+      `--point-history` plays clouds with a time per point (`igv-scene/src/timed.rs`: points sorted by time and cut into
+      sweeps of about 0.1 s, only when the option is given).
 **Priority from 2026-12-24:** once igv is ahead of F3D, Gaussian splats, NeRF and time series come first. The yardstick
 is [SplatWalk](https://github.com/willeastcott/splat-walk) (PlayCanvas, WebGPU): igv should be faster both at creating
 such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of chunked SOG, CC BY 4.0) is the benchmark.
@@ -553,12 +558,19 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
 - [ ] **Walkable splat scenes.** Run: chunked SOG (`lod-meta.json`) is read, and off-screen splats are left out of
       the sort's visible set. `IGV_TIMING=1` prints GPU
       timestamps per stage. RTX 3090 Ti, the SplatWalk scene looking down the passage, best of 60 frames: sort 2.2 ms;
-      draw 5.0 ms at 1080p, 13.7 ms at 2160p. PlayCanvas 2.25, the engine SplatWalk uses, on the same view: 7.1 and
+      draw 4.6 ms at 1080p, 13.2 ms at 2160p (5.05 and 13.7 before the slices below). PlayCanvas 2.25, the engine SplatWalk uses, on the same view: 7.1 and
       14 ms from submit to done, 4.5 and 11.7 ms by its own profiler. So roughly level at 1080p, a little behind at
       2160p. Tried without gain: smaller quads for faint splats, a 3-pass sort on 24-bit keys. Not worth doing:
       projecting each splat once in a compute pass (a shader that does no projection only takes draw from 3.6 to
-      2.9 ms at 270p; SH costs nothing measurable). What would pay: drawing fewer splats, since most are hidden behind
-      nearer ones, and sorting only the visible ones. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
+      2.9 ms at 270p; SH costs nothing measurable). Splats are drawn 128 to an instance, in eight
+      slices from near to far; between slices, pixels and tiles that are 99% covered are closed. A looser limit gains
+      nothing: at 2160p the time goes to blending splats that do show. Blending everything front to back needs half
+      floats (eight bits come out two levels dark), which blend at half speed and lost the gain; each slice blends in
+      eight bits and is laid under a half-float total instead. After the first pass
+      only visible splats are sorted: no change down the passage, half the time (0.8 to 0.9 ms) facing a wall or the
+      other way. Octagons instead of squares for near splats gain 1 to 2% and change pixels: dropped. Levels of detail
+      would not help at 2160p: in this view splats under 2 px are 71% of the splats and 3% of the area drawn; the 6%
+      over 8 px are 89%. They could still save vertex work and sorting at 1080p. Splats in ray-traced reflections still blend in linear light. Create: `--output=scene.sog` is done
       (`sog_write.rs`, `webp_write.rs`). The scene as a 1.2 GB `.ply` to SOG, 24 threads shared with other work: igv
       15.5 s on the CPU, 69.4 MB, 38.5 dB against the `.ply` rendered; `splat-transform` 3.13 77 s with the RTX 3090 Ti,
       68.4 MB, 37.0 dB. Most of the time left is the palette search, bound by memory. Still to do: chunked output
@@ -568,18 +580,35 @@ such a scene and at playing it. Its scene (5.0M splats, SH degree 3, 76 MB of ch
       `{frame}` export are the ordinary ones; `igv-command/src/shutter.rs` averages renders over exposure and readout.
       SplatWalk reprojects one render with a hand-made depth proxy; igv renders every picture. The SplatWalk scene at
       1080p, RTX 3090 Ti, load included: 58 frames in 4.7 s, or 12 frames of 16 pictures each in 6.5 s.
+- [ ] **SplatWalk's interactive effects.** Done: its burn (`splat_burn.wgsl`, own code and timing; the lines of
+      `splat.wgsl` marked `//#burn` count only in the pipeline used while something burns, so other frames pay nothing).
+      Motion blur, rolling shutter and the lens (`lens.wgsl`, `--phone-camera`): one picture, reprojected with the
+      distances of the splats themselves. In a fast turn it is 38.3 dB from 32 averaged pictures (the sharp picture:
+      18.1 dB). On the 5.0M-splat scene at 1080p the window keeps the display's 60 fps, also with the phone look. Drawing
+      the splats takes at most 1.3 times as long early in a burn (median 12.9 vs 10.0 ms) and less than usual later. Not done: sound; motion of objects, of parallel cameras and in the RTX backend.
 - [ ] **Gaussian splats.** `.ksplat`, PlayCanvas compressed `.ply` and SOG, and glTF `KHR_gaussian_splatting` done
       (`splat_formats.rs`; linear-light glTF splats keep only their base colour, SOG's fourth SH band is dropped).
-      Still to do: splat sequences (4D captures) through file series, and SPZ-compressed glTF splats.
-- [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP and ROS 1 bags, not ROS 2 `.db3`; sweeps form one thinned map rather than playing back one by one). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
+      Splat sequences (4D captures) play and export through file series: `igv-command/src/read_ahead.rs` reads ahead,
+      and the renderer keeps frames on the GPU. 
+      `--output=x/lod-meta.json` writes chunked SOG with five levels (`splat_lod.rs`). At three places of the SplatWalk
+      scene, two views each, a half of the splats is 34.9 dB from all of them and an eighth 28.0 dB; splat-transform's
+      `--decimate` gets 33.4 and 28.0. All 5.0M splats take 86 s, against 31 s for one `.sog` (busy CPU).
+      PlayCanvas 2.25 (WebGL 2, headless Chrome) streams the result without errors: at its default budget it draws
+      0.9M to 1.0M splats, 33.4 dB from the single `.sog` over the same six views, and 40.1 dB at the finest level. SPZ-compressed
+      glTF splats wait for the extension (`KHR_gaussian_splatting_compression_spz_2`, glTF PR 2531): it is an open
+      draft whose axes and SPZ versions are not settled, so igv refuses such files by name rather than guess.
+- [x] **SLAM and VIO.** Done (`capture.rs`; ROS recordings in `ros.rs`, behind the `ros` feature: MCAP, ROS 2 `.db3` (`sqlite.rs`, a small reader of our own; the parts of a split recording open one by one) and ROS 1 bags; sweeps form one thinned map, or play one by one with `--point-history`: `PointData::sweeps` gives each a range of points, so a frame only changes what is drawn). Trajectories (TUM, KITTI odometry poses, EuRoC/ASL ground-truth CSV) as a polyline coloured by
       time plus an animated pose (axes or camera frustum) on the timeline; COLMAP sparse models (`cameras`, `images`,
       `points3D`, binary and text) as camera frusta and a coloured cloud; g2o pose graphs (SE2/SE3 vertices, edges and
       loop closures); ROS 2 MCAP and ROS 1 bags for poses, odometry, TF and `PointCloud2`, timestamps driving playback.
 - [ ] **Kinematics.** Done for URDF with CSV joint logs (`urdf.rs`). URDF robots (links, joints, limits, visual meshes through the existing loaders, materials) with
-      joint states over time (CSV, or `sensor_msgs/JointState` from MCAP) driving the joints; MJCF later.
-- [ ] **NeRF.** Camera rigs done, `.ingp` still to do. Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, then
-      instant-ngp `.ingp` snapshots rendered by evaluating the hash grid and MLP in a wgpu compute pass. PyTorch
-      checkpoints (nerfstudio) are out of scope; their splat, point-cloud and mesh exports already load.
+      joint states over time (CSV, or a ROS recording's `JointState` and TF, with the robot from its `robot_description` or a URDF beside it) driving the joints; MJCF later.
+- [x] **NeRF.** Done. Camera rigs from `transforms.json` (instant-ngp and nerfstudio) as frusta with image thumbnails, and
+      instant-ngp `.ingp` snapshots (`igv-load/src/ingp.rs`), rendered by a fragment shader that evaluates the hash grid
+      and networks along each ray (`igv-render-wgpu/src/field.rs`). A 13-million-parameter scene at 1080p takes about
+      0.65 s a frame on an RTX 3090 Ti, so the window draws at a lower resolution while the view moves. Not covered: the
+      path tracer, SDF snapshots, and PyTorch checkpoints (nerfstudio), whose splat, point-cloud and mesh exports
+      already load.
 
 ## 6. 1.0 acceptance criteria
 
